@@ -88,7 +88,7 @@ static bool s_SurfaceCutoutSolid = false;
 // from the ray's footprint (ray cones, RayCone.h: the base from the hit, plus the texture's size).
 float4 SampleTexture(SurfaceTexture map, SurfaceInput input)
 {
-    if (map.index < 0)
+    if (map.index < 0 || uint(map.index) >= 16384u)
         return map.fallback;
     Texture2D image = t_BindlessTextures[NonUniformResourceIndex(uint(map.index))];
     uint width, height, levels;
@@ -127,7 +127,7 @@ float2 SampleChannels(SurfaceTexture a, SurfaceTexture b, SurfaceInput input)
 // full texture, each 1 half as detailed; a Sky shader reading a star map, say).
 float4 SampleTextureLevel(SurfaceTexture map, float2 uv, float level)
 {
-    if (map.index < 0)
+    if (map.index < 0 || uint(map.index) >= 16384u)
         return map.fallback;
     Texture2D image = t_BindlessTextures[NonUniformResourceIndex(uint(map.index))];
     return image.SampleLevel(s_MaterialSampler, uv, level);
@@ -139,7 +139,7 @@ float4 SampleTextureLevel(SurfaceTexture map, float2 uv, float level)
 // on the water by position, say).
 float4 SampleTextureFootprint(SurfaceTexture map, float2 uv, float uvFootprint)
 {
-    if (map.index < 0)
+    if (map.index < 0 || uint(map.index) >= 16384u)
         return map.fallback;
     Texture2D image = t_BindlessTextures[NonUniformResourceIndex(uint(map.index))];
     uint width, height, levels;
@@ -197,7 +197,7 @@ float SurfaceDepthBelow(SurfaceHit hit, float shoreDepth)
     ray.TMin = 0.0;
     ray.TMax = shoreDepth + 2e-3;   // (deeper than the shore's reach makes no difference)
     RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-        RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+        0> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     query.Proceed();
     return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? max(query.CommittedRayT() - 1e-3, 0.0) : 1.0e30;
@@ -959,7 +959,7 @@ float3 TraceTransmittance(float3 origin, float3 dir, float tMax, bool fromMicrom
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = tMax;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(t_SceneBVH, fromMicromaps ? RAY_FLAG_FORCE_OMM_2_STATE : RAY_FLAG_NONE, 0xFF, ray);
     GlassFilter filter = NoGlass();
     RAY_QUERY_PROCEED_THROUGH_GLASS(query, 0.0, RAY_CONE_BOUNCE_SPREAD, filter)

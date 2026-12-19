@@ -553,7 +553,9 @@ namespace ray
 
         commandList->close();
         device->executeCommandList(commandList);
+        device->waitForIdle();
         scene.FinishedLoading(0);
+        device->waitForIdle();
 
         // The property blocks, at the numbers the shaders find them by (GeometryData.materialIndex).
         // Donut numbers the materials itself when the scene graph is first refreshed (in
@@ -597,5 +599,6 @@ namespace ray
             blockList->writeBuffer(surfaces.buffer, placed.data(), placed.size() * sizeof(SurfaceBlock), SurfaceBlockOffset(0));
         blockList->close();
         device->executeCommandList(blockList);
+        device->waitForIdle();
     }
 }

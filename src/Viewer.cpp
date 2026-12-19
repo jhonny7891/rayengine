@@ -77,6 +77,19 @@ using namespace donut::math;
 
 namespace ray
 {
+    static std::chrono::steady_clock::time_point s_lastInPlaceDone{};
+
+    static void ReclaimGpuMemorySafely(nvrhi::IDevice* device)
+    {
+        if (!device)
+            return;
+        device->waitForIdle();
+        device->runGarbageCollection();
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        device->waitForIdle();
+        device->runGarbageCollection();
+    }
+
     // The frame's command list's memory for what it sends the GPU (uploads: in the computer's memory)
     // and for ray tracing builds' scratch (on the card). NVRHI makes a piece of each just the size of a
     // request too big for the current one, and keeps every piece for good, reusing one only when a
@@ -289,7 +302,7 @@ namespace ray
         nvrhi::BindlessLayoutDesc bindlessDesc;
         bindlessDesc.visibility = nvrhi::ShaderType::All;
         bindlessDesc.firstSlot = 0;
-        bindlessDesc.maxCapacity = 1024;
+        bindlessDesc.maxCapacity = 16384;
         bindlessDesc.registerSpaces = {
             nvrhi::BindingLayoutItem::RawBuffer_SRV(1),
             nvrhi::BindingLayoutItem::Texture_SRV(2),
@@ -1390,7 +1403,9 @@ namespace ray
 
     void Viewer::UpdateSceneInPlace(bool prefabsChanged)
     {
-        GetDevice()->waitForIdle();
+        m_texturesDirty = true;
+        m_freshCommandList = true;
+        ReclaimGpuMemorySafely(GetDevice());
         Stopwatch total;
         ProjectContent project(*m_project, *m_assets);
         Stopwatch timer;
@@ -1470,6 +1485,9 @@ namespace ray
             log::debug("Scene: %s applied in place to %zu instances in %.0f ms (prefabs %.0f ms, meshes and materials %.0f ms, upload %.0f ms)",
             m_stats.lastUpdateWhat.c_str(), m_document->InstanceCount(), m_stats.lastUpdateMs, prefabMs, collectMs, uploadMs);
         UpdateWindowTitle();
+        ReclaimGpuMemorySafely(GetDevice());
+        m_pendingWaterSignature = MadeContentSignature();
+        m_appliedWaterSignature = m_pendingWaterSignature;
     }
 
     void Viewer::UpdateDecals()
@@ -1612,6 +1630,11 @@ namespace ray
             m_texturesSwap = false;
         }
 
+        m_gpuScene.reset();
+        m_meshes = MeshLibrary();
+        m_surfaces = {};
+        m_scene.reset();
+        ReclaimGpuMemorySafely(GetDevice());
         // A fresh Donut scene for the buffers, and fresh BLASes.
         m_scene = std::make_shared<engine::Scene>(GetDevice(), *m_shaderFactory, m_rootFs, m_TextureCache, m_descriptorTable, nullptr);
         std::vector<UploadItem> items;
@@ -1783,6 +1806,7 @@ namespace ray
             }
             commandList->close();
             GetDevice()->executeCommandList(commandList);
+            GetDevice()->waitForIdle();
         }
         m_appliedWaterSignature = MadeContentSignature();
         m_waterLooks.clear();   // (the looks as uploaded)
@@ -2197,11 +2221,13 @@ namespace ray
                 {
                     // (The block was written again from the look, its engine-filled weight slots
                     // empty: pointed back at the weight textures, T4.)
+                    GetDevice()->waitForIdle();
                     nvrhi::CommandListHandle commandList = GetDevice()->createCommandList();
                     commandList->open();
                     PatchTerrainWeightSlots(commandList, entity.id(), gpu->second);
                     commandList->close();
                     GetDevice()->executeCommandList(commandList);
+                    GetDevice()->waitForIdle();
                 }
         });
     }
@@ -8125,7 +8151,15 @@ namespace ray
         else if (m_refresh == Refresh::Everything || (m_refresh != Refresh::None && !m_sceneLoaded))
             BuildContent();
         else if (m_refresh != Refresh::None)
-            UpdateSceneInPlace(m_refresh == Refresh::Prefabs);
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (s_lastInPlaceDone.time_since_epoch().count() == 0
+                || std::chrono::duration<double>(now - s_lastInPlaceDone).count() >= 1.5)
+            {
+                UpdateSceneInPlace(m_refresh == Refresh::Prefabs);
+                s_lastInPlaceDone = std::chrono::steady_clock::now();
+            }
+        }
     }
 
     void Viewer::SetDenoiser(bool on)

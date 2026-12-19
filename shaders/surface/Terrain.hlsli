@@ -207,7 +207,7 @@ float3 TerrainNormal(SurfaceTexture map, SurfaceInput input, TerrainProjections 
 // sampler repeats).
 float TerrainWeight(SurfaceTexture map, SurfaceInput input)
 {
-    if (map.index < 0)
+    if (map.index < 0 || uint(map.index) >= 16384u)
         return map.fallback.r;
     Texture2D image = t_BindlessTextures[NonUniformResourceIndex(uint(map.index))];
     uint width, height, levels;
@@ -306,6 +306,8 @@ float2 TerrainParallax(SurfaceInput input, TerrainLayers layers, TerrainProjecti
     TerrainFrame(input.normal, above, right, up);
     const float3 toViewer = -input.rayDirection;
     const float3 view = float3(dot(toViewer, right), dot(toViewer, up), dot(toViewer, input.normal));
+    if (heights.map0.index < 0 || uint(heights.map0.index) >= 16384u)
+        return 0.0;
     Texture2D image = t_BindlessTextures[NonUniformResourceIndex(uint(heights.map0.index))];
     uint width, heightTexels, levels;
     image.GetDimensions(0, width, heightTexels, levels);
