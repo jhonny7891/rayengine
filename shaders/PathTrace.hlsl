@@ -27,7 +27,7 @@ TracedSurface TraceSurface(float3 origin, float3 dir, float coneWidth, float con
     ray.TMin = 0.0;
     ray.TMax = 1.0e30;
 
-    RayQuery<RAY_FLAG_NONE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     RAY_QUERY_PROCEED(query, coneWidth, coneSpread)
     TracedSurface traced = (TracedSurface)0;

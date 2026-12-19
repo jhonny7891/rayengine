@@ -50,6 +50,8 @@ namespace ray
         nvrhi::ComputePipelineHandle m_outlinePipeline;
         nvrhi::TextureHandle m_ids;
         nvrhi::BufferHandle m_mask;
+        nvrhi::BindingSetHandle m_idsBindings;
+        nvrhi::BindingSetHandle m_outlineBindings;
         std::vector<uint32_t> m_bits;      // the selection, one bit per instance; then the colliders'
         bool m_anyColliders = false;
         uint32_t m_instanceCount = 0;

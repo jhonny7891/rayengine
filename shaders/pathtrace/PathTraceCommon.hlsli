@@ -131,7 +131,7 @@ float3 DirectLightScattered(float3 position, float3 dir, float g, inout Rng rng)
     ray.Direction = length(toLight) > 1e-6 ? toLight / distance : float3(0, 1, 0);
     ray.TMin = 0.0;
     ray.TMax = distance * 0.999;   // stop short of the light's own surface
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     RAY_QUERY_PROCEED(query, 0.0, RAY_CONE_BOUNCE_SPREAD)   // (Cutout: light through the holes)
     if (query.CommittedStatus() != COMMITTED_NOTHING)
@@ -307,7 +307,7 @@ float3 SunArriving(float3 origin, float3 dir, inout Rng rng)
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = SUN_DISTANCE;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     RAY_QUERY_PROCEED(query, 0.0, RAY_CONE_BOUNCE_SPREAD)   // (through Cutout holes)
     if (query.CommittedStatus() != COMMITTED_NOTHING)
@@ -384,7 +384,7 @@ float3 LocalLightsAtSurface(float3 position, float lift, BrdfSurface surface, in
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = max(dot(s.position - origin, dir), 0.0) * 0.999;   // (from the lifted start: stop short of the light)
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     RAY_QUERY_PROCEED(query, 0.0, RAY_CONE_BOUNCE_SPREAD)   // (through Cutout holes)
     if (query.CommittedStatus() != COMMITTED_NOTHING)

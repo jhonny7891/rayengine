@@ -56,7 +56,8 @@ void main(uint index : SV_DispatchThreadID)
 
     // Every triangle comes back as a candidate (forced non-opaque), so ignored instances can be
     // passed through.
-    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    //RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_FORCE_NON_OPAQUE, 0xFF, ray);
     while (query.Proceed())
     {

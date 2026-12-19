@@ -196,7 +196,7 @@ TracedSurface TraceSurface(RayDesc ray, float travelled);
 // footprint (ray cones: mirrors keep the camera's pixel spread, so reflections stay sharp).
 TracedSurface TraceSurface(RayDesc ray, float travelled)
 {
-    RayQuery<RAY_FLAG_NONE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(t_SceneBVH, ((g_Const.testFlags2 & LIGHTING_TEST2_CAMERA_OMM_2_STATE) != 0 ? RAY_FLAG_FORCE_OMM_2_STATE : RAY_FLAG_NONE)
         | ((g_Const.testFlags2 & LIGHTING_TEST2_CAMERA_ALL_SOLID) != 0 ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE), 0xFF, ray);   // (the switch: a measurement, leaf edges from the micromaps)
     // (Cutout: the camera's footprint, through any mirrors before.)
@@ -324,7 +324,7 @@ TracedSurface OpaqueInContact(float3 position, float3 rayDir, float travelled)
     probe.Direction = rayDir;
     probe.TMin = 0.0;
     probe.TMax = 2.0 * scale;
-    RayQuery<RAY_FLAG_CULL_NON_OPAQUE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, probe);
     query.Proceed();
     TracedSurface result = (TracedSurface)0;

@@ -23,7 +23,7 @@ float WaterBedHeight(RaytracingAccelerationStructure scene, float2 position, flo
     float top = 0.0, lowest = 0.0;
     for (int i = 0; i < SHORE_BED_HITS; ++i)
     {
-        RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+        RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
         query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
         query.Proceed();
         if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)

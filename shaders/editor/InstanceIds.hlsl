@@ -42,7 +42,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     ray.TMin = 0.0;
     ray.TMax = 1.0e30;
 
-    RayQuery<RAY_FLAG_NONE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(t_SceneBVH, RAY_FLAG_NONE, 0xFF, ray);
     while (query.Proceed())
     {

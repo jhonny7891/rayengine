@@ -268,7 +268,7 @@ PathRayPayload TraceBounceRay(RayDesc ray, bool fromMicromaps = false, uint mask
     PathRayPayload payload = (PathRayPayload)0;
     payload.transmittance = 1.0;
 
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     const bool twoState = fromMicromaps && (g_Const.testFlags & LIGHTING_TEST_EXACT_CUTOUT_BOUNCES) == 0;
     query.TraceRayInline(t_SceneBVH, twoState ? RAY_FLAG_FORCE_OMM_2_STATE : RAY_FLAG_NONE, mask, ray);
     GlassFilter glass = NoGlassStoppingAtLights();   // (glowing glass: found as the light it is)

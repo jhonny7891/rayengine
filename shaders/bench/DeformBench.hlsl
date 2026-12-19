@@ -23,7 +23,7 @@ void Trace(uint2 pixel : SV_DispatchThreadID)
     ray.TMin = 0.0;
     ray.TMax = 1.0e6;
 
-    RayQuery<RAY_FLAG_FORCE_OPAQUE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
     query.TraceRayInline(t_Scene, RAY_FLAG_NONE, 0xFF, ray);
     query.Proceed();
     const float t = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : 0.0;

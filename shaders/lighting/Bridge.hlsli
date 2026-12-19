@@ -938,7 +938,7 @@ bool PathTraceRayForLocalLight(float3 origin, float3 direction, float tMin, floa
     // Through glass, as shadow rays go (S5b): a light behind a window can be found this way
     // too, as weighting the two ways of finding lights against each other assumes. The glass's tint is
     // applied where the light is used (SurfaceTransmittance).
-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(t_SceneBVH, s_VisibilityFromMicromaps ? RAY_FLAG_FORCE_OMM_2_STATE : RAY_FLAG_NONE, 0xFF, ray);
     GlassFilter glass = NoGlassStoppingAtLights();   // (glowing glass: found as the light it is)
     RAY_QUERY_PROCEED_THROUGH_GLASS(query, 0.0, RAY_CONE_BOUNCE_SPREAD, glass)
