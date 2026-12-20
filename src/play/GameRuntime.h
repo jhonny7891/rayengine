@@ -13,6 +13,7 @@
 // share their prefab's, so changing one would change them all).
 // Copyright (c) 2026 RayEngine contributors.
 #pragma once
+#include "project/AssetMeta.h"
 
 #include "play/PlacedDecals.h"
 #include "navigation/NavCrowd.h"
@@ -41,6 +42,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include "assets/MeshData.h"
 
 namespace ray
 {
@@ -238,6 +241,13 @@ namespace ray
             std::function<int(const std::string& name)> busOf;
         };
         void SetSoundHooks(SoundHooks hooks) { m_soundHooks = std::move(hooks); }
+        struct FractureHooks
+        {
+            std::function<bool(const Guid& mesh, int pieceCount, uint32_t seed,
+                std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments)> fracture;
+        };
+        void SetFractureHooks(FractureHooks hooks) { m_fractureHooks = std::move(hooks); }
+
         // The settings a Sky, Clouds, Water or Particle Emitter shader has (the Inspector's), for code
         // setting them by name (ray::Object::SetShaderValue). Without it, any name is taken.
         void SetShaderFields(ShaderFieldSpecs fields) { m_shaderFields = std::move(fields); }
@@ -515,6 +525,17 @@ namespace ray
         };
         static constexpr uint64_t kPendingBit = 1ull << 63;
         std::vector<PendingSpawn> m_pendingSpawns;
+        struct PendingFracture
+        {
+            uint64_t object = 0;
+            int pieceCount = 12;
+            uint32_t seed = 0;
+            std::vector<uint64_t> handles;
+        };
+        std::vector<PendingFracture> m_pendingFractures;
+        FractureHooks m_fractureHooks;
+        static uint32_t ApiFracture(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max);
+
         // UI U5b: each List's rows, made and reused here (UpdateLists): the object, and the item it shows.
         struct ListRows
         {

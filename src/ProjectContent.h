@@ -345,6 +345,12 @@ namespace ray
 
         // Makes `<mesh name>.prefab` next to every mesh that no prefab uses yet. Returns the new
         // prefabs' paths. Their sidecars are written too, so they can be placed right away.
+        bool FractureAssetMesh(const Guid& guid, int pieceCount, uint32_t seed,
+            std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments);
+        static void RegisterRuntimeMesh(const Guid& guid, MeshData mesh, const std::map<std::string, Guid>& slots);
+        static void ClearRuntimeMeshes();
+        [[nodiscard]] static uint64_t RuntimeMeshGeneration();
+
         std::vector<std::string> CreatePrefabs();
 
         // Makes a prefab for one mesh (Explorer > Create Prefab), next to it: "<mesh name>.prefab",

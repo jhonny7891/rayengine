@@ -2,6 +2,7 @@
 // Copyright (c) 2026 RayEngine contributors.
 
 #include "play/GameRuntime.h"
+#include "ProjectContent.h"
 
 #include "navigation/NavScene.h"
 
@@ -171,6 +172,7 @@ namespace ray
         m_api.busCall = &ApiBusCall;
         m_api.busValue = &ApiBusValue;
         m_api.playMusic = &ApiPlayMusic;
+        m_api.fracture = &ApiFracture;
     }
 
     GameRuntime::~GameRuntime()
@@ -224,7 +226,8 @@ namespace ray
         m_gameData.clear();
         m_keptStates.clear();
         m_keptCaptured = false;
-        m_sceneMemory.clear();   // (each Play a new game: no scene remembered)
+        m_sceneMemory.clear();
+        ProjectContent::ClearRuntimeMeshes();   // (each Play a new game: no scene remembered)
         m_loading.reset();
         EnterScene(document, world);
     }
@@ -964,6 +967,95 @@ namespace ray
             m_spawned.insert(line.id());
             m_spawnedHandles[spawn.handle] = line.id();
         }
+        for (const PendingFracture& req : std::exchange(m_pendingFractures, {}))
+        {
+            const flecs::entity entity = Entity(req.object);
+            if (!entity || !m_fractureHooks.fracture)
+                continue;
+
+            flecs::entity meshEntity = entity;
+            const MeshAsset* meshAsset = entity.try_get<MeshAsset>();
+            if (!meshAsset || meshAsset->mesh.IsNull())
+            {
+                for (const flecs::entity& child : m_document->Descendants(entity))
+                    if (const MeshAsset* cm = child.try_get<MeshAsset>(); cm && !cm->mesh.IsNull())
+                    {
+                        meshEntity = child;
+                        meshAsset = cm;
+                        break;
+                    }
+            }
+            if (!meshAsset || meshAsset->mesh.IsNull())
+            {
+                log::warning("Fracture: object has no 3D mesh to shatter.");
+                continue;
+            }
+
+            std::vector<FracturedPiece> pieces;
+            std::map<std::string, Guid> assignments;
+            if (!m_fractureHooks.fracture(meshAsset->mesh, req.pieceCount, req.seed, pieces, assignments) || pieces.empty())
+                continue;
+
+            MaterialSlots baseSlots;
+            if (const MaterialSlots* ms = meshEntity.try_get<MaterialSlots>())
+                baseSlots = *ms;
+            for (const auto& [slotName, matGuid] : assignments)
+                if (!baseSlots.slots.count(slotName))
+                    baseSlots.slots[slotName] = matGuid;
+            baseSlots.present = true;
+
+            const WorldTransform* wt = meshEntity.try_get<WorldTransform>();
+            const affine3 worldAffine = wt ? wt->value : affine3::identity();
+            float3 worldPos, worldRotDeg, worldScale;
+            DecomposeTransform(worldAffine, float3(0.f), worldPos, worldRotDeg, worldScale);
+
+            const flecs::entity ownerForPrefab = SceneDocument::IsPart(entity) ? SceneDocument::OwnerOf(entity) : entity;
+            const Guid basePrefab = ownerForPrefab && ownerForPrefab.has<InstanceInfo>()
+                ? ownerForPrefab.get<InstanceInfo>().prefab : Guid{};
+
+            const size_t madeCount = std::min(pieces.size(), req.handles.size());
+            for (size_t i = 0; i != madeCount; ++i)
+            {
+                const Guid pieceGuid = Guid::Generate();
+                ProjectContent::RegisterRuntimeMesh(pieceGuid, std::move(pieces[i].mesh), assignments);
+                const float3 pieceWorldPos = worldAffine.transformPoint(pieces[i].offset);
+                const flecs::entity pieceEntity = m_document->AddInstance(basePrefab, pieceWorldPos, worldRotDeg, worldScale);
+                if (!pieceEntity)
+                    continue;
+                pieceEntity.set<MeshAsset>({ pieceGuid, false });
+                pieceEntity.set<MaterialSlots>(baseSlots);
+                m_spawned.insert(pieceEntity.id());
+                m_spawnedHandles[req.handles[i]] = pieceEntity.id();
+            }
+
+            const flecs::entity owner = SceneDocument::IsPart(entity) ? SceneDocument::OwnerOf(entity) : entity;
+            if (owner)
+                m_pendingDestroys.push_back(owner.id());
+        }
+        for (uint64_t handle : std::exchange(m_pendingDestroys, {}))
+        {
+            const flecs::entity entity = Entity(handle);
+            if (!entity || SceneDocument::IsPart(entity))
+                continue;
+            if (m_spawned.erase(entity.id()))
+            {
+                m_document->RemoveInstance(entity);
+                continue;
+            }
+            std::vector<flecs::entity> lines = { entity };
+            for (const flecs::entity& below : m_document->Descendants(entity))
+                lines.push_back(below);
+            std::vector<SceneDocument::Snapshot> group;
+            for (const flecs::entity& line : lines)
+            {
+                if (const auto was = m_lineTransforms.find(line.id()); was != m_lineTransforms.end())
+                    m_world->SetTransform(line, was->second, true);
+                m_spawned.erase(line.id());
+                group.push_back(m_document->TakeSnapshot(line));
+            }
+            m_document->RemoveInstance(entity);
+            m_destroyed.push_back(std::move(group));
+        }
     }
 
     // ---- The library's calls ----
@@ -1180,6 +1272,27 @@ namespace ray
             return 0;
         const flecs::entity parent = SceneWorld::ParentOf(entity);
         return parent ? parent.id() : 0;
+    }
+
+    uint32_t GameRuntime::ApiFracture(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max)
+    {
+        GameRuntime* self = static_cast<GameRuntime*>(engine);
+        if (!self || !self->Playing() || !object || !out || max == 0)
+            return 0;
+        const uint32_t count = uint32_t(std::clamp(pieceCount, 2, int(std::min<uint32_t>(max, 64))));
+        PendingFracture req;
+        req.object = object;
+        req.pieceCount = int(count);
+        req.seed = seed;
+        req.handles.reserve(count);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint64_t handle = kPendingBit | ++self->m_spawnCount;
+            req.handles.push_back(handle);
+            out[i] = handle;
+        }
+        self->m_pendingFractures.push_back(std::move(req));
+        return count;
     }
 
     uint64_t GameRuntime::ApiSpawn(void* engine, const uint64_t* prefabGuid, const void* transform)

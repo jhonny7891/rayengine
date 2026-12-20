@@ -5220,6 +5220,16 @@ namespace ray
         clips.find = [this](const std::string& name, const std::string& nearClip, std::string& error) { return FindClipByName(name, nearClip, error); };
         clips.info = [this](const std::string& guid, std::string& name, float& seconds) { return ClipInfo(guid, name, seconds); };
         m_gameRuntime->SetClipHooks(std::move(clips));
+        GameRuntime::FractureHooks fractureHooks;
+        fractureHooks.fracture = [this](const Guid& meshGuid, int pieceCount, uint32_t seed,
+                                     std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments) -> bool {
+            if (!m_project || !m_assets)
+                return false;
+            ProjectContent project(*m_project, *m_assets);
+            return project.FractureAssetMesh(meshGuid, pieceCount, seed, pieces, assignments);
+        };
+        m_gameRuntime->SetFractureHooks(std::move(fractureHooks));
+
         // Sound (S1b): a sound's file read the first time the game plays it and kept (until the
         // project's files change).
         GameRuntime::SoundHooks sounds;
@@ -8150,14 +8160,26 @@ namespace ray
             ;   // (still reading: the old scene drawn meanwhile)
         else if (m_refresh == Refresh::Everything || (m_refresh != Refresh::None && !m_sceneLoaded))
             BuildContent();
-        else if (m_refresh != Refresh::None)
+        else
         {
-            const auto now = std::chrono::steady_clock::now();
-            if (s_lastInPlaceDone.time_since_epoch().count() == 0
-                || std::chrono::duration<double>(now - s_lastInPlaceDone).count() >= 1.5)
+            static uint64_t s_appliedRuntimeMeshGen = 0;
+            const uint64_t rtGen = ProjectContent::RuntimeMeshGeneration();
+            if (rtGen != s_appliedRuntimeMeshGen)
             {
+                s_appliedRuntimeMeshGen = rtGen;
+                m_refresh = std::max(m_refresh, Refresh::RenderMeshes);
                 UpdateSceneInPlace(m_refresh == Refresh::Prefabs);
                 s_lastInPlaceDone = std::chrono::steady_clock::now();
+            }
+            else if (m_refresh != Refresh::None)
+            {
+                const auto now = std::chrono::steady_clock::now();
+                if (s_lastInPlaceDone.time_since_epoch().count() == 0
+                    || std::chrono::duration<double>(now - s_lastInPlaceDone).count() >= 1.5)
+                {
+                    UpdateSceneInPlace(m_refresh == Refresh::Prefabs);
+                    s_lastInPlaceDone = std::chrono::steady_clock::now();
+                }
             }
         }
     }

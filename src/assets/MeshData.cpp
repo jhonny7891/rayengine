@@ -174,4 +174,224 @@ namespace ray
         ComputeBounds(out);
         return out;
     }
+
+    namespace
+    {
+        struct ClipVertex
+        {
+            float3 pos;
+            float3 normal;
+            float2 uv;
+            float4 tangent;
+            bool onCutPlane = false;
+        };
+
+        ClipVertex LerpClipVertex(const ClipVertex& a, const ClipVertex& b, float t, bool cutEdge)
+        {
+            ClipVertex out;
+            out.pos = a.pos + (b.pos - a.pos) * t;
+            const float3 n = a.normal + (b.normal - a.normal) * t;
+            const float len = length(n);
+            out.normal = len > 1e-6f ? (n / len) : a.normal;
+            out.uv = a.uv + (b.uv - a.uv) * t;
+            const float3 tan = float3(a.tangent.x, a.tangent.y, a.tangent.z)
+                + (float3(b.tangent.x, b.tangent.y, b.tangent.z) - float3(a.tangent.x, a.tangent.y, a.tangent.z)) * t;
+            const float tlen = length(tan);
+            const float3 tn = tlen > 1e-6f ? (tan / tlen) : float3(1.f, 0.f, 0.f);
+            out.tangent = float4(tn, a.tangent.w);
+            out.onCutPlane = cutEdge;
+            return out;
+        }
+
+        std::vector<ClipVertex> ClipPolygonAgainstPlane(const std::vector<ClipVertex>& poly,
+            const float3& planePoint, const float3& planeNormal,
+            std::vector<std::pair<float3, float3>>& cutSegments)
+        {
+            std::vector<ClipVertex> out;
+            if (poly.empty())
+                return out;
+            out.reserve(poly.size() + 2);
+            std::vector<float3> newCutPoints;
+            for (size_t i = 0; i < poly.size(); ++i)
+            {
+                const ClipVertex& cur = poly[i];
+                const ClipVertex& next = poly[(i + 1) % poly.size()];
+                const float d0 = dot(cur.pos - planePoint, planeNormal);
+                const float d1 = dot(next.pos - planePoint, planeNormal);
+                const bool in0 = d0 <= 1e-6f;
+                const bool in1 = d1 <= 1e-6f;
+                if (in0)
+                    out.push_back(cur);
+                if (in0 != in1)
+                {
+                    const float denom = d0 - d1;
+                    const float t = std::abs(denom) > 1e-8f ? std::clamp(d0 / denom, 0.f, 1.f) : 0.5f;
+                    ClipVertex hit = LerpClipVertex(cur, next, t, true);
+                    out.push_back(hit);
+                    newCutPoints.push_back(hit.pos);
+                }
+            }
+            if (newCutPoints.size() == 2)
+                cutSegments.push_back({ newCutPoints[0], newCutPoints[1] });
+            return out;
+        }
+    }
+
+    std::vector<FracturedPiece> FractureMesh(const MeshData& mesh, int pieceCount, uint32_t seed)
+    {
+        std::vector<FracturedPiece> result;
+        if (mesh.positions.empty() || mesh.indices.size() < 3)
+            return result;
+
+        MeshData source = mesh;
+        if (source.bounds.isempty())
+            ComputeBounds(source);
+
+        const int count = std::clamp(pieceCount, 2, 64);
+        const float3 bmin = source.bounds.m_mins;
+        const float3 bmax = source.bounds.m_maxs;
+        const float3 extent = max(bmax - bmin, float3(1e-3f));
+
+        uint32_t rng = seed ? seed : 0x9e3779b9u;
+        auto nextFloat = [&]() {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return float(rng & 0x00FFFFFFu) / float(0x01000000u);
+        };
+
+        std::vector<float3> sites;
+        sites.reserve(size_t(count));
+        for (int i = 0; i < count; ++i)
+        {
+            const float rx = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
+            const float ry = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
+            const float rz = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
+            sites.push_back(bmin + float3(rx * extent.x, ry * extent.y, rz * extent.z));
+        }
+
+        const bool hasUvs = source.uvs.size() == source.positions.size();
+        const bool hasTangents = source.tangents.size() == source.positions.size();
+
+        for (int cell = 0; cell < count; ++cell)
+        {
+            MeshData piece;
+            piece.slots = source.slots.empty() ? std::vector<SlotMaterial>{ SlotMaterial{ "Default" } } : source.slots;
+            std::vector<std::vector<uint32_t>> slotIndices(piece.slots.size());
+            std::vector<std::pair<float3, float3>> capSegments;
+
+            auto addVertex = [&](const ClipVertex& v) -> uint32_t {
+                const uint32_t idx = uint32_t(piece.positions.size());
+                piece.positions.push_back(v.pos);
+                piece.normals.push_back(v.normal);
+                if (hasUvs)
+                    piece.uvs.push_back(v.uv);
+                if (hasTangents)
+                    piece.tangents.push_back(v.tangent);
+                return idx;
+            };
+
+            const std::vector<MeshPart> parts = source.parts.empty()
+                ? std::vector<MeshPart>{ MeshPart{ 0, uint32_t(source.indices.size()), 0 } }
+                : source.parts;
+
+            for (const MeshPart& part : parts)
+            {
+                const uint32_t slot = part.slot < slotIndices.size() ? part.slot : 0u;
+                for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount && i + 2 < source.indices.size(); i += 3)
+                {
+                    std::vector<ClipVertex> poly(3);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const uint32_t vi = source.indices[i + size_t(k)];
+                        poly[size_t(k)].pos = source.positions[vi];
+                        poly[size_t(k)].normal = vi < source.normals.size() ? source.normals[vi] : float3(0.f, 1.f, 0.f);
+                        poly[size_t(k)].uv = hasUvs ? source.uvs[vi] : float2(0.f, 0.f);
+                        poly[size_t(k)].tangent = hasTangents ? source.tangents[vi] : float4(1.f, 0.f, 0.f, 1.f);
+                    }
+
+                    for (int other = 0; other < count && !poly.empty(); ++other)
+                    {
+                        if (other == cell)
+                            continue;
+                        const float3 diff = sites[size_t(other)] - sites[size_t(cell)];
+                        const float dist = length(diff);
+                        if (dist < 1e-6f)
+                            continue;
+                        const float3 planeNormal = diff / dist;
+                        const float3 planePoint = (sites[size_t(cell)] + sites[size_t(other)]) * 0.5f;
+                        poly = ClipPolygonAgainstPlane(poly, planePoint, planeNormal, capSegments);
+                    }
+
+                    if (poly.size() < 3)
+                        continue;
+
+                    const uint32_t v0 = addVertex(poly[0]);
+                    for (size_t k = 1; k + 1 < poly.size(); ++k)
+                    {
+                        const uint32_t v1 = addVertex(poly[k]);
+                        const uint32_t v2 = addVertex(poly[k + 1]);
+                        slotIndices[slot].insert(slotIndices[slot].end(), { v0, v1, v2 });
+                    }
+                }
+            }
+
+            if (!capSegments.empty() && !piece.positions.empty())
+            {
+                float3 capCenter = float3(0.f);
+                for (const auto& seg : capSegments)
+                    capCenter += (seg.first + seg.second) * 0.5f;
+                capCenter /= float(capSegments.size());
+
+                const uint32_t capSlot = 0;
+                for (const auto& seg : capSegments)
+                {
+                    const float3 e1 = seg.first - capCenter;
+                    const float3 e2 = seg.second - capCenter;
+                    float3 n = cross(e1, e2);
+                    const float nlen = length(n);
+                    if (nlen < 1e-7f)
+                        continue;
+                    n /= nlen;
+                    if (dot(n, capCenter - sites[size_t(cell)]) < 0.f)
+                        n = -n;
+
+                    ClipVertex vc{ capCenter, n, float2(0.5f, 0.5f), float4(1.f, 0.f, 0.f, 1.f), true };
+                    ClipVertex va{ seg.first, n, float2(0.f, 0.f), float4(1.f, 0.f, 0.f, 1.f), true };
+                    ClipVertex vb{ seg.second, n, float2(1.f, 0.f), float4(1.f, 0.f, 0.f, 1.f), true };
+                    const uint32_t ic = addVertex(vc);
+                    const uint32_t ia = addVertex(va);
+                    const uint32_t ib = addVertex(vb);
+                    if (dot(cross(seg.first - capCenter, seg.second - capCenter), n) >= 0.f)
+                        slotIndices[capSlot].insert(slotIndices[capSlot].end(), { ic, ia, ib });
+                    else
+                        slotIndices[capSlot].insert(slotIndices[capSlot].end(), { ic, ib, ia });
+                }
+            }
+
+            for (size_t s = 0; s < slotIndices.size(); ++s)
+            {
+                if (slotIndices[s].empty())
+                    continue;
+                const uint32_t first = uint32_t(piece.indices.size());
+                piece.indices.insert(piece.indices.end(), slotIndices[s].begin(), slotIndices[s].end());
+                piece.parts.push_back({ first, uint32_t(slotIndices[s].size()), uint32_t(s) });
+            }
+
+            if (piece.indices.size() < 3)
+                continue;
+
+            float3 centroid = float3(0.f);
+            for (const float3& p : piece.positions)
+                centroid += p;
+            centroid /= float(piece.positions.size());
+            for (float3& p : piece.positions)
+                p -= centroid;
+            ComputeBounds(piece);
+
+            result.push_back({ std::move(piece), centroid });
+        }
+
+        return result;
+    }
 }

@@ -388,6 +388,7 @@ namespace ray::detail
         // Version 47. shaderColour: as shaderValue, for a colour setting of the component's shader:
         // `rgb` three numbers (linear), read into or set from. 0: no such component or colour setting.
         int (*shaderColour)(void* engine, uint64_t object, const char* component, const char* property, float* rgb, int write);
+        uint32_t (*fracture)(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max);
     };
 
     // What RayCodeLoad returns.

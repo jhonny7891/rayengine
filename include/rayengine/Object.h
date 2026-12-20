@@ -248,6 +248,21 @@ namespace ray
             return Live() && detail::g_api->component(detail::g_api->engine, m_id, detail::ComponentName<T>(), 0) != nullptr;
         }
 
+        // Shatters this 3D mesh object in place into interlocking puzzle pieces at runtime,
+        // removes the original object, and returns the spawned piece objects.
+        std::vector<Object> Fracture(int pieceCount = 12, uint32_t seed = 0) const
+        {
+            std::vector<Object> out;
+            if (!Live() || !detail::g_api->fracture)
+                return out;
+            uint64_t ids[64];
+            const uint32_t count = detail::g_api->fracture(detail::g_api->engine, m_id, pieceCount, seed, ids, 64);
+            out.reserve(count);
+            for (uint32_t i = 0; i < count && i < 64; ++i)
+                out.emplace_back(ids[i]);
+            return out;
+        }
+
         // The same object.
         bool operator==(const Object& other) const { return m_id == other.m_id; }
         // Not the same object.

@@ -75,10 +75,68 @@ namespace ray
         return m_materials;
     }
 
+    namespace
+    {
+        struct RuntimeMeshEntry
+        {
+            MeshData mesh;
+            MetaMaterials assignments;
+        };
+        std::unordered_map<Guid, RuntimeMeshEntry>& RuntimeMeshes()
+        {
+            static std::unordered_map<Guid, RuntimeMeshEntry> map;
+            return map;
+        }
+        uint64_t& RuntimeMeshGen()
+        {
+            static uint64_t gen = 0;
+            return gen;
+        }
+    }
+
+    bool ProjectContent::FractureAssetMesh(const Guid& guid, int pieceCount, uint32_t seed,
+        std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments)
+    {
+        const LoadedMesh& loaded = LoadMesh(guid);
+        if (!loaded.ok || loaded.mesh.TriangleCount() == 0)
+            return false;
+        assignments = loaded.assignments.slots;
+        pieces = FractureMesh(loaded.mesh, pieceCount, seed);
+        return !pieces.empty();
+    }
+
+    void ProjectContent::RegisterRuntimeMesh(const Guid& guid, MeshData mesh, const std::map<std::string, Guid>& slots)
+    {
+        MetaMaterials meta; meta.slots = slots; RuntimeMeshes()[guid] = { std::move(mesh), std::move(meta) };
+        ++RuntimeMeshGen();
+    }
+
+    void ProjectContent::ClearRuntimeMeshes()
+    {
+        if (!RuntimeMeshes().empty())
+        {
+            RuntimeMeshes().clear();
+            ++RuntimeMeshGen();
+        }
+    }
+
+    uint64_t ProjectContent::RuntimeMeshGeneration()
+    {
+        return RuntimeMeshGen();
+    }
+
     const ProjectContent::LoadedMesh& ProjectContent::LoadMesh(const Guid& guid)
     {
         if (auto it = m_meshes.find(guid); it != m_meshes.end())
             return it->second;
+        if (auto rt = RuntimeMeshes().find(guid); rt != RuntimeMeshes().end())
+        {
+            LoadedMesh& loaded = m_meshes[guid];
+            loaded.mesh = rt->second.mesh;
+            loaded.assignments = rt->second.assignments;
+            loaded.ok = loaded.mesh.TriangleCount() > 0;
+            return loaded;
+        }
         LoadedMesh& loaded = m_meshes[guid];
 
         const AssetRecord* record = m_assets.Find(guid);
@@ -2541,10 +2599,11 @@ void Deform(inout DeformVertex v, DeformInput input)
             for (const auto& [slot, material] : variant.slots)
                 assignments.slots[slot] = material;
             const AssetRecord* meshRecord = m_assets.Find(variant.mesh);
+            const std::string meshPath = meshRecord ? meshRecord->path : ("Runtime/Fracture_" + variant.mesh.ToString());
             content.variantItems.push_back(int32_t(content.items.size()));
             content.items.push_back({ loaded.mesh,
-                ResolveMaterials(meshRecord->path, loaded.mesh, assignments, m_assets, Materials(), warnings) });
-            content.sources.insert(meshRecord->path);
+                ResolveMaterials(meshPath, loaded.mesh, assignments, m_assets, Materials(), warnings) });
+            content.sources.insert(meshPath);
             if (!loaded.mesh.Skinned())
                 continue;
             content.skinnedMeshes.insert(variant.mesh);
