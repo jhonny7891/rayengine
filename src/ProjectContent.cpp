@@ -111,6 +111,11 @@ namespace ray
         ++RuntimeMeshGen();
     }
 
+    bool ProjectContent::HasRuntimeMeshes()
+    {
+        return !RuntimeMeshes().empty();
+    }
+
     void ProjectContent::ClearRuntimeMeshes()
     {
         if (!RuntimeMeshes().empty())

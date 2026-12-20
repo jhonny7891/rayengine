@@ -349,6 +349,7 @@ namespace ray
             std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments);
         static void RegisterRuntimeMesh(const Guid& guid, MeshData mesh, const std::map<std::string, Guid>& slots);
         static void ClearRuntimeMeshes();
+        static bool HasRuntimeMeshes();
         [[nodiscard]] static uint64_t RuntimeMeshGeneration();
 
         std::vector<std::string> CreatePrefabs();

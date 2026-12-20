@@ -533,6 +533,17 @@ namespace ray
             std::vector<uint64_t> handles;
         };
         std::vector<PendingFracture> m_pendingFractures;
+        struct StaggeredShard
+        {
+            uint64_t handle = 0;
+            Guid pieceGuid;
+            donut::math::float3 worldPos{};
+            donut::math::float3 worldRotDeg{};
+            donut::math::float3 worldScale{ 1.f, 1.f, 1.f };
+            MaterialSlots slots;
+        };
+        std::vector<StaggeredShard> m_staggeredShards;
+
         FractureHooks m_fractureHooks;
         static uint32_t ApiFracture(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max);
 

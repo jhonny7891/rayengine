@@ -227,6 +227,7 @@ namespace ray
         m_keptStates.clear();
         m_keptCaptured = false;
         m_sceneMemory.clear();
+        m_staggeredShards.clear();
         ProjectContent::ClearRuntimeMeshes();   // (each Play a new game: no scene remembered)
         m_loading.reset();
         EnterScene(document, world);
@@ -896,6 +897,23 @@ namespace ray
     void GameRuntime::ApplySpawnsAndDestroys()
     {
         // Destroyed first (a spawn and a destroy of the same object in one system: it never shows).
+        if (!m_staggeredShards.empty())
+        {
+            const size_t batch = m_staggeredShards.size();
+            for (size_t i = 0; i != batch; ++i)
+            {
+                const StaggeredShard& s = m_staggeredShards[i];
+                const flecs::entity pieceEntity = m_document->AddInstance(Guid{}, s.worldPos, s.worldRotDeg, s.worldScale);
+                if (!pieceEntity)
+                    continue;
+                pieceEntity.set<MeshAsset>({ s.pieceGuid, false });
+                pieceEntity.set<MaterialSlots>(s.slots);
+                m_spawned.insert(pieceEntity.id());
+                m_spawnedHandles[s.handle] = pieceEntity.id();
+            }
+            m_staggeredShards.erase(m_staggeredShards.begin(), m_staggeredShards.begin() + ptrdiff_t(batch));
+        }
+
         for (uint64_t handle : std::exchange(m_pendingDestroys, {}))
         {
             if (handle & kPendingBit)
@@ -1019,13 +1037,14 @@ namespace ray
                 const Guid pieceGuid = Guid::Generate();
                 ProjectContent::RegisterRuntimeMesh(pieceGuid, std::move(pieces[i].mesh), assignments);
                 const float3 pieceWorldPos = worldAffine.transformPoint(pieces[i].offset);
-                const flecs::entity pieceEntity = m_document->AddInstance(basePrefab, pieceWorldPos, worldRotDeg, worldScale);
-                if (!pieceEntity)
-                    continue;
-                pieceEntity.set<MeshAsset>({ pieceGuid, false });
-                pieceEntity.set<MaterialSlots>(baseSlots);
-                m_spawned.insert(pieceEntity.id());
-                m_spawnedHandles[req.handles[i]] = pieceEntity.id();
+                m_staggeredShards.push_back({
+                    req.handles[i],
+                    pieceGuid,
+                    pieceWorldPos,
+                    worldRotDeg,
+                    worldScale,
+                    baseSlots
+                });
             }
 
             const flecs::entity owner = SceneDocument::IsPart(entity) ? SceneDocument::OwnerOf(entity) : entity;

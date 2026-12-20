@@ -4,6 +4,7 @@
 #include "assets/MeshData.h"
 
 #include <cmath>
+#include <unordered_map>
 
 using namespace donut::math;
 
@@ -247,129 +248,220 @@ namespace ray
         if (source.bounds.isempty())
             ComputeBounds(source);
 
-        const int count = std::clamp(pieceCount, 2, 64);
-        const float3 bmin = source.bounds.m_mins;
-        const float3 bmax = source.bounds.m_maxs;
-        const float3 extent = max(bmax - bmin, float3(1e-3f));
+        const uint32_t triCount = uint32_t(source.indices.size() / 3);
+        const int k = std::clamp(pieceCount, 2, int(std::min<uint32_t>(triCount, 64)));
 
+        // Compute triangle centroids
+        std::vector<float3> triCentroids(triCount);
+        for (uint32_t t = 0; t < triCount; ++t)
+        {
+            const float3& a = source.positions[source.indices[t * 3 + 0]];
+            const float3& b = source.positions[source.indices[t * 3 + 1]];
+            const float3& c = source.positions[source.indices[t * 3 + 2]];
+            triCentroids[t] = (a + b + c) * (1.f / 3.f);
+        }
+
+        // Deterministic K-Means++ initialization for compact 3D chunks (no thin strips)
         uint32_t rng = seed ? seed : 0x9e3779b9u;
-        auto nextFloat = [&]() {
+        auto nextU32 = [&]() {
             rng ^= rng << 13;
             rng ^= rng >> 17;
             rng ^= rng << 5;
-            return float(rng & 0x00FFFFFFu) / float(0x01000000u);
+            return rng;
         };
 
-        std::vector<float3> sites;
-        sites.reserve(size_t(count));
-        for (int i = 0; i < count; ++i)
+        std::vector<float3> centers;
+        centers.reserve(size_t(k));
+        centers.push_back(triCentroids[nextU32() % triCount]);
+
+        std::vector<float> minDist2(triCount, 1e30f);
+        for (int c = 1; c < k; ++c)
         {
-            const float rx = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
-            const float ry = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
-            const float rz = std::pow(nextFloat(), 0.85f + 0.3f * nextFloat());
-            sites.push_back(bmin + float3(rx * extent.x, ry * extent.y, rz * extent.z));
+            double sum = 0.0;
+            for (uint32_t t = 0; t < triCount; ++t)
+            {
+                const float3 d = triCentroids[t] - centers.back();
+                const float d2 = dot(d, d);
+                if (d2 < minDist2[t])
+                    minDist2[t] = d2;
+                sum += double(minDist2[t]);
+            }
+            if (sum <= 1e-12)
+            {
+                centers.push_back(triCentroids[nextU32() % triCount]);
+                continue;
+            }
+            const double pick = (double(nextU32() & 0x00FFFFFFu) / double(0x01000000u)) * sum;
+            double acc = 0.0;
+            uint32_t chosen = 0;
+            for (uint32_t t = 0; t < triCount; ++t)
+            {
+                acc += double(minDist2[t]);
+                if (acc >= pick)
+                {
+                    chosen = t;
+                    break;
+                }
+            }
+            centers.push_back(triCentroids[chosen]);
         }
+
+        std::vector<int> triCluster(triCount, 0);
+        for (int iter = 0; iter < 8; ++iter)
+        {
+            bool changed = false;
+            for (uint32_t t = 0; t < triCount; ++t)
+            {
+                int best = 0;
+                float bestD2 = 1e30f;
+                for (int c = 0; c < k; ++c)
+                {
+                    const float3 d = triCentroids[t] - centers[size_t(c)];
+                    const float d2 = dot(d, d);
+                    if (d2 < bestD2)
+                    {
+                        bestD2 = d2;
+                        best = c;
+                    }
+                }
+                if (triCluster[t] != best)
+                {
+                    triCluster[t] = best;
+                    changed = true;
+                }
+            }
+            if (!changed && iter > 0)
+                break;
+
+            std::vector<float3> newCenters(size_t(k), float3(0.f));
+            std::vector<uint32_t> counts(size_t(k), 0);
+            for (uint32_t t = 0; t < triCount; ++t)
+            {
+                const int c = triCluster[t];
+                newCenters[size_t(c)] += triCentroids[t];
+                counts[size_t(c)] += 1;
+            }
+            for (int c = 0; c < k; ++c)
+                if (counts[size_t(c)] > 0)
+                    centers[size_t(c)] = newCenters[size_t(c)] / float(counts[size_t(c)]);
+        }
+
+        std::vector<uint32_t> triSlot(triCount, 0);
+        for (const MeshPart& part : source.parts)
+            for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount && i / 3 < triCount; i += 3)
+                triSlot[i / 3] = part.slot;
 
         const bool hasUvs = source.uvs.size() == source.positions.size();
         const bool hasTangents = source.tangents.size() == source.positions.size();
+        const std::vector<SlotMaterial> baseSlots = source.slots.empty()
+            ? std::vector<SlotMaterial>{ SlotMaterial{ "Default" } } : source.slots;
 
-        for (int cell = 0; cell < count; ++cell)
+        const float3 modelExtent = max(source.bounds.m_maxs - source.bounds.m_mins, float3(1e-3f));
+        const float shellThickness = std::clamp(length(modelExtent) * 0.015f, 0.005f, 0.04f);
+
+        auto posKey = [](const float3& p) -> uint64_t {
+            const int64_t ix = int64_t(std::llround(double(p.x) * 10000.0));
+            const int64_t iy = int64_t(std::llround(double(p.y) * 10000.0));
+            const int64_t iz = int64_t(std::llround(double(p.z) * 10000.0));
+            uint64_t h = uint64_t(ix) * 73856093ull ^ uint64_t(iy) * 19349663ull ^ uint64_t(iz) * 83492791ull;
+            return h;
+        };
+
+        for (int c = 0; c < k; ++c)
         {
             MeshData piece;
-            piece.slots = source.slots.empty() ? std::vector<SlotMaterial>{ SlotMaterial{ "Default" } } : source.slots;
+            piece.slots = baseSlots;
             std::vector<std::vector<uint32_t>> slotIndices(piece.slots.size());
-            std::vector<std::pair<float3, float3>> capSegments;
+            std::vector<uint32_t> remap(source.positions.size(), UINT32_MAX);
 
-            auto addVertex = [&](const ClipVertex& v) -> uint32_t {
-                const uint32_t idx = uint32_t(piece.positions.size());
-                piece.positions.push_back(v.pos);
-                piece.normals.push_back(v.normal);
-                if (hasUvs)
-                    piece.uvs.push_back(v.uv);
-                if (hasTangents)
-                    piece.tangents.push_back(v.tangent);
-                return idx;
+            auto copyVertex = [&](uint32_t vi) -> uint32_t {
+                if (remap[vi] == UINT32_MAX)
+                {
+                    remap[vi] = uint32_t(piece.positions.size());
+                    piece.positions.push_back(source.positions[vi]);
+                    piece.normals.push_back(vi < source.normals.size() ? source.normals[vi] : float3(0.f, 1.f, 0.f));
+                    if (hasUvs)
+                        piece.uvs.push_back(source.uvs[vi]);
+                    if (hasTangents)
+                        piece.tangents.push_back(source.tangents[vi]);
+                }
+                return remap[vi];
             };
 
-            const std::vector<MeshPart> parts = source.parts.empty()
-                ? std::vector<MeshPart>{ MeshPart{ 0, uint32_t(source.indices.size()), 0 } }
-                : source.parts;
-
-            for (const MeshPart& part : parts)
+            struct DirEdge
             {
-                const uint32_t slot = part.slot < slotIndices.size() ? part.slot : 0u;
-                for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount && i + 2 < source.indices.size(); i += 3)
+                uint32_t ia, ib;
+                uint64_t ka, kb;
+            };
+            std::vector<DirEdge> edges;
+
+            for (uint32_t t = 0; t < triCount; ++t)
+            {
+                if (triCluster[t] != c)
+                    continue;
+                const uint32_t s = triSlot[t] < slotIndices.size() ? triSlot[t] : 0u;
+                const uint32_t i0 = copyVertex(source.indices[t * 3 + 0]);
+                const uint32_t i1 = copyVertex(source.indices[t * 3 + 1]);
+                const uint32_t i2 = copyVertex(source.indices[t * 3 + 2]);
+                slotIndices[s].insert(slotIndices[s].end(), { i0, i1, i2 });
+
+                const uint64_t k0 = posKey(piece.positions[i0]);
+                const uint64_t k1 = posKey(piece.positions[i1]);
+                const uint64_t k2 = posKey(piece.positions[i2]);
+                edges.push_back({ i0, i1, k0, k1 });
+                edges.push_back({ i1, i2, k1, k2 });
+                edges.push_back({ i2, i0, k2, k0 });
+            }
+
+            const uint32_t outerVertCount = uint32_t(piece.positions.size());
+            if (outerVertCount < 3)
+                continue;
+
+            // Create clean thin inner wall (no spikes to centroid)
+            for (uint32_t v = 0; v < outerVertCount; ++v)
+            {
+                const float3 n = piece.normals[v];
+                piece.positions.push_back(piece.positions[v] - n * shellThickness);
+                piece.normals.push_back(-n);
+                if (hasUvs) piece.uvs.push_back(piece.uvs[v]);
+                if (hasTangents) piece.tangents.push_back(piece.tangents[v]);
+            }
+
+            for (size_t s = 0; s != slotIndices.size(); ++s)
+            {
+                const size_t outerCount = slotIndices[s].size();
+                for (size_t i = 0; i + 2 < outerCount; i += 3)
                 {
-                    std::vector<ClipVertex> poly(3);
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        const uint32_t vi = source.indices[i + size_t(k)];
-                        poly[size_t(k)].pos = source.positions[vi];
-                        poly[size_t(k)].normal = vi < source.normals.size() ? source.normals[vi] : float3(0.f, 1.f, 0.f);
-                        poly[size_t(k)].uv = hasUvs ? source.uvs[vi] : float2(0.f, 0.f);
-                        poly[size_t(k)].tangent = hasTangents ? source.tangents[vi] : float4(1.f, 0.f, 0.f, 1.f);
-                    }
-
-                    for (int other = 0; other < count && !poly.empty(); ++other)
-                    {
-                        if (other == cell)
-                            continue;
-                        const float3 diff = sites[size_t(other)] - sites[size_t(cell)];
-                        const float dist = length(diff);
-                        if (dist < 1e-6f)
-                            continue;
-                        const float3 planeNormal = diff / dist;
-                        const float3 planePoint = (sites[size_t(cell)] + sites[size_t(other)]) * 0.5f;
-                        poly = ClipPolygonAgainstPlane(poly, planePoint, planeNormal, capSegments);
-                    }
-
-                    if (poly.size() < 3)
-                        continue;
-
-                    const uint32_t v0 = addVertex(poly[0]);
-                    for (size_t k = 1; k + 1 < poly.size(); ++k)
-                    {
-                        const uint32_t v1 = addVertex(poly[k]);
-                        const uint32_t v2 = addVertex(poly[k + 1]);
-                        slotIndices[slot].insert(slotIndices[slot].end(), { v0, v1, v2 });
-                    }
+                    const uint32_t b0 = slotIndices[s][i + 0] + outerVertCount;
+                    const uint32_t b1 = slotIndices[s][i + 1] + outerVertCount;
+                    const uint32_t b2 = slotIndices[s][i + 2] + outerVertCount;
+                    slotIndices[s].insert(slotIndices[s].end(), { b0, b2, b1 });
                 }
             }
 
-            if (!capSegments.empty() && !piece.positions.empty())
+            // O(N) hash lookup for twin edges (replaces O(N^2) nested loop)
+            std::unordered_map<uint64_t, uint32_t> edgeCounts;
+            edgeCounts.reserve(edges.size() * 2);
+            for (const DirEdge& e : edges)
             {
-                float3 capCenter = float3(0.f);
-                for (const auto& seg : capSegments)
-                    capCenter += (seg.first + seg.second) * 0.5f;
-                capCenter /= float(capSegments.size());
-
-                const uint32_t capSlot = 0;
-                for (const auto& seg : capSegments)
-                {
-                    const float3 e1 = seg.first - capCenter;
-                    const float3 e2 = seg.second - capCenter;
-                    float3 n = cross(e1, e2);
-                    const float nlen = length(n);
-                    if (nlen < 1e-7f)
-                        continue;
-                    n /= nlen;
-                    if (dot(n, capCenter - sites[size_t(cell)]) < 0.f)
-                        n = -n;
-
-                    ClipVertex vc{ capCenter, n, float2(0.5f, 0.5f), float4(1.f, 0.f, 0.f, 1.f), true };
-                    ClipVertex va{ seg.first, n, float2(0.f, 0.f), float4(1.f, 0.f, 0.f, 1.f), true };
-                    ClipVertex vb{ seg.second, n, float2(1.f, 0.f), float4(1.f, 0.f, 0.f, 1.f), true };
-                    const uint32_t ic = addVertex(vc);
-                    const uint32_t ia = addVertex(va);
-                    const uint32_t ib = addVertex(vb);
-                    if (dot(cross(seg.first - capCenter, seg.second - capCenter), n) >= 0.f)
-                        slotIndices[capSlot].insert(slotIndices[capSlot].end(), { ic, ia, ib });
-                    else
-                        slotIndices[capSlot].insert(slotIndices[capSlot].end(), { ic, ib, ia });
-                }
+                const uint64_t dirHash = e.ka * 1099511628211ull ^ e.kb;
+                edgeCounts[dirHash] += 1;
             }
 
-            for (size_t s = 0; s < slotIndices.size(); ++s)
+            for (const DirEdge& e : edges)
+            {
+                const uint64_t twinHash = e.kb * 1099511628211ull ^ e.ka;
+                if (edgeCounts.find(twinHash) != edgeCounts.end())
+                    continue;
+
+                const uint32_t oa = e.ia;
+                const uint32_t ob = e.ib;
+                const uint32_t ia = oa + outerVertCount;
+                const uint32_t ib = ob + outerVertCount;
+                slotIndices[0].insert(slotIndices[0].end(), { oa, ia, ib, oa, ib, ob });
+            }
+
+            for (size_t s = 0; s != slotIndices.size(); ++s)
             {
                 if (slotIndices[s].empty())
                     continue;

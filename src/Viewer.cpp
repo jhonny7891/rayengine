@@ -1403,9 +1403,17 @@ namespace ray
 
     void Viewer::UpdateSceneInPlace(bool prefabsChanged)
     {
-        m_texturesDirty = true;
-        m_freshCommandList = true;
-        ReclaimGpuMemorySafely(GetDevice());
+        if (!prefabsChanged && ProjectContent::HasRuntimeMeshes())
+        {
+            m_freshCommandList = true;
+            ReclaimGpuMemorySafely(GetDevice());
+        }
+        else
+        {
+            m_texturesDirty = true;
+            m_freshCommandList = true;
+            ReclaimGpuMemorySafely(GetDevice());
+        }
         Stopwatch total;
         ProjectContent project(*m_project, *m_assets);
         Stopwatch timer;
