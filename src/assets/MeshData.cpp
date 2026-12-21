@@ -248,6 +248,63 @@ namespace ray
         if (source.bounds.isempty())
             ComputeBounds(source);
 
+        // Subdivide low-poly meshes (like 12-triangle cubes) into small triangles so chunks are tight and fast on GPU
+        while (source.indices.size() / 3 < 384 && source.indices.size() / 3 > 0)
+        {
+            const bool srcUvs = source.uvs.size() == source.positions.size();
+            const bool srcTangents = source.tangents.size() == source.positions.size();
+            const size_t oldTriCount = source.indices.size() / 3;
+
+            std::vector<uint32_t> triSlots(oldTriCount, 0);
+            for (const MeshPart& part : source.parts)
+                for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount && i / 3 < oldTriCount; i += 3)
+                    triSlots[i / 3] = part.slot;
+
+            std::vector<std::vector<uint32_t>> newSlotIndices(std::max<size_t>(1, source.slots.size()));
+
+            auto midVertex = [&](uint32_t a, uint32_t b) -> uint32_t {
+                const uint32_t idx = uint32_t(source.positions.size());
+                source.positions.push_back((source.positions[a] + source.positions[b]) * 0.5f);
+                const float3 na = a < source.normals.size() ? source.normals[a] : float3(0.f, 1.f, 0.f);
+                const float3 nb = b < source.normals.size() ? source.normals[b] : float3(0.f, 1.f, 0.f);
+                const float3 nm = na + nb;
+                source.normals.push_back(length(nm) > 1e-6f ? normalize(nm) : float3(0.f, 1.f, 0.f));
+                if (srcUvs)
+                    source.uvs.push_back((source.uvs[a] + source.uvs[b]) * 0.5f);
+                if (srcTangents)
+                    source.tangents.push_back((source.tangents[a] + source.tangents[b]) * 0.5f);
+                return idx;
+            };
+
+            for (size_t t = 0; t < oldTriCount; ++t)
+            {
+                const uint32_t i0 = source.indices[t * 3 + 0];
+                const uint32_t i1 = source.indices[t * 3 + 1];
+                const uint32_t i2 = source.indices[t * 3 + 2];
+                const uint32_t m01 = midVertex(i0, i1);
+                const uint32_t m12 = midVertex(i1, i2);
+                const uint32_t m20 = midVertex(i2, i0);
+                const uint32_t s = triSlots[t] < newSlotIndices.size() ? triSlots[t] : 0u;
+                newSlotIndices[s].insert(newSlotIndices[s].end(), {
+                    i0, m01, m20,
+                    m01, i1, m12,
+                    m20, m12, i2,
+                    m01, m12, m20
+                });
+            }
+
+            source.indices.clear();
+            source.parts.clear();
+            for (size_t s = 0; s < newSlotIndices.size(); ++s)
+            {
+                if (newSlotIndices[s].empty())
+                    continue;
+                const uint32_t first = uint32_t(source.indices.size());
+                source.indices.insert(source.indices.end(), newSlotIndices[s].begin(), newSlotIndices[s].end());
+                source.parts.push_back({ first, uint32_t(newSlotIndices[s].size()), uint32_t(s) });
+            }
+        }
+
         const uint32_t triCount = uint32_t(source.indices.size() / 3);
         const int k = std::clamp(pieceCount, 2, int(std::min<uint32_t>(triCount, 64)));
 

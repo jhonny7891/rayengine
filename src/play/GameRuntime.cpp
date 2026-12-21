@@ -173,6 +173,7 @@ namespace ray
         m_api.busValue = &ApiBusValue;
         m_api.playMusic = &ApiPlayMusic;
         m_api.fracture = &ApiFracture;
+        m_api.spawnMesh = &ApiSpawnMesh;
     }
 
     GameRuntime::~GameRuntime()
@@ -248,6 +249,7 @@ namespace ray
         // Object fields found afresh as this scene plays (the last Play's are stale: UI U3b).
         world.World().remove_all(world.World().pair<ObjectFieldsResolved>(flecs::Wildcard));
         m_pendingSpawns.clear();
+        m_pendingMeshSpawns.clear();
         m_pendingDestroys.clear();
         m_placedDecals.Clear();
         m_lists.clear();
@@ -1312,6 +1314,20 @@ namespace ray
         }
         self->m_pendingFractures.push_back(std::move(req));
         return count;
+    }
+
+    uint64_t GameRuntime::ApiSpawnMesh(void* engine, const char* meshName, const void* transform)
+    {
+        GameRuntime* self = static_cast<GameRuntime*>(engine);
+        if (!self || !self->m_document || !meshName || !*meshName)
+            return 0;
+        PendingMeshSpawn ms;
+        ms.meshName = meshName;
+        if (transform)
+            std::memcpy(&ms.transform, transform, sizeof(Transform));
+        ms.handle = kPendingBit | ++self->m_spawnCount;
+        self->m_pendingMeshSpawns.push_back(std::move(ms));
+        return ms.handle;
     }
 
     uint64_t GameRuntime::ApiSpawn(void* engine, const uint64_t* prefabGuid, const void* transform)

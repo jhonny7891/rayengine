@@ -359,6 +359,7 @@ namespace ray
         static uint64_t ApiFind(void* engine, const char* name);
         static uint64_t ApiParent(void* engine, uint64_t object);
         static uint64_t ApiSpawn(void* engine, const uint64_t* prefabGuid, const void* transform);
+        static uint64_t ApiSpawnMesh(void* engine, const char* meshName, const void* transform);
         static void ApiDestroy(void* engine, uint64_t object);
         static uint64_t ApiPlaceDecal(void* engine, const uint64_t* prefabGuid, const float* point, const float* normal,
             float turnDegrees, float scale, float seconds, float fadeSeconds);
@@ -525,6 +526,14 @@ namespace ray
         };
         static constexpr uint64_t kPendingBit = 1ull << 63;
         std::vector<PendingSpawn> m_pendingSpawns;
+        struct PendingMeshSpawn
+        {
+            uint64_t handle = 0;
+            std::string meshName;
+            Transform transform{};
+        };
+        std::vector<PendingMeshSpawn> m_pendingMeshSpawns;
+
         struct PendingFracture
         {
             uint64_t object = 0;
