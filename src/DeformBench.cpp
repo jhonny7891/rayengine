@@ -221,81 +221,86 @@ namespace ray
         }
 
         // Part 1: refit and rebuild every frame, for each mesh and copy count.
-        Json::Value MeasureUpdates(Bench& bench, const std::vector<BenchMesh>& meshes)
+Json::Value MeasureUpdates(Bench& bench, const std::vector<BenchMesh>& meshes)
+{
+    Json::Value rows(Json::arrayValue);
+    log::info("Deform bench: BLAS update every frame (GPU ms for all copies, median of %d frames; refit / rebuild; memory)", kMeasured);
+    for (const BenchMesh& mesh : meshes)
+        for (uint32_t count : { 1u, 8u, 64u, 512u })
         {
-            Json::Value rows(Json::arrayValue);
-            log::info("Deform bench: BLAS update every frame (GPU ms for all copies, median of %d frames; refit / rebuild; memory)", kMeasured);
-            for (const BenchMesh& mesh : meshes)
-                for (uint32_t count : { 1u, 8u, 64u, 512u })
-                {
-                    if (uint64_t(count) * mesh.TriangleCount() > kMaxTriangles)
-                        continue;
-                    CopySet set;
-                    bench.commandList->open();
-                    set.Create(bench.device, bench.commandList, mesh, count, mesh.water ? 0.5f : 0.3f * mesh.height);
-                    bench.commandList->close();
-                    bench.device->executeCommandList(bench.commandList);
-                    bench.device->waitForIdle();
+            if (uint64_t(count) * mesh.TriangleCount() > kMaxTriangles)
+                continue;
+            CopySet set;
+            bench.commandList->open();
+            set.Create(bench.device, bench.commandList, mesh, count, mesh.water ? 0.5f : 0.3f * mesh.height);
+            bench.commandList->close();
+            bench.device->executeCommandList(bench.commandList);
+            bench.device->waitForIdle();
 
-                    const float buildMs = bench.Gpu([&](nvrhi::ICommandList* cl, nvrhi::ITimerQuery* timer) {
+            const float buildMs = bench.Gpu([&](nvrhi::ICommandList* cl, nvrhi::ITimerQuery* timer) {
+                cl->beginTimerQuery(timer);
+                set.Build(cl, false);
+                cl->endTimerQuery(timer);
+            });
+
+            auto frames = [&](bool update, bool batched = false) {
+                std::vector<float> times;
+                times.reserve(kMeasured);
+                for (int f = 0; f < kWarmup + kMeasured; ++f)
+                {
+                    const float ms = bench.Gpu([&](nvrhi::ICommandList* cl, nvrhi::ITimerQuery* timer) {
+                        set.Pose(cl, uint32_t(f));
+                        if (batched)
+                            set.PrepareBatch(cl);
                         cl->beginTimerQuery(timer);
-                        set.Build(cl, false);
+                        if (batched)
+                            set.BuildBatched(cl, update);
+                        else
+                            set.Build(cl, update);
                         cl->endTimerQuery(timer);
                     });
-                    auto frames = [&](bool update, bool batched = false) {
-                        std::vector<float> times;
-                        for (int f = 0; f < kWarmup + kMeasured; ++f)
-                        {
-                            const float ms = bench.Gpu([&](nvrhi::ICommandList* cl, nvrhi::ITimerQuery* timer) {
-                                set.Pose(cl, uint32_t(f));
-                                if (batched)
-                                    set.PrepareBatch(cl);
-                                cl->beginTimerQuery(timer);
-                                if (batched)
-                                    set.BuildBatched(cl, update);
-                                else
-                                    set.Build(cl, update);
-                                cl->endTimerQuery(timer);
-                            });
-                            if (f >= kWarmup)
-                                times.push_back(ms);
-                        }
-                        return Median(times);
-                    };
-                    const float refitMs = frames(true);
-                    const float refitBatchedMs = frames(true, true);
-                    const float rebuildMs = frames(false);
-                    // A rebuild as a rebuild-every-frame path would do it: built for speed, no refits.
-                    for (Copy& copy : set.copies)
-                    {
-                        copy.desc.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
-                        copy.blas = bench.device->createAccelStruct(copy.desc);
-                    }
-                    const float fastRebuildMs = frames(false);
-                    const int64_t blasBytes = BlasBytes(bench.device, mesh);
-
-                    Json::Value row;
-                    row["mesh"] = mesh.name;
-                    row["triangles"] = mesh.TriangleCount();
-                    row["copies"] = count;
-                    row["firstBuildMs"] = buildMs;
-                    row["refitMs"] = refitMs;
-                    row["refitBatchedMs"] = refitBatchedMs;     // (no barriers between the copies' refits)
-                    row["rebuildMs"] = rebuildMs;               // (fast to trace, refittable: as the refit's own BLAS)
-                    row["fastBuildRebuildMs"] = fastRebuildMs;  // (fast to build, not refittable)
-                    row["vertexBytesPerCopy"] = Json::UInt64(set.vertexBytes);
-                    row["blasBytesPerCopy"] = Json::Int64(blasBytes);
-                    const double totalMb = (double(set.vertexBytes) + double(std::max<int64_t>(blasBytes, 0))) * count / (1024.0 * 1024.0);
-                    row["memoryMb"] = totalMb;
-                    rows.append(row);
-                    log::info("Deform bench: %-12s %6u tris x %3u copies: refit %7.3f ms (batched %7.3f), rebuild %7.3f ms (fast build %7.3f), %8.1f MB%s",
-                        mesh.name.c_str(), mesh.TriangleCount(), count, refitMs, refitBatchedMs, rebuildMs, fastRebuildMs, totalMb, blasBytes < 0 ? " (vertices only)" : "");
+                    if (f >= kWarmup)
+                        times.push_back(ms);
                 }
-            return rows;
+                return Median(times);
+            };
+
+            const float refitMs = frames(true);
+            const float refitBatchedMs = frames(true, true);
+            const float rebuildMs = frames(false);
+
+            for (Copy& copy : set.copies)
+            {
+                copy.desc.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
+                copy.blas = bench.device->createAccelStruct(copy.desc);
+            }
+
+            const float fastRebuildMs = frames(false);
+            const int64_t blasBytes = BlasBytes(bench.device, mesh);
+
+            Json::Value row;
+            row["mesh"] = mesh.name;
+            row["triangles"] = mesh.TriangleCount();
+            row["copies"] = count;
+            row["firstBuildMs"] = buildMs;
+            row["refitMs"] = refitMs;
+            row["refitBatchedMs"] = refitBatchedMs;
+            row["rebuildMs"] = rebuildMs;
+            row["fastBuildRebuildMs"] = fastRebuildMs;
+            row["vertexBytesPerCopy"] = Json::UInt64(set.vertexBytes);
+            row["blasBytesPerCopy"] = Json::Int64(blasBytes);
+            const double totalMb = (double(set.vertexBytes) + double(std::max<int64_t>(blasBytes, 0))) * count / (1024.0 * 1024.0);
+            row["memoryMb"] = totalMb;
+            rows.append(row);
+
+            log::info("Deform bench: %-12s %6u tris x %3u copies: refit %7.3f ms (batched %7.3f), rebuild %7.3f ms (fast build %7.3f), %8.1f MB%s",
+                mesh.name.c_str(), mesh.TriangleCount(), count, refitMs, refitBatchedMs, rebuildMs, fastRebuildMs, totalMb, blasBytes < 0 ? " (vertices only)" : "");
         }
+    return rows;
+}
 
         // Part 2: rays through refitted BLASes bent far from their built shape, against rebuilt ones.
-        Json::Value MeasureTracing(Bench& bench, const BenchMesh& mesh, nvrhi::IComputePipeline* pipeline,
+Json::Value MeasureTracing(Bench& bench, const BenchMesh& mesh, nvrhi::IComputePipeline* pipeline,
             nvrhi::IBindingLayout* layout, uint32_t width, uint32_t height)
         {
             Json::Value rows(Json::arrayValue);
@@ -313,7 +318,10 @@ namespace ray
             sumDesc.debugName = "BenchSum";
             nvrhi::BufferHandle sum = bench.device->createBuffer(sumDesc);
 
-            for (float bend : { 0.15f, 0.4f })
+            const std::array<float, 2> bends = { 0.15f, 0.4f };
+            const std::array<const char*, 3> names = { "built at rest", "refitted bent", "rebuilt bent" };
+
+            for (float bend : bends)
                 for (int scenario = 0; scenario < 3; ++scenario)   // 0: built at rest; 1: built at rest, refitted bent; 2: rebuilt bent
                 {
                     if (scenario == 0 && bend != 0.15f)
@@ -333,17 +341,18 @@ namespace ray
                             bench.commandList->writeBuffer(copy.vertices, bent.data(), set.vertexBytes);
                         set.Build(bench.commandList, scenario == 1);
                     }
-                    std::vector<nvrhi::rt::InstanceDesc> instances(kSide * kSide);
-                    for (uint32_t i = 0; i < instances.size(); ++i)
+                    std::vector<nvrhi::rt::InstanceDesc> instances;
+                    instances.reserve(kSide * kSide);
+                    for (uint32_t i = 0; i < kSide * kSide; ++i)
                     {
-                        nvrhi::rt::InstanceDesc& d = instances[i];
-                        d = {};
+                        nvrhi::rt::InstanceDesc d = {};
                         d.bottomLevelAS = set.copies[(i * 2654435761u >> 7) % kCopies].blas.Get();
                         d.instanceMask = 0xFF;
                         d.flags = nvrhi::rt::InstanceFlags::TriangleCullDisable;
                         std::memcpy(d.transform, nvrhi::rt::c_IdentityTransform, sizeof(d.transform));
                         d.transform[3] = (float(i % kSide) - kSide * 0.5f) * spacing;
                         d.transform[11] = (float(i / kSide) - kSide * 0.5f) * spacing;
+                        instances.push_back(std::move(d));
                     }
                     nvrhi::rt::AccelStructDesc tlasDesc;
                     tlasDesc.isTopLevel = true;
@@ -399,7 +408,6 @@ namespace ray
                         cl->endTimerQuery(timer);
                     }) / float(kMeasured);
 
-                    static const char* names[] = { "built at rest", "refitted bent", "rebuilt bent" };
                     Json::Value row;
                     row["bendMetres"] = scenario == 0 ? 0.f : bend;
                     row["blas"] = names[scenario];
@@ -478,67 +486,68 @@ namespace ray
         }
     }
 
-    bool RunDeformBench(Viewer& viewer, app::DeviceManager& deviceManager, const std::string& path)
+bool RunDeformBench(Viewer& viewer, app::DeviceManager& deviceManager, const std::string& path)
+{
+    Bench bench;
+    bench.device = viewer.GetDevice();
+    if (!bench.device->queryFeatureSupport(nvrhi::Feature::RayTracingAccelStruct) || !bench.device->queryFeatureSupport(nvrhi::Feature::RayQuery))
     {
-        Bench bench;
-        bench.device = viewer.GetDevice();
-        if (!bench.device->queryFeatureSupport(nvrhi::Feature::RayTracingAccelStruct) || !bench.device->queryFeatureSupport(nvrhi::Feature::RayQuery))
-        {
-            log::error("Deform bench: this GPU or graphics API has no ray tracing.");
-            return false;
-        }
-        nvrhi::CommandListParameters params;
-        params.scratchMaxMemory = 256u << 20;   // (enough for the largest set; the laptop has 8 GB)
-        params.scratchChunkSize = params.scratchMaxMemory;
-        bench.commandList = bench.device->createCommandList(params);
-        bench.timer = bench.device->createTimerQuery();
-
-        nvrhi::ShaderHandle shader = viewer.GetShaderFactory()->CreateShader("rayengine/bench/DeformBench.hlsl", "Trace", nullptr, nvrhi::ShaderType::Compute);
-        if (!shader)
-        {
-            log::error("Deform bench: couldn't load its shader (bench/DeformBench.hlsl).");
-            return false;
-        }
-        nvrhi::BindingLayoutDesc layoutDesc;
-        layoutDesc.visibility = nvrhi::ShaderType::Compute;
-        layoutDesc.bindings = {
-            nvrhi::BindingLayoutItem::PushConstants(0, sizeof(shader::DeformBenchConstants)),
-            nvrhi::BindingLayoutItem::RayTracingAccelStruct(0),
-            nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0),
-        };
-        nvrhi::BindingLayoutHandle layout = bench.device->createBindingLayout(layoutDesc);
-        nvrhi::ComputePipelineDesc pipelineDesc;
-        pipelineDesc.CS = shader;
-        pipelineDesc.bindingLayouts = { layout };
-        nvrhi::ComputePipelineHandle pipeline = bench.device->createComputePipeline(pipelineDesc);
-        if (!pipeline)
-        {
-            log::error("Deform bench: couldn't create its pipeline.");
-            return false;
-        }
-
-        const std::vector<BenchMesh> meshes = DeformBenchMeshes();
-        log::info("Deform bench on %s (%s). Takes a minute.", deviceManager.GetRendererString(), nvrhi::utils::GraphicsAPIToString(bench.device->getGraphicsAPI()));
-
-        Json::Value out;
-        out["gpu"] = deviceManager.GetRendererString();
-        out["api"] = nvrhi::utils::GraphicsAPIToString(bench.device->getGraphicsAPI());
-        // Warm up first: the desktop's first rows came out slow while the GPU's clocks rose (2026-10-16).
-        MeasureUpdates(bench, { meshes[0] });
-        out["updates"] = MeasureUpdates(bench, meshes);
-        out["tracing"] = MeasureTracing(bench, meshes[1], pipeline, layout, 1920, 1080);
-        out["tlas"] = MeasureTlas(bench, meshes[0]);
-
-        std::ofstream file(path);
-        if (!file)
-        {
-            log::error("Deform bench: couldn't write %s", path.c_str());
-            return false;
-        }
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "  ";
-        file << Json::writeString(writer, out) << "\n";
-        log::info("Deform bench: wrote %s", path.c_str());
-        return true;
+        log::error("Deform bench: this GPU or graphics API has no ray tracing.");
+        return false;
     }
+    nvrhi::CommandListParameters params;
+    params.scratchMaxMemory = 256u << 20;   // (enough for the largest set; the laptop has 8 GB)
+    params.scratchChunkSize = params.scratchMaxMemory;
+    bench.commandList = bench.device->createCommandList(params);
+    bench.timer = bench.device->createTimerQuery();
+
+    nvrhi::ShaderHandle shader = viewer.GetShaderFactory()->CreateShader("rayengine/bench/DeformBench.hlsl", "Trace", nullptr, nvrhi::ShaderType::Compute);
+    if (!shader)
+    {
+        log::error("Deform bench: couldn't load its shader (bench/DeformBench.hlsl).");
+        return false;
+    }
+    nvrhi::BindingLayoutDesc layoutDesc;
+    layoutDesc.visibility = nvrhi::ShaderType::Compute;
+    layoutDesc.bindings = {
+        nvrhi::BindingLayoutItem::PushConstants(0, sizeof(shader::DeformBenchConstants)),
+        nvrhi::BindingLayoutItem::RayTracingAccelStruct(0),
+        nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0),
+    };
+    nvrhi::BindingLayoutHandle layout = bench.device->createBindingLayout(layoutDesc);
+    nvrhi::ComputePipelineDesc pipelineDesc;
+    pipelineDesc.CS = shader;
+    pipelineDesc.bindingLayouts = { layout };
+    nvrhi::ComputePipelineHandle pipeline = bench.device->createComputePipeline(pipelineDesc);
+    if (!pipeline)
+    {
+        log::error("Deform bench: couldn't create its pipeline.");
+        return false;
+    }
+
+    const std::vector<BenchMesh> meshes = DeformBenchMeshes();
+    log::info("Deform bench on %s (%s). Takes a minute.", deviceManager.GetRendererString(), nvrhi::utils::GraphicsAPIToString(bench.device->getGraphicsAPI()));
+
+    Json::Value out;
+    out["gpu"] = deviceManager.GetRendererString();
+    out["api"] = nvrhi::utils::GraphicsAPIToString(bench.device->getGraphicsAPI());
+
+    // Warm up first: the desktop's first rows came out slow while the GPU's clocks rose (2026-10-16).
+    MeasureUpdates(bench, { meshes[0] });
+    out["updates"] = MeasureUpdates(bench, meshes);
+    out["tracing"] = MeasureTracing(bench, meshes[1], pipeline, layout, 1920, 1080);
+    out["tlas"] = MeasureTlas(bench, meshes[0]);
+
+    std::ofstream file(path);
+    if (!file)
+    {
+        log::error("Deform bench: couldn't write %s", path.c_str());
+        return false;
+    }
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "  ";
+    file << Json::writeString(writer, out) << "\n";
+    log::info("Deform bench: wrote %s", path.c_str());
+    return true;
+}
 }

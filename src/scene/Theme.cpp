@@ -87,28 +87,44 @@ namespace ray
         return nullptr;
     }
 
-    ThemeValue& ThemeData::Add(ThemeKind kind)
+ThemeValue& ThemeData::Add(ThemeKind kind)
+{
+    ThemeValue v;
+    v.kind = kind;
+    v.value = DefaultOf(kind);
+
+    std::string base;
+    switch (kind)
     {
-        ThemeValue v;
-        v.kind = kind;
-        v.value = DefaultOf(kind);
-        const std::string base = kind == ThemeKind::Colour ? "Colour" : kind == ThemeKind::Number ? "Number" : "Font";
-        v.name = base;
-        for (int n = 2;; ++n)
-        {
-            const bool taken = std::any_of(values.begin(), values.end(), [&](const ThemeValue& o) { return o.name == v.name; });
-            if (!taken)
-                break;
-            v.name = base + " " + std::to_string(n);
-        }
-        do
-            v.id = NewValueId();
-        while (Find(v.id));
-        values.push_back(std::move(v));
-        return values.back();
+        case ThemeKind::Colour:
+            base = "Colour";
+            break;
+        case ThemeKind::Number:
+            base = "Number";
+            break;
+        default:
+            base = "Font";
+            break;
     }
 
-    bool ParseTheme(const std::string& text, ThemeData& theme, std::string& error)
+    v.name = base;
+    for (int n = 2;; ++n)
+    {
+        const bool taken = std::any_of(values.begin(), values.end(), [&](const ThemeValue& o) { return o.name == v.name; });
+        if (!taken)
+            break;
+        v.name = base + " " + std::to_string(n);
+    }
+
+    do
+        v.id = NewValueId();
+    while (Find(v.id));
+
+    values.push_back(std::move(v));
+    return values.back();
+}
+
+bool ParseTheme(const std::string& text, ThemeData& theme, std::string& error)
     {
         theme = ThemeData();
         Json::Value root;
@@ -126,6 +142,7 @@ namespace ray
             error = "\"values\" is a list";
             return false;
         }
+        theme.values.reserve(values.size());
         for (const Json::Value& v : values)
         {
             ThemeValue value;
@@ -248,38 +265,51 @@ namespace ray
         return ThemeObject::Plain;
     }
 
-    const char* ThemeRoleOf(const ValueType& type, const ValueField& field, ThemeObject object)
-    {
-        // Which starter value goes where (StarterTheme), so each matches what Create > UI makes: a
-        // Button's Panel the Button colour, a Toggle's box and a Progress Bar's background Control, a
-        // plain Panel Panel (and square: Corners only on the controls); a Button's words Button Text
-        // Size. Title Size is there to link by hand.
-        const bool control = object == ThemeObject::Button || object == ThemeObject::Toggle || object == ThemeObject::ProgressBar;
-        const std::string t = type.fromProjectCode ? std::string() : std::string(type.type), f = field.name;
-        if (t == "Panel" && f == "colour")
+const char* ThemeRoleOf(const ValueType& type, const ValueField& field, ThemeObject object)
+{
+    const bool control = object == ThemeObject::Button || object == ThemeObject::Toggle || object == ThemeObject::ProgressBar;
+    const std::string_view t = type.fromProjectCode ? std::string_view() : std::string_view(type.type);
+    const std::string_view f = field.name;
+
+    if (t == "Panel") {
+        if (f == "colour")
             return object == ThemeObject::Button ? "button00" : control ? "control0" : "panel000";
-        if (t == "Panel" && f == "borderColour")
+        if (f == "borderColour")
             return "border00";
-        if (t == "Panel" && f == "cornerRadius")
+        if (f == "cornerRadius")
             return control ? "corners0" : nullptr;
-        if (t == "Label" && f == "colour")
-            return "text0000";
-        if (t == "Label" && f == "size")
-            return object == ThemeObject::Button ? "btnsize0" : "bodysize";
-        if (t == "Label" && f == "font")
-            return "bodyfont";
-        if (t == "Toggle" && f == "markColour")
-            return "mark0000";
-        if (t == "Slider" && f == "trackColour")
-            return "track000";
-        if ((t == "Slider" || t == "ProgressBar") && f == "fillColour")
-            return "accent00";
-        if (t == "ScrollView" && f == "barColour")
-            return "track000";
-        if (t == "Slider" && f == "handleColour")
-            return "mark0000";
-        return nullptr;
     }
+    else if (t == "Label") {
+        if (f == "colour")
+            return "text0000";
+        if (f == "size")
+            return object == ThemeObject::Button ? "btnsize0" : "bodysize";
+        if (f == "font")
+            return "bodyfont";
+    }
+    else if (t == "Toggle") {
+        if (f == "markColour")
+            return "mark0000";
+    }
+    else if (t == "Slider") {
+        if (f == "trackColour")
+            return "track000";
+        if (f == "fillColour")
+            return "accent00";
+        if (f == "handleColour")
+            return "mark0000";
+    }
+    else if (t == "ProgressBar") {
+        if (f == "fillColour")
+            return "accent00";
+    }
+    else if (t == "ScrollView") {
+        if (f == "barColour")
+            return "track000";
+    }
+
+    return nullptr;
+}
 
     Json::Value UiCreatedPanel(const std::string& control)
     {
@@ -410,15 +440,18 @@ namespace ray
         return data ? data->Find(id) : nullptr;
     }
 
-    std::optional<Json::Value> WithThemeValues(const ValueType& type, const Json::Value& fields, bool* linked)
+std::optional<Json::Value> WithThemeValues(const ValueType& type, const Json::Value& fields, bool* linked)
     {
         if (linked)
             *linked = false;
         if (!fields.isObject() || !ThemableType(type))
             return std::nullopt;
         std::optional<Json::Value> out;
-        for (const ValueField& field : type.fields)
+        const auto& fieldsObj = type.fields;
+        const size_t fieldCount = fieldsObj.size();
+        for (size_t i = 0; i < fieldCount; ++i)
         {
+            const ValueField& field = fieldsObj[i];
             if (!ThemableField(field))
                 continue;
             const std::string linkName = std::string(field.name) + kThemeLinkSuffix;
@@ -434,7 +467,11 @@ namespace ray
                 out = fields;
             Json::Value v = value->value;
             if ((field.kind == ValueKind::Number || field.kind == ValueKind::Whole) && field.max > field.min)
-                v = std::clamp(v.asDouble(), double(field.min), double(field.max));
+            {
+                const double val = v.asDouble();
+                const double clamped = (val < double(field.min)) ? double(field.min) : ((val > double(field.max)) ? double(field.max) : val);
+                v = clamped;
+            }
             if (field.kind == ValueKind::Whole)
                 v = int(std::lround(v.asDouble()));
             (*out)[field.name] = v;

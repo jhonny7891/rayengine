@@ -43,29 +43,29 @@ namespace ray
         return done;
     }
 
-    void LoudnessQueue::Run()
+void LoudnessQueue::Run()
+{
+    for (;;)
     {
-        for (;;)
+        Job job;
         {
-            Job job;
-            {
-                std::unique_lock lock(m_mutex);
-                m_wake.wait(lock, [this] { return m_stop || !m_jobs.empty(); });
-                if (m_stop)
-                    return;
-                job = std::move(m_jobs.front());
-                m_jobs.pop_front();
-            }
-            std::string error;
-            std::error_code ec;
-            bool ok = std::filesystem::exists(job.prepared, ec) || PrepareSoundFile(job.source, job.prepare, job.prepared, error);
-            if (ok && !job.loudness.empty() && !std::filesystem::exists(job.loudness, ec))
-                ok = MeasureLoudnessFile(job.prepared, job.loudness, error);
-            std::lock_guard lock(m_mutex);
-            if (ok)
-                m_done.push_back(job.name);
-            else
-                m_failures.push_back(job.name + ": " + error);
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [this] { return m_stop || !m_jobs.empty(); });
+            if (m_stop)
+                return;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
         }
+        std::string error;
+        std::error_code ec;
+        bool ok = std::filesystem::exists(job.prepared, ec) || PrepareSoundFile(job.source, job.prepare, job.prepared, error);
+        if (ok && !job.loudness.empty() && !std::filesystem::exists(job.loudness, ec))
+            ok = MeasureLoudnessFile(job.prepared, job.loudness, error);
+        std::lock_guard lock(m_mutex);
+        if (ok)
+            m_done.push_back(std::move(job.name));
+        else
+            m_failures.push_back(job.name + ": " + error);
     }
+}
 }

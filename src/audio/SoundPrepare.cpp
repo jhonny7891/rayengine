@@ -67,40 +67,40 @@ namespace ray
 
         // A windowed sinc (32 taps a side, Hann), its cutoff at the lower rate's Nyquist: no aliasing taking
         // game audio down to 22.05 kHz. (A few seconds for a long track, once, in the background.)
-        std::vector<float> Resample(const std::vector<float>& in, uint32_t channels, uint32_t from, uint32_t to)
+std::vector<float> Resample(const std::vector<float>& in, uint32_t channels, uint32_t from, uint32_t to)
+{
+    const size_t frames = in.size() / channels;
+    if (frames == 0 || from == to)
+        return in;
+    const double ratio = double(to) / double(from);
+    const size_t outFrames = std::max<size_t>(1, size_t(std::floor(double(frames) * ratio)));
+    std::vector<float> out(outFrames * channels);
+    const double cutoff = std::min(1.0, ratio);   // (below the lower rate's Nyquist)
+    constexpr int kTaps = 32;
+    const double pi = 3.14159265358979323846;
+    for (size_t o = 0; o < outFrames; ++o)
+    {
+        const double at = double(o) / ratio;
+        const long centre = long(std::floor(at));
+        for (uint32_t c = 0; c < channels; ++c)
         {
-            const size_t frames = in.size() / channels;
-            if (frames == 0 || from == to)
-                return in;
-            const double ratio = double(to) / double(from);
-            const size_t outFrames = std::max<size_t>(1, size_t(std::floor(double(frames) * ratio)));
-            std::vector<float> out(outFrames * channels);
-            const double cutoff = std::min(1.0, ratio);   // (below the lower rate's Nyquist)
-            constexpr int kTaps = 32;
-            const double pi = 3.14159265358979323846;
-            for (size_t o = 0; o < outFrames; ++o)
+            double sum = 0.0, weights = 0.0;
+            for (long i = centre - kTaps + 1; i <= centre + kTaps; ++i)
             {
-                const double at = double(o) / ratio;
-                const long centre = long(std::floor(at));
-                for (uint32_t c = 0; c < channels; ++c)
-                {
-                    double sum = 0.0, weights = 0.0;
-                    for (long i = centre - kTaps + 1; i <= centre + kTaps; ++i)
-                    {
-                        if (i < 0 || size_t(i) >= frames)
-                            continue;
-                        const double x = (double(i) - at) * cutoff;
-                        const double sinc = std::abs(x) < 1e-9 ? 1.0 : std::sin(pi * x) / (pi * x);
-                        const double window = 0.5 + 0.5 * std::cos(pi * (double(i) - at) / double(kTaps));   // (Hann)
-                        const double w = sinc * std::max(0.0, window);
-                        sum += w * in[size_t(i) * channels + c];
-                        weights += w;
-                    }
-                    out[o * channels + c] = weights > 0.0 ? float(sum / weights) : 0.f;
-                }
+                if (i < 0 || size_t(i) >= frames)
+                    continue;
+                const double x = (double(i) - at) * cutoff;
+                const double sinc = std::abs(x) < 1e-9 ? 1.0 : std::sin(pi * x) / (pi * x);
+                const double window = 0.5 + 0.5 * std::cos(pi * (double(i) - at) / double(kTaps));   // (Hann)
+                const double w = sinc * std::max(0.0, window);
+                sum += w * in[size_t(i) * channels + c];
+                weights += w;
             }
-            return out;
+            out[o * channels + c] = weights > 0.0 ? float(sum / weights) : 0.f;
         }
+    }
+    return out;
+}
     }
 
     SoundPrepare PrepareOf(const SoundImportSettings& settings)
@@ -136,7 +136,7 @@ namespace ray
         return cacheFolder / "Sounds" / name;
     }
 
-    void PrepareSamples(std::vector<float>& samples, uint32_t& channels, uint32_t& sampleRate, const SoundPrepare& prepare,
+void PrepareSamples(std::vector<float>& samples, uint32_t& channels, uint32_t& sampleRate, const SoundPrepare& prepare,
         double* trimmedSeconds)
     {
         if (trimmedSeconds)
@@ -148,11 +148,13 @@ namespace ray
         if (prepare.forceMono && channels > 1)
         {
             std::vector<float> mono(frames);
+            const size_t channelStride = channels;
             for (size_t f = 0; f < frames; ++f)
             {
                 float sum = 0.f;
+                const size_t baseIndex = f * channelStride;
                 for (uint32_t c = 0; c < channels; ++c)
-                    sum += samples[f * channels + c];
+                    sum += samples[baseIndex + c];
                 mono[f] = sum / float(channels);
             }
             samples = std::move(mono);
@@ -166,21 +168,24 @@ namespace ray
         frames = samples.size() / channels;
         // The DC offset, always: each channel's average taken off (a cheap microphone's off-centre
         // recording: lost headroom, a click where it starts and stops).
+        const size_t channelStride = channels;
         for (uint32_t c = 0; c < channels; ++c)
         {
             double sum = 0.0;
+            const size_t baseIndex = c;
             for (size_t f = 0; f < frames; ++f)
-                sum += samples[f * channels + c];
+                sum += samples[baseIndex + f * channelStride];
             const float mean = float(sum / double(frames));
             for (size_t f = 0; f < frames; ++f)
-                samples[f * channels + c] -= mean;
+                samples[baseIndex + f * channelStride] -= mean;
         }
         // Trim Silence: from the first sample above -60 dB to the last, a 5 ms margin kept each side.
         if (prepare.trimSilence)
         {
             auto loud = [&](size_t f) {
+                const size_t baseIndex = f * channels;
                 for (uint32_t c = 0; c < channels; ++c)
-                    if (std::abs(samples[f * channels + c]) > kSilence)
+                    if (std::abs(samples[baseIndex + c]) > kSilence)
                         return true;
                 return false;
             };
@@ -196,7 +201,9 @@ namespace ray
                 last = std::min(frames, last + margin);
                 if (trimmedSeconds)
                     *trimmedSeconds = double(first) / double(sampleRate);
-                samples = std::vector<float>(samples.begin() + std::ptrdiff_t(first * channels), samples.begin() + std::ptrdiff_t(last * channels));
+                const size_t newSamplesSize = (last - first) * channels;
+                samples.resize(newSamplesSize);
+                samples.shrink_to_fit();
             }
         }
     }
@@ -231,91 +238,91 @@ namespace ray
         return out;
     }
 
-    bool EncodeOggVorbis(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate, int quality,
-        std::vector<uint8_t>& out, std::string& error)
+bool EncodeOggVorbis(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate, int quality,
+    std::vector<uint8_t>& out, std::string& error)
+{
+    out.clear();
+    if (channels == 0 || channels > 255 || sampleRate == 0)
     {
-        out.clear();
-        if (channels == 0 || channels > 255 || sampleRate == 0)
-        {
-            error = "no audio to compress";
-            return false;
-        }
-        vorbis_info info;
-        vorbis_info_init(&info);
-        if (vorbis_encode_init_vbr(&info, long(channels), long(sampleRate), float(std::clamp(quality, 0, 10)) / 10.f) != 0)
-        {
-            vorbis_info_clear(&info);
-            error = "the Ogg Vorbis encoder doesn't take " + std::to_string(channels) + " channels at " + std::to_string(sampleRate) + " Hz";
-            return false;
-        }
-        vorbis_comment comment;
-        vorbis_comment_init(&comment);
-        vorbis_comment_add_tag(&comment, "ENCODER", "RayEngine");
-        vorbis_dsp_state dsp;
-        vorbis_block block;
-        vorbis_analysis_init(&dsp, &info);
-        vorbis_block_init(&dsp, &block);
-        ogg_stream_state stream;
-        ogg_stream_init(&stream, 0x52617945);   // (one stream: any serial number)
-        ogg_page page;
-        ogg_packet packet;
-        auto write = [&](const ogg_page& p) {
-            out.insert(out.end(), p.header, p.header + p.header_len);
-            out.insert(out.end(), p.body, p.body + p.body_len);
-        };
-        {
-            ogg_packet header, headerComment, headerCode;
-            vorbis_analysis_headerout(&dsp, &comment, &header, &headerComment, &headerCode);
-            ogg_stream_packetin(&stream, &header);
-            ogg_stream_packetin(&stream, &headerComment);
-            ogg_stream_packetin(&stream, &headerCode);
-            while (ogg_stream_flush(&stream, &page) != 0)
-                write(page);
-        }
-        const size_t frames = samples.size() / channels;
-        constexpr size_t kChunk = 4096;
-        bool ended = false;
-        for (size_t at = 0; !ended;)
-        {
-            const size_t count = std::min(kChunk, frames - at);
-            if (count == 0)
-                vorbis_analysis_wrote(&dsp, 0);   // (the end)
-            else
-            {
-                float** buffer = vorbis_analysis_buffer(&dsp, int(count));
-                for (size_t f = 0; f < count; ++f)
-                    for (uint32_t c = 0; c < channels; ++c)
-                        buffer[c][f] = samples[(at + f) * channels + c];
-                vorbis_analysis_wrote(&dsp, int(count));
-                at += count;
-            }
-            while (vorbis_analysis_blockout(&dsp, &block) == 1)
-            {
-                vorbis_analysis(&block, nullptr);
-                vorbis_bitrate_addblock(&block);
-                while (vorbis_bitrate_flushpacket(&dsp, &packet))
-                {
-                    ogg_stream_packetin(&stream, &packet);
-                    while (ogg_stream_pageout(&stream, &page) != 0)
-                    {
-                        write(page);
-                        if (ogg_page_eos(&page))
-                            ended = true;
-                    }
-                }
-            }
-            if (count == 0)
-                ended = true;
-        }
+        error = "no audio to compress";
+        return false;
+    }
+    vorbis_info info;
+    vorbis_info_init(&info);
+    if (vorbis_encode_init_vbr(&info, long(channels), long(sampleRate), float(std::clamp(quality, 0, 10)) / 10.f) != 0)
+    {
+        vorbis_info_clear(&info);
+        error = "the Ogg Vorbis encoder doesn't take " + std::to_string(channels) + " channels at " + std::to_string(sampleRate) + " Hz";
+        return false;
+    }
+    vorbis_comment comment;
+    vorbis_comment_init(&comment);
+    vorbis_comment_add_tag(&comment, "ENCODER", "RayEngine");
+    vorbis_dsp_state dsp;
+    vorbis_block block;
+    vorbis_analysis_init(&dsp, &info);
+    vorbis_block_init(&dsp, &block);
+    ogg_stream_state stream;
+    ogg_stream_init(&stream, 0x52617945);   // (one stream: any serial number)
+    ogg_page page;
+    ogg_packet packet;
+    auto write = [&](const ogg_page& p) {
+        out.insert(out.end(), p.header, p.header + p.header_len);
+        out.insert(out.end(), p.body, p.body + p.body_len);
+    };
+    {
+        ogg_packet header, headerComment, headerCode;
+        vorbis_analysis_headerout(&dsp, &comment, &header, &headerComment, &headerCode);
+        ogg_stream_packetin(&stream, &header);
+        ogg_stream_packetin(&stream, &headerComment);
+        ogg_stream_packetin(&stream, &headerCode);
         while (ogg_stream_flush(&stream, &page) != 0)
             write(page);
-        ogg_stream_clear(&stream);
-        vorbis_block_clear(&block);
-        vorbis_dsp_clear(&dsp);
-        vorbis_comment_clear(&comment);
-        vorbis_info_clear(&info);
-        return !out.empty();
     }
+    const size_t frames = samples.size() / channels;
+    constexpr size_t kChunk = 4096;
+    bool ended = false;
+    for (size_t at = 0; !ended;)
+    {
+        const size_t count = std::min(kChunk, frames - at);
+        if (count == 0)
+            vorbis_analysis_wrote(&dsp, 0);   // (the end)
+        else
+        {
+            float** buffer = vorbis_analysis_buffer(&dsp, int(count));
+            for (size_t f = 0; f < count; ++f)
+                for (uint32_t c = 0; c < channels; ++c)
+                    buffer[c][f] = samples[(at + f) * channels + c];
+            vorbis_analysis_wrote(&dsp, int(count));
+            at += count;
+        }
+        while (vorbis_analysis_blockout(&dsp, &block) == 1)
+        {
+            vorbis_analysis(&block, nullptr);
+            vorbis_bitrate_addblock(&block);
+            while (vorbis_bitrate_flushpacket(&dsp, &packet))
+            {
+                ogg_stream_packetin(&stream, &packet);
+                while (ogg_stream_pageout(&stream, &page) != 0)
+                {
+                    write(page);
+                    if (ogg_page_eos(&page))
+                        ended = true;
+                }
+            }
+        }
+        if (count == 0)
+            ended = true;
+    }
+    while (ogg_stream_flush(&stream, &page) != 0)
+        write(page);
+    ogg_stream_clear(&stream);
+    vorbis_block_clear(&block);
+    vorbis_dsp_clear(&dsp);
+    vorbis_comment_clear(&comment);
+    vorbis_info_clear(&info);
+    return !out.empty();
+}
 
     bool PrepareSoundFile(const std::filesystem::path& source, const SoundPrepare& prepare, const std::filesystem::path& prepared,
         std::string& error)

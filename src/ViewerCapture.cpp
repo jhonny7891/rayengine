@@ -16,51 +16,61 @@ using namespace donut::math;
 
 namespace ray
 {
-    bool Viewer::ReadTextureBytes(nvrhi::ITexture* texture, const std::string& name, CaptureImage& image)
+bool Viewer::ReadTextureBytes(nvrhi::ITexture* texture, const std::string& name, CaptureImage& image)
+{
+    if (!texture)
+        return false;
+
+    const nvrhi::TextureDesc& source = texture->getDesc();
+    const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(source.format);
+
+    if (info.blockSize != 1 || info.bytesPerBlock == 0)
     {
-        if (!texture)
-            return false;
-        const nvrhi::TextureDesc& source = texture->getDesc();
-        const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(source.format);
-        if (info.blockSize != 1 || info.bytesPerBlock == 0)
-        {
-            log::warning("Capture: %s is %s, which can't be read back as texels", name.c_str(), info.name);
-            return false;
-        }
-        nvrhi::TextureDesc desc;
-        desc.width = source.width;
-        desc.height = source.height;
-        desc.format = source.format;
-        desc.debugName = "CaptureReadback";
-        desc.initialState = nvrhi::ResourceStates::CopyDest;
-        desc.keepInitialState = true;
-        nvrhi::StagingTextureHandle staging = GetDevice()->createStagingTexture(desc, nvrhi::CpuAccessMode::Read);
-        if (!staging)
-            return false;
-        nvrhi::CommandListHandle commandList = GetDevice()->createCommandList();
-        commandList->open();
-        const nvrhi::TextureSlice region = nvrhi::TextureSlice().setWidth(desc.width).setHeight(desc.height);
-        commandList->copyTexture(staging, region, texture, region);
-        commandList->close();
-        GetDevice()->executeCommandList(commandList);
-        GetDevice()->waitForIdle();
-        size_t pitch = 0;
-        const auto* pixels = static_cast<const uint8_t*>(
-            GetDevice()->mapStagingTexture(staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &pitch));
-        if (!pixels)
-            return false;
-        image.name = name;
-        image.width = desc.width;
-        image.height = desc.height;
-        image.format = info.name;
-        image.bytesPerTexel = info.bytesPerBlock;
-        const size_t rowBytes = size_t(desc.width) * info.bytesPerBlock;
-        image.data.resize(rowBytes * desc.height);
-        for (uint32_t y = 0; y < desc.height; ++y)
-            std::memcpy(image.data.data() + rowBytes * y, pixels + pitch * y, rowBytes);
-        GetDevice()->unmapStagingTexture(staging);
-        return true;
+        log::warning("Capture: %s is %s, which can't be read back as texels", name.c_str(), info.name);
+        return false;
     }
+
+    nvrhi::TextureDesc desc;
+    desc.width = source.width;
+    desc.height = source.height;
+    desc.format = source.format;
+    desc.debugName = "CaptureReadback";
+    desc.initialState = nvrhi::ResourceStates::CopyDest;
+    desc.keepInitialState = true;
+
+    nvrhi::StagingTextureHandle staging = GetDevice()->createStagingTexture(desc, nvrhi::CpuAccessMode::Read);
+    if (!staging)
+        return false;
+
+    nvrhi::CommandListHandle commandList = GetDevice()->createCommandList();
+    commandList->open();
+    const nvrhi::TextureSlice region = nvrhi::TextureSlice().setWidth(desc.width).setHeight(desc.height);
+    commandList->copyTexture(staging, region, texture, region);
+    commandList->close();
+    GetDevice()->executeCommandList(commandList);
+    GetDevice()->waitForIdle();
+
+    size_t pitch = 0;
+    const auto* pixels = static_cast<const uint8_t*>(
+        GetDevice()->mapStagingTexture(staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &pitch));
+    if (!pixels)
+        return false;
+
+    image.name = name;
+    image.width = desc.width;
+    image.height = desc.height;
+    image.format = info.name;
+    image.bytesPerTexel = info.bytesPerBlock;
+
+    const size_t rowBytes = size_t(desc.width) * info.bytesPerBlock;
+    image.data.resize(rowBytes * desc.height);
+
+    for (uint32_t y = 0; y < desc.height; ++y)
+        std::memcpy(image.data.data() + rowBytes * y, pixels + pitch * y, rowBytes);
+
+    GetDevice()->unmapStagingTexture(staging);
+    return true;
+}
 
     bool Viewer::CaptureFrameImages(CaptureFrame& frame)
     {
@@ -89,7 +99,7 @@ namespace ray
         return true;
     }
 
-    bool Viewer::AddOutputTo(std::vector<double>& sum, uint32_t& width, uint32_t& height)
+bool Viewer::AddOutputTo(std::vector<double>& sum, uint32_t& width, uint32_t& height)
     {
         CaptureImage image;
         if (!m_lighting || !ReadTextureBytes(m_lighting->GetOutput(), "output", image))
@@ -101,7 +111,6 @@ namespace ray
             log::warning("Capture: the picture is %s, not 16- or 32-bit float", image.format.c_str());
             return false;
         }
-        // (Every half's float, worked out once: a target adds up a thousand frames of millions of them.)
         static const std::vector<float> halves = []
         {
             std::vector<float> table(65536);
@@ -118,18 +127,29 @@ namespace ray
         }
         else if (width != image.width || height != image.height)
             return false;
-        for (size_t i = 0; i < texels * 4; ++i)
+        
+        const uint8_t* data = image.data.data();
+        double* sum_data = sum.data();
+        const size_t pixel_count = texels * 4;
+        
+        if (half)
         {
-            float v;
-            if (half)
+            for (size_t i = 0; i < pixel_count; ++i)
             {
                 uint16_t h;
-                std::memcpy(&h, image.data.data() + i * 2, 2);
-                v = halves[h];
+                std::memcpy(&h, data + i * 2, 2);
+                float v = halves[h];
+                sum_data[i] += std::isfinite(v) ? double(v) : 0.0;
             }
-            else
-                std::memcpy(&v, image.data.data() + i * 4, 4);
-            sum[i] += std::isfinite(v) ? double(v) : 0.0;   // (a broken pixel mustn't poison a thousand frames)
+        }
+        else
+        {
+            for (size_t i = 0; i < pixel_count; ++i)
+            {
+                float v;
+                std::memcpy(&v, data + i * 4, 4);
+                sum_data[i] += std::isfinite(v) ? double(v) : 0.0;
+            }
         }
         return true;
     }

@@ -35,29 +35,29 @@ namespace ray
         return float3(std::cos(m_yaw), 0.f, -std::sin(m_yaw));
     }
 
-    void NoclipCamera::Update(const Input& input, float seconds)
-    {
-        seconds = std::clamp(seconds, 0.f, 0.25f);   // a hitch (loading, a breakpoint) doesn't fling the camera
+void NoclipCamera::Update(const Input& input, float seconds)
+{
+    seconds = std::clamp(seconds, 0.f, 0.25f);   // a hitch (loading, a breakpoint) doesn't fling the camera
 
-        m_yaw -= radians(input.look.x * lookDegreesPerPixel);
-        m_pitch = std::clamp(m_pitch - radians(input.look.y * lookDegreesPerPixel), -kMaxPitch, kMaxPitch);
-        if (input.scroll != 0.f)
-            m_speed = std::clamp(m_speed * std::pow(1.25f, input.scroll), kMinSpeed, kMaxSpeed);
+    m_yaw -= radians(input.look.x * lookDegreesPerPixel);
+    m_pitch = std::clamp(m_pitch - radians(input.look.y * lookDegreesPerPixel), -kMaxPitch, kMaxPitch);
+    if (input.scroll != 0.f)
+        m_speed = std::clamp(m_speed * std::pow(1.25f, input.scroll), kMinSpeed, kMaxSpeed);
 
-        float3 wish = Forward() * std::clamp(input.forward, -1.f, 1.f) + Right() * std::clamp(input.right, -1.f, 1.f)
-            + float3(0.f, 1.f, 0.f) * std::clamp(input.up, -1.f, 1.f);
-        const float wishLength = length(wish);
-        if (wishLength > 1.f)
-            wish /= wishLength;   // diagonals aren't faster
-        const float3 target = wish * (m_speed * (input.fast ? fastFactor : 1.f));
+    float3 wish = Forward() * std::clamp(input.forward, -1.f, 1.f) + Right() * std::clamp(input.right, -1.f, 1.f)
+        + float3(0.f, 1.f, 0.f) * std::clamp(input.up, -1.f, 1.f);
+    const float wishLength = length(wish);
+    if (wishLength > 1.f)
+        wish /= wishLength;   // diagonals aren't faster
+    const float3 target = wish * (m_speed * (input.fast ? fastFactor : 1.f));
 
-        // Ease towards it, the same however the frame time is split: the velocity closes on the
-        // target exponentially, and the position moves by that curve's exact integral.
-        const float t = 1.f - std::exp(-kEaseRate * seconds);
-        const float3 gap = m_velocity - target;
-        m_position += target * seconds + gap * (t / kEaseRate);
-        m_velocity = target + gap * (1.f - t);
-        if (length(target) == 0.f && length(m_velocity) < 1e-3f)
-            m_velocity = float3(0.f);
-    }
+    // Ease towards it, the same however the frame time is split: the velocity closes on the
+    // target exponentially, and the position moves by that curve's exact integral.
+    const float t = 1.f - std::exp(-kEaseRate * seconds);
+    const float3 gap = m_velocity - target;
+    m_position += target * seconds + gap * (t / kEaseRate);
+    m_velocity = target + gap * (1.f - t);
+    if (length(target) == 0.f && length(m_velocity) < 1e-3f)
+        m_velocity = float3(0.f);
+}
 }

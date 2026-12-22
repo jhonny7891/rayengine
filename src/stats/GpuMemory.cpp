@@ -17,25 +17,30 @@
 
 namespace ray
 {
-    GpuMemory::GpuMemory(nvrhi::IDevice* device)
-    {
+GpuMemory::GpuMemory(nvrhi::IDevice* device)
+{
 #ifdef _WIN32
-        if (device->getGraphicsAPI() != nvrhi::GraphicsAPI::D3D12)
-            return;
-        ID3D12Device* d3d = device->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
-        if (!d3d)
-            return;
-        IDXGIFactory4* factory = nullptr;
-        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
-            return;
-        IDXGIAdapter3* adapter = nullptr;
-        if (SUCCEEDED(factory->EnumAdapterByLuid(d3d->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
-            m_adapter = adapter;
-        factory->Release();
+    if (device->getGraphicsAPI() != nvrhi::GraphicsAPI::D3D12)
+        return;
+    
+    ID3D12Device* d3d = device->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
+    if (!d3d)
+        return;
+    
+    IDXGIFactory4* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        return;
+    
+    LUID adapterLuid = d3d->GetAdapterLuid();
+    IDXGIAdapter3* adapter = nullptr;
+    if (SUCCEEDED(factory->EnumAdapterByLuid(adapterLuid, IID_PPV_ARGS(&adapter))))
+        m_adapter = adapter;
+    
+    factory->Release();
 #else
-        (void)device;
+    (void)device;
 #endif
-    }
+}
 
     GpuMemory::~GpuMemory()
     {

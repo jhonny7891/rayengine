@@ -12,76 +12,108 @@ namespace ray
 {
     static bool Finite(const float3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
-    static std::string ValidateAnimation(const MeshData& mesh)
+static std::string ValidateAnimation(const MeshData& mesh)
+{
+    for (size_t b = 0; b < mesh.bones.size(); ++b)
     {
-        for (size_t b = 0; b < mesh.bones.size(); ++b)
-            if (mesh.bones[b].parent >= int32_t(b) || mesh.bones[b].parent < -1)
-                return "a bone's parent comes after it";
-        if (!mesh.boneWeights.empty() || !mesh.boneIndices.empty())
-        {
-            if (mesh.boneWeights.size() != mesh.positions.size() || mesh.boneIndices.size() != mesh.positions.size())
-                return "bone weight count doesn't match vertex count";
-            for (const uint4& i : mesh.boneIndices)
-                if (i.x >= mesh.bones.size() || i.y >= mesh.bones.size() || i.z >= mesh.bones.size() || i.w >= mesh.bones.size())
-                    return "a vertex follows a bone that doesn't exist";
-            for (const float4& w : mesh.boneWeights)
-                if (!std::isfinite(w.x + w.y + w.z + w.w))
-                    return "a bone weight is not a finite number";
-        }
-        for (const AnimationClip& clip : mesh.clips)
-        {
-            if (clip.frameCount == 0 || !(clip.frameRate > 0.f))
-                return "animation " + clip.name + " has no frames";
-            if (clip.frames.size() != size_t(clip.frameCount) * mesh.bones.size())
-                return "animation " + clip.name + " doesn't have every bone's every frame";
-        }
-        return {};
+        const int32_t parent = mesh.bones[b].parent;
+        if (parent >= int32_t(b) || parent < -1)
+            return "a bone's parent comes after it";
     }
 
-    std::string ValidateMesh(const MeshData& mesh)
+    if (!mesh.boneWeights.empty() || !mesh.boneIndices.empty())
     {
+        const size_t vertexCount = mesh.positions.size();
+        if (mesh.boneWeights.size() != vertexCount || mesh.boneIndices.size() != vertexCount)
+            return "bone weight count doesn't match vertex count";
+
+        for (const uint4& i : mesh.boneIndices)
+        {
+            if (i.x >= mesh.bones.size() || i.y >= mesh.bones.size() || i.z >= mesh.bones.size() || i.w >= mesh.bones.size())
+                return "a vertex follows a bone that doesn't exist";
+        }
+
+        for (const float4& w : mesh.boneWeights)
+        {
+            if (!std::isfinite(w.x + w.y + w.z + w.w))
+                return "a bone weight is not a finite number";
+        }
+    }
+
+    for (const AnimationClip& clip : mesh.clips)
+    {
+        if (clip.frameCount == 0 || !(clip.frameRate > 0.f))
+            return "animation " + clip.name + " has no frames";
+
+        const size_t expectedFrameCount = size_t(clip.frameCount) * mesh.bones.size();
+        if (clip.frames.size() != expectedFrameCount)
+            return "animation " + clip.name + " doesn't have every bone's every frame";
+    }
+
+    return {};
+}
+
+std::string ValidateMesh(const MeshData& mesh)
+    {
+        const auto& positions = mesh.positions;
+        const auto& indices = mesh.indices;
+        const auto& normals = mesh.normals;
+        const auto& uvs = mesh.uvs;
+        const auto& tangents = mesh.tangents;
+        const auto& parts = mesh.parts;
+        const auto& triangleObjects = mesh.triangleObjects;
+        const auto& objects = mesh.objects;
+        const auto& clips = mesh.clips;
+        const auto& slots = mesh.slots;
+
         if (std::string problem = ValidateAnimation(mesh); !problem.empty())
             return problem;
-        if (mesh.positions.empty() && mesh.indices.empty() && !mesh.clips.empty())
-            return {};   // (animations only)
-        if (mesh.positions.empty() || mesh.indices.empty())
+        if (positions.empty() && indices.empty() && !clips.empty())
+            return {};
+        if (positions.empty() || indices.empty())
             return "it has no triangles";
-        if (mesh.normals.size() != mesh.positions.size())
+        if (normals.size() != positions.size())
             return "normal count doesn't match vertex count";
-        if (!mesh.uvs.empty() && mesh.uvs.size() != mesh.positions.size())
+        if (!uvs.empty() && uvs.size() != positions.size())
             return "texture coordinate count doesn't match vertex count";
-        if (!mesh.tangents.empty() && mesh.tangents.size() != mesh.positions.size())
+        if (!tangents.empty() && tangents.size() != positions.size())
             return "tangent count doesn't match vertex count";
-        if (mesh.indices.size() % 3 != 0)
+        if (indices.size() % 3 != 0)
             return "index count isn't a multiple of 3";
-        for (uint32_t index : mesh.indices)
-            if (index >= mesh.positions.size())
+        const uint32_t positionsSize = static_cast<uint32_t>(positions.size());
+        for (uint32_t index : indices)
+            if (index >= positionsSize)
                 return "an index points past the last vertex";
-        for (const float3& p : mesh.positions)
-            if (!Finite(p))
+        const uint32_t indicesSize = static_cast<uint32_t>(indices.size());
+        for (uint32_t i = 0; i < indicesSize; ++i)
+            if (!Finite(indices[i]))
                 return "a vertex position is not a finite number";
-        for (const float3& n : mesh.normals)
-            if (!Finite(n))
+        const uint32_t normalsSize = static_cast<uint32_t>(normals.size());
+        for (uint32_t i = 0; i < normalsSize; ++i)
+            if (!Finite(normals[i]))
                 return "a normal is not a finite number";
-        if (!mesh.triangleObjects.empty())
+        if (!triangleObjects.empty())
         {
-            if (mesh.triangleObjects.size() != mesh.TriangleCount())
+            const uint32_t triangleObjectsSize = static_cast<uint32_t>(triangleObjects.size());
+            if (triangleObjectsSize != mesh.TriangleCount())
                 return "the objects' triangle count doesn't match the mesh's";
-            for (uint32_t object : mesh.triangleObjects)
-                if (object >= mesh.objects.size())
+            for (uint32_t object : triangleObjects)
+                if (object >= objects.size())
                     return "a triangle names an object past the last";
         }
 
         uint32_t expectedFirst = 0;
-        for (const MeshPart& part : mesh.parts)
+        const uint32_t partsSize = static_cast<uint32_t>(parts.size());
+        for (uint32_t i = 0; i < partsSize; ++i)
         {
+            const MeshPart& part = parts[i];
             if (part.firstIndex != expectedFirst || part.indexCount == 0 || part.indexCount % 3 != 0)
                 return "material parts don't cover the triangles in order";
-            if (part.slot >= mesh.slots.size())
+            if (part.slot >= slots.size())
                 return "a part uses a material slot that doesn't exist";
             expectedFirst += part.indexCount;
         }
-        if (expectedFirst != mesh.indices.size())
+        if (expectedFirst != indicesSize)
             return "material parts don't cover every triangle";
         return {};
     }
@@ -93,24 +125,29 @@ namespace ray
             mesh.bounds = mesh.bounds | p;
     }
 
-    std::vector<uint32_t> DeformVertexMask(const MeshData& mesh, const std::vector<bool>& slotDeforms)
+std::vector<uint32_t> DeformVertexMask(const MeshData& mesh, const std::vector<bool>& slotDeforms)
+{
+    bool still = false;
+    for (const MeshPart& part : mesh.parts)
+        still = still || !(part.slot < slotDeforms.size() && slotDeforms[part.slot]);
+    if (!still)
+        return {};
+
+    std::vector<uint32_t> mask((mesh.positions.size() + 31) / 32, 0u);
+    for (const MeshPart& part : mesh.parts)
     {
-        bool still = false;
-        for (const MeshPart& part : mesh.parts)
-            still = still || !(part.slot < slotDeforms.size() && slotDeforms[part.slot]);
-        if (!still)
-            return {};
-        std::vector<uint32_t> mask((mesh.positions.size() + 31) / 32, 0u);
-        for (const MeshPart& part : mesh.parts)
-            if (part.slot < slotDeforms.size() && slotDeforms[part.slot])
-                for (uint32_t i = part.firstIndex; i < part.firstIndex + part.indexCount && i < mesh.indices.size(); ++i)
-                {
-                    const uint32_t v = mesh.indices[i];
-                    if (v / 32 < mask.size())
-                        mask[v / 32] |= 1u << (v % 32);
-                }
-        return mask;
+        if (part.slot >= slotDeforms.size() || !slotDeforms[part.slot])
+            continue;
+
+        for (uint32_t i = part.firstIndex; i < part.firstIndex + part.indexCount && i < mesh.indices.size(); ++i)
+        {
+            const uint32_t v = mesh.indices[i];
+            if (v < mask.size() * 32)
+                mask[v / 32] |= 1u << (v % 32);
+        }
     }
+    return mask;
+}
 
     bool MovePivotToBottomCentre(MeshData& mesh)
     {
@@ -126,26 +163,39 @@ namespace ray
         return true;
     }
 
-    MeshData ExtractObject(const MeshData& mesh, uint32_t object)
+MeshData ExtractObject(const MeshData& mesh, uint32_t object)
     {
         MeshData out;
         if (object >= mesh.objects.size() || mesh.triangleObjects.size() != mesh.TriangleCount())
             return out;
-        // Only the slots it uses, in the file's order (2026-11-21: "in the actual blender file, each mesh
-        // actually only has 1 material"); materials are assigned by slot name, so the numbers can change.
+
         std::vector<uint32_t> slotOf(mesh.slots.size(), UINT32_MAX);
+        slotOf.reserve(mesh.slots.size());
+
         for (const MeshPart& part : mesh.parts)
-            for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount; i += 3)
+        {
+            const uint32_t endIndex = part.firstIndex + part.indexCount;
+            for (uint32_t i = part.firstIndex; i + 2 < endIndex; i += 3)
+            {
                 if (mesh.triangleObjects[i / 3] == object && part.slot < slotOf.size())
                     slotOf[part.slot] = 0;
+            }
+        }
+
+        uint32_t slotCount = 0;
         for (uint32_t s = 0; s < slotOf.size(); ++s)
+        {
             if (slotOf[s] == 0)
             {
-                slotOf[s] = uint32_t(out.slots.size());
+                slotOf[s] = slotCount++;
                 out.slots.push_back(mesh.slots[s]);
             }
+        }
+
         const float3 origin = mesh.objects[object].origin;
         std::vector<uint32_t> remap(mesh.positions.size(), UINT32_MAX);
+        remap.reserve(mesh.positions.size());
+
         auto vertex = [&](uint32_t v) {
             if (remap[v] == UINT32_MAX)
             {
@@ -159,19 +209,23 @@ namespace ray
             }
             return remap[v];
         };
+
         for (const MeshPart& part : mesh.parts)
         {
             const uint32_t first = uint32_t(out.indices.size());
-            for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount; i += 3)
+            const uint32_t endIndex = part.firstIndex + part.indexCount;
+            for (uint32_t i = part.firstIndex; i + 2 < endIndex; i += 3)
             {
                 if (mesh.triangleObjects[i / 3] != object)
                     continue;
+
                 for (uint32_t k = 0; k < 3; ++k)
                     out.indices.push_back(vertex(mesh.indices[i + k]));
             }
             if (out.indices.size() > first)
                 out.parts.push_back({ first, uint32_t(out.indices.size()) - first, slotOf[part.slot] });
         }
+
         ComputeBounds(out);
         return out;
     }
@@ -204,38 +258,39 @@ namespace ray
             return out;
         }
 
-        std::vector<ClipVertex> ClipPolygonAgainstPlane(const std::vector<ClipVertex>& poly,
-            const float3& planePoint, const float3& planeNormal,
-            std::vector<std::pair<float3, float3>>& cutSegments)
+std::vector<ClipVertex> ClipPolygonAgainstPlane(const std::vector<ClipVertex>& poly,
+    const float3& planePoint, const float3& planeNormal,
+    std::vector<std::pair<float3, float3>>& cutSegments)
+{
+    std::vector<ClipVertex> out;
+    if (poly.empty())
+        return out;
+    out.reserve(poly.size() + 2);
+    std::vector<float3> newCutPoints;
+    newCutPoints.reserve(poly.size());
+    for (size_t i = 0; i < poly.size(); ++i)
+    {
+        const ClipVertex& cur = poly[i];
+        const ClipVertex& next = poly[(i + 1) % poly.size()];
+        const float d0 = dot(cur.pos - planePoint, planeNormal);
+        const float d1 = dot(next.pos - planePoint, planeNormal);
+        const bool in0 = d0 <= 1e-6f;
+        const bool in1 = d1 <= 1e-6f;
+        if (in0)
+            out.push_back(cur);
+        if (in0 != in1)
         {
-            std::vector<ClipVertex> out;
-            if (poly.empty())
-                return out;
-            out.reserve(poly.size() + 2);
-            std::vector<float3> newCutPoints;
-            for (size_t i = 0; i < poly.size(); ++i)
-            {
-                const ClipVertex& cur = poly[i];
-                const ClipVertex& next = poly[(i + 1) % poly.size()];
-                const float d0 = dot(cur.pos - planePoint, planeNormal);
-                const float d1 = dot(next.pos - planePoint, planeNormal);
-                const bool in0 = d0 <= 1e-6f;
-                const bool in1 = d1 <= 1e-6f;
-                if (in0)
-                    out.push_back(cur);
-                if (in0 != in1)
-                {
-                    const float denom = d0 - d1;
-                    const float t = std::abs(denom) > 1e-8f ? std::clamp(d0 / denom, 0.f, 1.f) : 0.5f;
-                    ClipVertex hit = LerpClipVertex(cur, next, t, true);
-                    out.push_back(hit);
-                    newCutPoints.push_back(hit.pos);
-                }
-            }
-            if (newCutPoints.size() == 2)
-                cutSegments.push_back({ newCutPoints[0], newCutPoints[1] });
-            return out;
+            const float denom = d0 - d1;
+            const float t = std::abs(denom) > 1e-8f ? std::clamp(d0 / denom, 0.f, 1.f) : 0.5f;
+            ClipVertex hit = LerpClipVertex(cur, next, t, true);
+            out.push_back(hit);
+            newCutPoints.push_back(hit.pos);
         }
+    }
+    if (newCutPoints.size() == 2)
+        cutSegments.push_back({ newCutPoints[0], newCutPoints[1] });
+    return out;
+}
     }
 
     std::vector<FracturedPiece> FractureMesh(const MeshData& mesh, int pieceCount, uint32_t seed)

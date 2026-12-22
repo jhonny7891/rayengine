@@ -32,28 +32,36 @@ namespace fs = std::filesystem;
 
 namespace ray
 {
-    std::string PackBreakdown(const std::map<std::string, std::pair<uint64_t, uint64_t>>& sizes)
+std::string PackBreakdown(const std::map<std::string, std::pair<uint64_t, uint64_t>>& sizes)
+{
+    auto megabytes = [](uint64_t bytes) {
+        const double mb = double(bytes) / (1024.0 * 1024.0);
+        char text[32];
+        std::snprintf(text, sizeof text, mb < 10.0 ? "%.1f MB" : "%.0f MB", mb);
+        return std::string(text);
+    };
+    std::string line;
+    line.reserve(256); // Pre-allocate space for the line to reduce memory allocations
+    const char* order[] = { "textures", "meshes", "sounds", "shaders", "terrain", "micromaps", "the rest" };
+    for (const char* name : order)
     {
-        auto megabytes = [](uint64_t bytes) {
-            const double mb = double(bytes) / (1024.0 * 1024.0);
-            char text[32];
-            std::snprintf(text, sizeof text, mb < 10.0 ? "%.1f MB" : "%.0f MB", mb);
-            return std::string(text);
-        };
-        std::string line;
-        // (The usual biggest first; a part with nothing in it isn't named.)
-        const char* order[] = { "textures", "meshes", "sounds", "shaders", "terrain", "micromaps", "the rest" };
-        for (const char* name : order)
+        const auto found = sizes.find(name);
+        if (found == sizes.end() || found->second.second == 0)
+            continue;
+        if (!line.empty())
+            line += ", ";
+        line += name;
+        line += " ";
+        line += megabytes(found->second.first);
+        if (found->second.second > found->second.first)
         {
-            const auto found = sizes.find(name);
-            if (found == sizes.end() || found->second.second == 0)
-                continue;
-            line += (line.empty() ? "" : ", ") + std::string(name) + " " + megabytes(found->second.first);
-            if (found->second.second > found->second.first)
-                line += " (" + megabytes(found->second.second) + " before)";
+            line += " (";
+            line += megabytes(found->second.second);
+            line += " before)";
         }
-        return line.empty() ? "nothing" : line;
     }
+    return line.empty() ? "nothing" : line;
+}
 
     bool WriteGamePack(const fs::path& projectFolder, const fs::path& packFile, std::ostream& out, std::string& error,
         const GamePackOptions& options)

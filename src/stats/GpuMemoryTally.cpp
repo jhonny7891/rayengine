@@ -99,39 +99,49 @@ namespace ray
             Record(group, name, bytes, false);
     }
 
-    std::vector<GpuMemoryTally::Group> GpuMemoryTally::Sorted() const
+std::vector<GpuMemoryTally::Group> GpuMemoryTally::Sorted() const
+{
+    static const char* const order[] = { memory::kTextures, memory::kMeshes, memory::kRayTracing, memory::kScene, memory::kRenderer,
+        memory::kDenoiser, memory::kFog, memory::kSky, memory::kWater, memory::kTerrain, memory::kParticles, memory::kPost, memory::kUi,
+        memory::kReference, memory::kEditor };
+    std::vector<Group> groups;
+    groups.reserve(m_groups.size()); // Pre-allocate vector to avoid multiple allocations
+
+    auto take = [&](const Group& group) {
+        if (group.bytes == 0)
+            return;
+        Group sorted = group;
+        // Items of one name (a mesh's many parts, a pass's images in turn) as one line, then biggest first.
+        std::map<std::string, Item> merged;
+        for (const Item& item : group.items)
+        {
+            Item& m = merged[item.name];
+            m.name = item.name;
+            m.bytes += item.bytes;
+            m.screen = m.screen || item.screen;
+        }
+        sorted.items.clear();
+        sorted.items.reserve(merged.size()); // Pre-allocate vector to avoid multiple allocations
+        for (auto& [name, item] : merged)
+            sorted.items.push_back(item);
+        std::sort(sorted.items.begin(), sorted.items.end(), [](const Item& a, const Item& b) {
+            return a.bytes != b.bytes ? a.bytes > b.bytes : a.name < b.name;
+        });
+        groups.push_back(std::move(sorted));
+    };
+
+    for (const char* name : order)
     {
-        static const char* const order[] = { memory::kTextures, memory::kMeshes, memory::kRayTracing, memory::kScene, memory::kRenderer,
-            memory::kDenoiser, memory::kFog, memory::kSky, memory::kWater, memory::kTerrain, memory::kParticles, memory::kPost, memory::kUi,
-            memory::kReference, memory::kEditor };
-        std::vector<Group> groups;
-        auto take = [&](const Group& group) {
-            if (group.bytes == 0)
-                return;
-            Group sorted = group;
-            // Items of one name (a mesh's many parts, a pass's images in turn) as one line, then biggest first.
-            std::map<std::string, Item> merged;
-            for (const Item& item : group.items)
-            {
-                Item& m = merged[item.name];
-                m.name = item.name;
-                m.bytes += item.bytes;
-                m.screen = m.screen || item.screen;
-            }
-            sorted.items.clear();
-            for (auto& [name, item] : merged)
-                sorted.items.push_back(item);
-            std::sort(sorted.items.begin(), sorted.items.end(), [](const Item& a, const Item& b) {
-                return a.bytes != b.bytes ? a.bytes > b.bytes : a.name < b.name;
-            });
-            groups.push_back(std::move(sorted));
-        };
-        for (const char* name : order)
-            if (auto it = m_groups.find(name); it != m_groups.end())
-                take(it->second);
-        for (const auto& [name, group] : m_groups)
-            if (std::find_if(std::begin(order), std::end(order), [&](const char* o) { return name == o; }) == std::end(order))
-                take(group);
-        return groups;
+        if (auto it = m_groups.find(name); it != m_groups.end())
+            take(it->second);
     }
+
+    for (const auto& [name, group] : m_groups)
+    {
+        if (std::find(std::begin(order), std::end(order), name) == std::end(order))
+            take(group);
+    }
+
+    return groups;
+}
 }

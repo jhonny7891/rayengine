@@ -66,60 +66,66 @@ namespace ray
         double ToLufs(double power) { return -0.691 + 10.0 * std::log10(std::max(power, 1e-20)); }
     }
 
-    LoudnessMeasure MeasureLoudness(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate)
-    {
-        LoudnessMeasure measure;
-        if (channels == 0 || sampleRate == 0 || samples.empty())
-            return measure;
-        const size_t frames = samples.size() / channels;
-        for (const float v : samples)
-            measure.peak = std::max(measure.peak, std::abs(v));
-        // Each channel K-weighted and squared; summed over channels (weight 1 each), a frame at a time.
-        std::vector<double> power(frames, 0.0);
-        for (uint32_t c = 0; c < channels; ++c)
-        {
-            Biquad shelf, highPass;
-            KWeighting(sampleRate, shelf, highPass);
-            for (size_t f = 0; f < frames; ++f)
-            {
-                const double y = highPass.Run(shelf.Run(double(samples[f * channels + c])));
-                power[f] += y * y;
-            }
-        }
-        // 400 ms blocks, a new one every 100 ms; each block's mean power. A sound shorter than one block
-        // is measured as one block of its own length.
-        const size_t block = std::max<size_t>(1, size_t(sampleRate) * 4 / 10), step = std::max<size_t>(1, size_t(sampleRate) / 10);
-        std::vector<double> blocks;
-        std::vector<double> sums(frames + 1, 0.0);
-        for (size_t f = 0; f < frames; ++f)
-            sums[f + 1] = sums[f] + power[f];
-        if (frames < block)
-            blocks.push_back(sums[frames] / double(frames));
-        else
-            for (size_t start = 0; start + block <= frames; start += step)
-                blocks.push_back((sums[start + block] - sums[start]) / double(block));
-        // Gates: -70 LUFS absolute, then 10 LU under the loudness of what passed.
-        auto gated = [&](double floor, double& mean) {
-            double sum = 0.0;
-            size_t count = 0;
-            for (const double b : blocks)
-                if (ToLufs(b) > floor)
-                {
-                    sum += b;
-                    ++count;
-                }
-            mean = count ? sum / double(count) : 0.0;
-            return count;
-        };
-        double mean = 0.0;
-        if (gated(-70.0, mean) == 0)
-            return measure;
-        const double relative = ToLufs(mean) - 10.0;
-        if (gated(std::max(relative, -70.0), mean) == 0)
-            return measure;
-        measure.lufs = float(ToLufs(mean));
+LoudnessMeasure MeasureLoudness(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate)
+{
+    LoudnessMeasure measure;
+    if (channels == 0 || sampleRate == 0 || samples.empty())
         return measure;
+
+    const size_t frames = samples.size() / channels;
+    measure.peak = 0.0f;
+    for (const float v : samples)
+        measure.peak = std::max(measure.peak, std::abs(v));
+
+    std::vector<double> power(frames, 0.0);
+    for (uint32_t c = 0; c < channels; ++c)
+    {
+        Biquad shelf, highPass;
+        KWeighting(sampleRate, shelf, highPass);
+        for (size_t f = 0; f < frames; ++f)
+        {
+            const double y = highPass.Run(shelf.Run(double(samples[f * channels + c])));
+            power[f] += y * y;
+        }
     }
+
+    const size_t block = std::max<size_t>(1, size_t(sampleRate) * 4 / 10);
+    const size_t step = std::max<size_t>(1, size_t(sampleRate) / 10);
+    std::vector<double> sums(frames + 1, 0.0);
+    for (size_t f = 0; f < frames; ++f)
+        sums[f + 1] = sums[f] + power[f];
+
+    std::vector<double> blocks;
+    if (frames < block)
+        blocks.push_back(sums[frames] / double(frames));
+    else
+        for (size_t start = 0; start + block <= frames; start += step)
+            blocks.push_back((sums[start + block] - sums[start]) / double(block));
+
+    auto gated = [&](double floor, double& mean) {
+        double sum = 0.0;
+        size_t count = 0;
+        for (const double b : blocks)
+            if (ToLufs(b) > floor)
+            {
+                sum += b;
+                ++count;
+            }
+        mean = count ? sum / double(count) : 0.0;
+        return count;
+    };
+
+    double mean = 0.0;
+    if (gated(-70.0, mean) == 0)
+        return measure;
+
+    const double relative = ToLufs(mean) - 10.0;
+    if (gated(std::max(relative, -70.0), mean) == 0)
+        return measure;
+
+    measure.lufs = float(ToLufs(mean));
+    return measure;
+}
 
     float NormalizeGainDb(const LoudnessMeasure& measured, float target)
     {

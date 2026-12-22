@@ -25,30 +25,30 @@ namespace ray
         return !name.empty() && name.front() == ' ';
     }
 
-    TimingGroup GpuTimingGroup(std::string_view name)
-    {
-        const auto starts = [&](std::string_view prefix) { return name.substr(0, prefix.size()) == prefix; };
-        // (The names the passes give their GpuScope; a new pass's timing lands in Other until listed here.)
-        if (starts("Fog"))
-            return TimingGroup::Fog;   // (its grid's passes, and the fog in reflections)
-        if (starts("Sky and clouds"))
-            return TimingGroup::SkyAndClouds;
-        if (starts("Ocean waves") || starts("Foam") || starts("Shore") || starts("Swash") || starts("Spray") || starts("Caustics") || starts("Wakes"))
-            return TimingGroup::Water;
-        if (starts("Particles"))
-            return TimingGroup::Particles;
-        if (starts("TLAS build") || starts("TLAS refit") || starts("Deform") || starts("Lean") || starts("Skinning"))
-            return TimingGroup::Geometry;
-        if (starts("UI"))
-            return TimingGroup::Rendering;   // (the game's UI over the picture)
-        if (starts("Selection outline"))
-            return TimingGroup::Editor;
-        if (starts("Primary rays") || starts("Direct light") || starts("Bounce light") || starts("Reflection layer") || starts("Denoiser") || starts("Composite")
-            || starts("Frosted glass") || starts("Post effects") || starts("Path tracing") || starts("Light positions")
-            || starts("Light tiles") || starts("Light tree") || starts("Sky tiles") || starts("Resolution Scale"))
-            return TimingGroup::Rendering;   // (Sky tiles: the sky's brightness table for picking light directions)
-        return TimingGroup::Other;
-    }
+TimingGroup GpuTimingGroup(std::string_view name)
+{
+    const auto starts = [&](std::string_view prefix) { return name.substr(0, prefix.size()) == prefix; };
+    // (The names the passes give their GpuScope; a new pass's timing lands in Other until listed here.)
+    if (starts("Fog"))
+        return TimingGroup::Fog;   // (its grid's passes, and the fog in reflections)
+    if (starts("Sky and clouds"))
+        return TimingGroup::SkyAndClouds;
+    if (starts("Ocean waves") || starts("Foam") || starts("Shore") || starts("Swash") || starts("Spray") || starts("Caustics") || starts("Wakes"))
+        return TimingGroup::Water;
+    if (starts("Particles"))
+        return TimingGroup::Particles;
+    if (starts("TLAS build") || starts("TLAS refit") || starts("Deform") || starts("Lean") || starts("Skinning"))
+        return TimingGroup::Geometry;
+    if (starts("UI"))
+        return TimingGroup::Rendering;   // (the game's UI over the picture)
+    if (starts("Selection outline"))
+        return TimingGroup::Editor;
+    if (starts("Primary rays") || starts("Direct light") || starts("Bounce light") || starts("Reflection layer") || starts("Denoiser") || starts("Composite")
+        || starts("Frosted glass") || starts("Post effects") || starts("Path tracing") || starts("Light positions")
+        || starts("Light tiles") || starts("Light tree") || starts("Sky tiles") || starts("Resolution Scale"))
+        return TimingGroup::Rendering;   // (Sky tiles: the sky's brightness table for picking light directions)
+    return TimingGroup::Other;
+}
 
     bool IsOutsideGpuFrame(std::string_view name)
     {
@@ -69,19 +69,20 @@ namespace ray
     {
         // Sorts timings into groups by `classify` (a part goes with the whole before it).
         template <typename Rows, typename Group, typename Classify>
-        std::vector<Rows> GroupBy(const std::vector<TimingRow>& timings, Classify classify)
+std::vector<Rows> GroupBy(const std::vector<TimingRow>& timings, Classify classify)
         {
             std::vector<Rows> groups(static_cast<size_t>(Group::Count));
             for (size_t g = 0; g < groups.size(); ++g)
                 groups[g].group = Group(g);
             Group owner = Group::Other;
+            groups.reserve(timings.size());
             for (size_t i = 0; i < timings.size(); ++i)
             {
                 const TimingRow& timing = timings[i];
                 const bool part = IsTimingPart(timing.name);
                 if (!part)
                     owner = classify(timing.name);
-                Rows& group = groups[size_t(owner)];
+                Rows& group = groups[static_cast<size_t>(owner)];
                 group.rows.push_back(i);
                 if (timing.recent)
                 {
@@ -91,6 +92,7 @@ namespace ray
                 }
             }
             std::vector<Rows> shown;
+            shown.reserve(groups.size());
             for (Rows& group : groups)
                 if (!group.rows.empty())
                     shown.push_back(std::move(group));

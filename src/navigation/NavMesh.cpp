@@ -134,137 +134,137 @@ namespace ray
         return std::abs(along) <= halfSize.x && std::abs(across) <= halfSize.y;
     }
 
-    NavTileData NavMesh::MakeTile(int x, int z, const std::vector<float3>& triangles, const std::vector<NavWater>& water) const
-    {
-        NavTileData out;
-        out.x = x;
-        out.z = z;
-        if (triangles.size() < 3 || !m_detour)
-            return out;
-
-        rcConfig config{};
-        config.cs = m_cells.size;
-        config.ch = m_cells.height;
-        config.walkableSlopeAngle = std::clamp(m_type.maxSlope, 0.f, 89.f);
-        config.walkableHeight = std::max(3, int(std::ceil(m_type.height / config.ch)));
-        config.walkableClimb = std::max(0, int(std::floor(m_type.stepHeight / config.ch)));
-        config.walkableRadius = std::max(0, int(std::ceil(m_type.radius / config.cs)));
-        config.maxEdgeLen = int(12.f / config.cs);
-        config.maxSimplificationError = 1.3f;
-        config.minRegionArea = 8 * 8;
-        config.mergeRegionArea = 20 * 20;
-        config.maxVertsPerPoly = 6;
-        config.tileSize = m_cells.perTile;
-        config.borderSize = config.walkableRadius + 3;
-        config.width = config.tileSize + config.borderSize * 2;
-        config.height = config.tileSize + config.borderSize * 2;
-        config.detailSampleDist = config.cs * 6.f;
-        config.detailSampleMaxError = config.ch;
-        // The tile's own square, its border of cells around it, and the world's heights.
-        float3 bmin = float3(m_min.x + float(x) * kNavTileMetres - float(config.borderSize) * config.cs, m_min.y,
-            m_min.z + float(z) * kNavTileMetres - float(config.borderSize) * config.cs);
-        const float3 bmax = float3(bmin.x + float(config.width) * config.cs, m_max.y, bmin.z + float(config.height) * config.cs);
-        std::memcpy(config.bmin, &bmin.x, sizeof(float) * 3);
-        std::memcpy(config.bmax, &bmax.x, sizeof(float) * 3);
-
-        const int triangleCount = int(triangles.size() / 3);
-        std::vector<int> indices(size_t(triangleCount) * 3);
-        for (size_t i = 0; i < indices.size(); ++i)
-            indices[i] = int(i);
-        std::vector<unsigned char> areas(size_t(triangleCount), 0);
-        const float* vertices = &triangles[0].x;
-        static_assert(sizeof(float3) == sizeof(float) * 3);
-
-        rcContext context(false);
-        Built built;
-        if (!rcCreateHeightfield(&context, *built.heights, config.width, config.height, config.bmin, config.bmax, config.cs, config.ch))
-            return out;
-        rcMarkWalkableTriangles(&context, config.walkableSlopeAngle, vertices, int(triangles.size()), indices.data(), triangleCount, areas.data());
-        if (!rcRasterizeTriangles(&context, vertices, int(triangles.size()), indices.data(), areas.data(), triangleCount, *built.heights, config.walkableClimb))
-            return out;
-        rcFilterLowHangingWalkableObstacles(&context, config.walkableClimb, *built.heights);
-        rcFilterLedgeSpans(&context, config.walkableHeight, config.walkableClimb, *built.heights);
-        rcFilterWalkableLowHeightSpans(&context, config.walkableHeight, *built.heights);
-        // A type with a Max Water Depth doesn't walk deeper water: each cell's surfaces lower than a
-        // water's level there by more than it lose their walkable mark, so the mesh stops where the
-        // water gets that deep. (None by default: the ground under water is ground.)
-        if (!water.empty() && m_type.maxWaterDepth > 0.f)
-        {
-            rcHeightfield& field = *built.heights;
-            for (int cz = 0; cz < field.height; ++cz)
-                for (int cx = 0; cx < field.width; ++cx)
-                {
-                    rcSpan* span = field.spans[cx + cz * field.width];
-                    if (!span)
-                        continue;
-                    const float wx = bmin.x + (float(cx) + 0.5f) * config.cs, wz = bmin.z + (float(cz) + 0.5f) * config.cs;
-                    float level = -std::numeric_limits<float>::max();
-                    for (const NavWater& w : water)
-                        if (w.level > level && w.Covers(wx, wz))
-                            level = w.level;
-                    for (; span && level > -std::numeric_limits<float>::max(); span = span->next)
-                        if (bmin.y + float(span->smax) * config.ch < level - m_type.maxWaterDepth)
-                            span->area = RC_NULL_AREA;
-                }
-        }
-        if (!rcBuildCompactHeightfield(&context, config.walkableHeight, config.walkableClimb, *built.heights, *built.compact))
-            return out;
-        if (!rcErodeWalkableArea(&context, config.walkableRadius, *built.compact))
-            return out;
-        if (!rcBuildDistanceField(&context, *built.compact))
-            return out;
-        if (!rcBuildRegions(&context, *built.compact, config.borderSize, config.minRegionArea, config.mergeRegionArea))
-            return out;
-        if (!rcBuildContours(&context, *built.compact, config.maxSimplificationError, config.maxEdgeLen, *built.contours))
-            return out;
-        if (built.contours->nconts == 0)
-            return out;
-        if (!rcBuildPolyMesh(&context, *built.contours, config.maxVertsPerPoly, *built.polygons))
-            return out;
-        if (!rcBuildPolyMeshDetail(&context, *built.polygons, *built.compact, config.detailSampleDist, config.detailSampleMaxError, *built.detail))
-            return out;
-        rcPolyMesh& mesh = *built.polygons;
-        if (mesh.npolys == 0)
-            return out;
-        for (int i = 0; i < mesh.npolys; ++i)
-        {
-            mesh.flags[i] = mesh.areas[i] == RC_WALKABLE_AREA ? kWalkable : 0;
-            if (mesh.areas[i] == RC_WALKABLE_AREA)
-                mesh.areas[i] = 0;
-        }
-
-        dtNavMeshCreateParams params{};
-        params.verts = mesh.verts;
-        params.vertCount = mesh.nverts;
-        params.polys = mesh.polys;
-        params.polyAreas = mesh.areas;
-        params.polyFlags = mesh.flags;
-        params.polyCount = mesh.npolys;
-        params.nvp = mesh.nvp;
-        params.detailMeshes = built.detail->meshes;
-        params.detailVerts = built.detail->verts;
-        params.detailVertsCount = built.detail->nverts;
-        params.detailTris = built.detail->tris;
-        params.detailTriCount = built.detail->ntris;
-        params.walkableHeight = m_type.height;
-        params.walkableRadius = m_type.radius;
-        params.walkableClimb = m_type.stepHeight;
-        params.tileX = x;
-        params.tileY = z;
-        params.tileLayer = 0;
-        std::memcpy(params.bmin, mesh.bmin, sizeof(float) * 3);
-        std::memcpy(params.bmax, mesh.bmax, sizeof(float) * 3);
-        params.cs = config.cs;
-        params.ch = config.ch;
-        params.buildBvTree = true;
-        unsigned char* data = nullptr;
-        int size = 0;
-        if (!dtCreateNavMeshData(&params, &data, &size))
-            return out;
-        out.bytes = std::make_shared<std::vector<uint8_t>>(data, data + size);
-        dtFree(data);
+NavTileData NavMesh::MakeTile(int x, int z, const std::vector<float3>& triangles, const std::vector<NavWater>& water) const
+{
+    NavTileData out;
+    out.x = x;
+    out.z = z;
+    if (triangles.size() < 3 || !m_detour)
         return out;
+
+    rcConfig config{};
+    config.cs = m_cells.size;
+    config.ch = m_cells.height;
+    config.walkableSlopeAngle = std::clamp(m_type.maxSlope, 0.f, 89.f);
+    config.walkableHeight = std::max(3, int(std::ceil(m_type.height / config.ch)));
+    config.walkableClimb = std::max(0, int(std::floor(m_type.stepHeight / config.ch)));
+    config.walkableRadius = std::max(0, int(std::ceil(m_type.radius / config.cs)));
+    config.maxEdgeLen = int(12.f / config.cs);
+    config.maxSimplificationError = 1.3f;
+    config.minRegionArea = 8 * 8;
+    config.mergeRegionArea = 20 * 20;
+    config.maxVertsPerPoly = 6;
+    config.tileSize = m_cells.perTile;
+    config.borderSize = config.walkableRadius + 3;
+    config.width = config.tileSize + config.borderSize * 2;
+    config.height = config.tileSize + config.borderSize * 2;
+    config.detailSampleDist = config.cs * 6.f;
+    config.detailSampleMaxError = config.ch;
+    // The tile's own square, its border of cells around it, and the world's heights.
+    float3 bmin = float3(m_min.x + float(x) * kNavTileMetres - float(config.borderSize) * config.cs, m_min.y,
+        m_min.z + float(z) * kNavTileMetres - float(config.borderSize) * config.cs);
+    const float3 bmax = float3(bmin.x + float(config.width) * config.cs, m_max.y, bmin.z + float(config.height) * config.cs);
+    std::memcpy(config.bmin, &bmin.x, sizeof(float) * 3);
+    std::memcpy(config.bmax, &bmax.x, sizeof(float) * 3);
+
+    const int triangleCount = int(triangles.size() / 3);
+    std::vector<int> indices(size_t(triangleCount) * 3);
+    for (size_t i = 0; i < indices.size(); ++i)
+        indices[i] = int(i);
+    std::vector<unsigned char> areas(size_t(triangleCount), 0);
+    const float* vertices = &triangles[0].x;
+    static_assert(sizeof(float3) == sizeof(float) * 3);
+
+    rcContext context(false);
+    Built built;
+    if (!rcCreateHeightfield(&context, *built.heights, config.width, config.height, config.bmin, config.bmax, config.cs, config.ch))
+        return out;
+    rcMarkWalkableTriangles(&context, config.walkableSlopeAngle, vertices, int(triangles.size()), indices.data(), triangleCount, areas.data());
+    if (!rcRasterizeTriangles(&context, vertices, int(triangles.size()), indices.data(), areas.data(), triangleCount, *built.heights, config.walkableClimb))
+        return out;
+    rcFilterLowHangingWalkableObstacles(&context, config.walkableClimb, *built.heights);
+    rcFilterLedgeSpans(&context, config.walkableHeight, config.walkableClimb, *built.heights);
+    rcFilterWalkableLowHeightSpans(&context, config.walkableHeight, *built.heights);
+    // A type with a Max Water Depth doesn't walk deeper water: each cell's surfaces lower than a
+    // water's level there by more than it lose their walkable mark, so the mesh stops where the
+    // water gets that deep. (None by default: the ground under water is ground.)
+    if (!water.empty() && m_type.maxWaterDepth > 0.f)
+    {
+        rcHeightfield& field = *built.heights;
+        for (int cz = 0; cz < field.height; ++cz)
+            for (int cx = 0; cx < field.width; ++cx)
+            {
+                rcSpan* span = field.spans[cx + cz * field.width];
+                if (!span)
+                    continue;
+                const float wx = bmin.x + (float(cx) + 0.5f) * config.cs, wz = bmin.z + (float(cz) + 0.5f) * config.cs;
+                float level = -std::numeric_limits<float>::max();
+                for (const NavWater& w : water)
+                    if (w.level > level && w.Covers(wx, wz))
+                        level = w.level;
+                for (; span && level > -std::numeric_limits<float>::max(); span = span->next)
+                    if (bmin.y + float(span->smax) * config.ch < level - m_type.maxWaterDepth)
+                        span->area = RC_NULL_AREA;
+            }
     }
+    if (!rcBuildCompactHeightfield(&context, config.walkableHeight, config.walkableClimb, *built.heights, *built.compact))
+        return out;
+    if (!rcErodeWalkableArea(&context, config.walkableRadius, *built.compact))
+        return out;
+    if (!rcBuildDistanceField(&context, *built.compact))
+        return out;
+    if (!rcBuildRegions(&context, *built.compact, config.borderSize, config.minRegionArea, config.mergeRegionArea))
+        return out;
+    if (!rcBuildContours(&context, *built.compact, config.maxSimplificationError, config.maxEdgeLen, *built.contours))
+        return out;
+    if (built.contours->nconts == 0)
+        return out;
+    if (!rcBuildPolyMesh(&context, *built.contours, config.maxVertsPerPoly, *built.polygons))
+        return out;
+    if (!rcBuildPolyMeshDetail(&context, *built.polygons, *built.compact, config.detailSampleDist, config.detailSampleMaxError, *built.detail))
+        return out;
+    rcPolyMesh& mesh = *built.polygons;
+    if (mesh.npolys == 0)
+        return out;
+    for (int i = 0; i < mesh.npolys; ++i)
+    {
+        mesh.flags[i] = mesh.areas[i] == RC_WALKABLE_AREA ? kWalkable : 0;
+        if (mesh.areas[i] == RC_WALKABLE_AREA)
+            mesh.areas[i] = 0;
+    }
+
+    dtNavMeshCreateParams params{};
+    params.verts = mesh.verts;
+    params.vertCount = mesh.nverts;
+    params.polys = mesh.polys;
+    params.polyAreas = mesh.areas;
+    params.polyFlags = mesh.flags;
+    params.polyCount = mesh.npolys;
+    params.nvp = mesh.nvp;
+    params.detailMeshes = built.detail->meshes;
+    params.detailVerts = built.detail->verts;
+    params.detailVertsCount = built.detail->nverts;
+    params.detailTris = built.detail->tris;
+    params.detailTriCount = built.detail->ntris;
+    params.walkableHeight = m_type.height;
+    params.walkableRadius = m_type.radius;
+    params.walkableClimb = m_type.stepHeight;
+    params.tileX = x;
+    params.tileY = z;
+    params.tileLayer = 0;
+    std::memcpy(params.bmin, mesh.bmin, sizeof(float) * 3);
+    std::memcpy(params.bmax, mesh.bmax, sizeof(float) * 3);
+    params.cs = config.cs;
+    params.ch = config.ch;
+    params.buildBvTree = true;
+    unsigned char* data = nullptr;
+    int size = 0;
+    if (!dtCreateNavMeshData(&params, &data, &size))
+        return out;
+    out.bytes = std::make_shared<std::vector<uint8_t>>(data, data + size);
+    dtFree(data);
+    return out;
+}
 
     void NavMesh::AddTile(const NavTileData& tile)
     {
@@ -325,7 +325,7 @@ namespace ray
         return true;
     }
 
-    bool NavMesh::FindPath(const float3& from, const float3& to, std::vector<float3>& points, bool* complete) const
+bool NavMesh::FindPath(const float3& from, const float3& to, std::vector<float3>& points, bool* complete) const
     {
         points.clear();
         if (complete)
@@ -358,51 +358,63 @@ namespace ray
         if (dtStatusFailed(m_detour->query->findStraightPath(startAt, last, path.data(), count, corners.data(), nullptr, nullptr, &cornerCount, kMaxPathPoints)))
             return false;
         points.reserve(size_t(cornerCount));
+        const float* cornersData = corners.data();
         for (int i = 0; i < cornerCount; ++i)
-            points.push_back(float3(corners[size_t(i) * 3], corners[size_t(i) * 3 + 1], corners[size_t(i) * 3 + 2]));
+        {
+            const size_t idx = size_t(i) * 3;
+            points.emplace_back(float3(cornersData[idx], cornersData[idx + 1], cornersData[idx + 2]));
+        }
         if (complete)
             *complete = reached;
         return !points.empty();
     }
 
-    bool NavMesh::RandomPointNear(const float3& centre, float radius, const std::function<float()>& random, float3& out) const
+bool NavMesh::RandomPointNear(const float3& centre, float radius, const std::function<float()>& random, float3& out) const
+{
+    if (!m_detour || !random)
+        return false;
+
+    const float extents[3] = { 2.f, 4.f, 2.f };
+    dtPolyRef start = 0;
+    float startAt[3];
+
+    if (dtStatusFailed(m_detour->query->findNearestPoly(&centre.x, extents, &m_detour->filter, &start, startAt)) || !start)
+        return false;
+
+    static thread_local const std::function<float()>* source = nullptr;
+    source = &random;
+
+    for (int attempt = 0; attempt < 8; ++attempt)
     {
-        if (!m_detour || !random)
-            return false;
-        const float extents[3] = { 2.f, 4.f, 2.f };
-        dtPolyRef start = 0;
-        float startAt[3];
-        if (dtStatusFailed(m_detour->query->findNearestPoly(&centre.x, extents, &m_detour->filter, &start, startAt)) || !start)
-            return false;
-        // Detour picks a polygon the circle touches, then a point in it, which can lie outside the
-        // circle: a few tries for one inside, else where `centre` stands.
-        static thread_local const std::function<float()>* source = nullptr;
-        source = &random;
-        for (int attempt = 0; attempt < 8; ++attempt)
+        dtPolyRef ref = 0;
+        float point[3];
+
+        if (dtStatusFailed(m_detour->query->findRandomPointAroundCircle(start, startAt, radius, &m_detour->filter,
+                [] { return std::clamp((*source)(), 0.f, 0.999999f); }, &ref, point)) || !ref)
+            break;
+
+        const float dx = point[0] - startAt[0];
+        const float dz = point[2] - startAt[2];
+
+        if (dx * dx + dz * dz <= radius * radius)
         {
-            dtPolyRef ref = 0;
-            float point[3];
-            if (dtStatusFailed(m_detour->query->findRandomPointAroundCircle(start, startAt, radius, &m_detour->filter,
-                    [] { return std::clamp((*source)(), 0.f, 0.999999f); }, &ref, point)) || !ref)
-                break;
-            const float dx = point[0] - startAt[0], dz = point[2] - startAt[2];
-            if (dx * dx + dz * dz <= radius * radius)
-            {
-                out = float3(point[0], point[1], point[2]);
-                return true;
-            }
+            out = float3(point[0], point[1], point[2]);
+            return true;
         }
-        out = float3(startAt[0], startAt[1], startAt[2]);
-        return true;
     }
 
-    void NavMesh::ForEachPolygon(const float3& centre, float radius, const std::function<void(const float3*, int)>& visit) const
+    out = float3(startAt[0], startAt[1], startAt[2]);
+    return true;
+}
+
+void NavMesh::ForEachPolygon(const float3& centre, float radius, const std::function<void(const float3*, int)>& visit) const
     {
         if (!m_detour)
             return;
         const dtNavMesh& mesh = *m_detour->mesh;
         float3 corners[DT_VERTS_PER_POLYGON];
-        for (int i = 0; i < mesh.getMaxTiles(); ++i)
+        const int maxTiles = mesh.getMaxTiles();
+        for (int i = 0; i < maxTiles; ++i)
         {
             const dtMeshTile* tile = mesh.getTile(i);
             if (!tile || !tile->header)
@@ -416,13 +428,15 @@ namespace ray
                 if (dx * dx + dz * dz > radius * radius)
                     continue;
             }
-            for (int p = 0; p < tile->header->polyCount; ++p)
+            const int polyCount = tile->header->polyCount;
+            for (int p = 0; p < polyCount; ++p)
             {
                 const dtPoly& poly = tile->polys[p];
                 if (poly.getType() != DT_POLYTYPE_GROUND)
                     continue;
                 bool near = radius <= 0.f;
-                for (int v = 0; v < poly.vertCount; ++v)
+                const int vertCount = poly.vertCount;
+                for (int v = 0; v < vertCount; ++v)
                 {
                     const float* at = &tile->verts[poly.verts[v] * 3];
                     corners[v] = float3(at[0], at[1], at[2]);
@@ -430,7 +444,7 @@ namespace ray
                     near = near || dx * dx + dz * dz <= radius * radius;
                 }
                 if (near)
-                    visit(corners, int(poly.vertCount));
+                    visit(corners, vertCount);
             }
         }
     }

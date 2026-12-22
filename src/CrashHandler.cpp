@@ -52,73 +52,71 @@ namespace ray
         }
     }
 
-    static LONG WINAPI OnCrash(EXCEPTION_POINTERS* info)
+static LONG WINAPI OnCrash(EXCEPTION_POINTERS* info)
+{
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    Report("\nRayEngine crashed: %s (0x%08lX).\nWhere it happened (most recent first):\n",
+        ExceptionName(code), static_cast<unsigned long>(code));
+
+    HANDLE process = GetCurrentProcess();
+    HANDLE thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(process, nullptr, TRUE);
+
+    CONTEXT context = *info->ContextRecord;
+    STACKFRAME64 frame = {};
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = context.Rsp;
+    frame.AddrStack.Mode = AddrModeFlat;
+
+    char symbolBuffer[sizeof(SYMBOL_INFO) + 256] = {};
+    SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol->MaxNameLen = 255;
+    IMAGEHLP_LINE64 line = {};
+    line.SizeOfStruct = sizeof(line);
+
+    for (int depth = 0; depth < 32; ++depth)
     {
-        // Keep it simple and self-contained: the process is in an unknown state.
-        const DWORD code = info->ExceptionRecord->ExceptionCode;
-        Report("\nRayEngine crashed: %s (0x%08lX).\nWhere it happened (most recent first):\n",
-            ExceptionName(code), static_cast<unsigned long>(code));
+        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64,
+                SymGetModuleBase64, nullptr) || frame.AddrPC.Offset == 0)
+            break;
 
-        HANDLE process = GetCurrentProcess();
-        HANDLE thread = GetCurrentThread();
-        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS);
-        SymInitialize(process, nullptr, TRUE);
+        const DWORD64 address = frame.AddrPC.Offset;
+        DWORD64 symbolOffset = 0;
+        char module[MAX_PATH] = "?";
+        if (const DWORD64 base = SymGetModuleBase64(process, address))
+            GetModuleFileNameA(reinterpret_cast<HMODULE>(base), module, MAX_PATH);
+        const char* moduleName = std::strrchr(module, '\\') ? std::strrchr(module, '\\') + 1 : module;
 
-        CONTEXT context = *info->ContextRecord;
-        STACKFRAME64 frame = {};
-        frame.AddrPC.Offset = context.Rip;
-        frame.AddrPC.Mode = AddrModeFlat;
-        frame.AddrFrame.Offset = context.Rbp;
-        frame.AddrFrame.Mode = AddrModeFlat;
-        frame.AddrStack.Offset = context.Rsp;
-        frame.AddrStack.Mode = AddrModeFlat;
-        for (int depth = 0; depth < 32; ++depth)
+        if (SymFromAddr(process, address, &symbolOffset, symbol))
         {
-            if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64,
-                    SymGetModuleBase64, nullptr) || frame.AddrPC.Offset == 0)
-                break;
-            const DWORD64 address = frame.AddrPC.Offset;
-
-            char symbolBuffer[sizeof(SYMBOL_INFO) + 256] = {};
-            SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
-            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-            symbol->MaxNameLen = 255;
-            DWORD64 symbolOffset = 0;
-            IMAGEHLP_LINE64 line = {};
-            line.SizeOfStruct = sizeof(line);
-            DWORD lineOffset = 0;
-            char module[MAX_PATH] = "?";
-            if (const DWORD64 base = SymGetModuleBase64(process, address))
-                GetModuleFileNameA(reinterpret_cast<HMODULE>(base), module, MAX_PATH);
-            const char* moduleName = std::strrchr(module, '\\') ? std::strrchr(module, '\\') + 1 : module;
-
-            if (SymFromAddr(process, address, &symbolOffset, symbol))
-            {
-                if (SymGetLineFromAddr64(process, address, &lineOffset, &line))
-                    Report("  %s  (%s:%lu)\n", symbol->Name, line.FileName, static_cast<unsigned long>(line.LineNumber));
-                else
-                    Report("  %s  [%s]\n", symbol->Name, moduleName);
-            }
+            if (SymGetLineFromAddr64(process, address, &symbolOffset, &line))
+                Report("  %s  (%s:%lu)\n", symbol->Name, line.FileName, static_cast<unsigned long>(line.LineNumber));
             else
-                Report("  %s+0x%llx\n", moduleName,
-                    static_cast<unsigned long long>(address - SymGetModuleBase64(process, address)));
+                Report("  %s  [%s]\n", symbol->Name, moduleName);
         }
-
-        // A dump for Visual Studio (File > Open > the .dmp, with the matching build's .pdb).
-        // (Beside the log file when there is one: a game's own folder may not be writable.)
-        const std::filesystem::path& dumpPath = CrashDumpPath();
-        const std::wstring dumpFile = dumpPath.empty() ? std::wstring(L"RayEngine-crash.dmp") : dumpPath.wstring();
-        HANDLE file = CreateFileW(dumpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE)
-        {
-            MINIDUMP_EXCEPTION_INFORMATION exception = { GetCurrentThreadId(), info, FALSE };
-            MiniDumpWriteDump(process, GetCurrentProcessId(), file, MiniDumpNormal, &exception, nullptr, nullptr);
-            CloseHandle(file);
-            Report("A crash dump was written to %ls.\n", dumpFile.c_str());
-        }
-        std::fflush(stderr);
-        return EXCEPTION_EXECUTE_HANDLER;
+        else
+            Report("  %s+0x%llx\n", moduleName,
+                static_cast<unsigned long long>(address - SymGetModuleBase64(process, address)));
     }
+
+    const std::filesystem::path& dumpPath = CrashDumpPath();
+    const std::wstring dumpFile = dumpPath.empty() ? std::wstring(L"RayEngine-crash.dmp") : dumpPath.wstring();
+    HANDLE file = CreateFileW(dumpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        MINIDUMP_EXCEPTION_INFORMATION exception = { GetCurrentThreadId(), info, FALSE };
+        MiniDumpWriteDump(process, GetCurrentProcessId(), file, MiniDumpNormal, &exception, nullptr, nullptr);
+        CloseHandle(file);
+        Report("A crash dump was written to %ls.\n", dumpFile.c_str());
+    }
+    std::fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 
     void InstallCrashHandler()
     {

@@ -52,35 +52,37 @@ namespace ray
         return it->second;
     }
 
-    void MeshBuilder::AddTriangle(uint32_t slot, const Vertex& a, const Vertex& b, const Vertex& c)
+void MeshBuilder::AddTriangle(uint32_t slot, const Vertex& a, const Vertex& b, const Vertex& c)
+{
+    Vertex corners[3] = { a, b, c };
+    for (Vertex& v : corners)
+        v.position = m_transform.transformPoint(v.position);
+
+    const float3 faceNormal = cross(corners[1].position - corners[0].position, corners[2].position - corners[0].position);
+    if (lengthSquared(faceNormal) <= 0.f || !std::isfinite(lengthSquared(faceNormal)))
+        return;   // degenerate: nothing to hit, and it would give NaN normals
+
+    for (Vertex& v : corners)
     {
-        Vertex corners[3] = { a, b, c };
-        for (Vertex& v : corners)
-            v.position = m_transform.transformPoint(v.position);
-
-        const float3 faceNormal = cross(corners[1].position - corners[0].position, corners[2].position - corners[0].position);
-        if (lengthSquared(faceNormal) <= 0.f || !std::isfinite(lengthSquared(faceNormal)))
-            return;   // degenerate: nothing to hit, and it would give NaN normals
-
-        for (Vertex& v : corners)
-        {
-            float3 n = v.normal * m_normalTransform;
-            // Unknown or broken normals fall back to the face's (flipped below if mirrored).
-            n = lengthSquared(n) > 1e-20f ? normalize(n) : normalize(faceNormal) * (m_mirrored ? -1.f : 1.f);
-            v.normal = n;
-        }
-
-        // A mirroring transform turns counter-clockwise into clockwise; swap two corners back.
-        if (m_mirrored)
-            std::swap(corners[1], corners[2]);
-
-        std::vector<uint32_t>& indices = m_slotIndices[slot];
-        for (const Vertex& v : corners)
-            indices.push_back(AddVertex(v));
-        if (m_slotObjects.size() < m_slotIndices.size())
-            m_slotObjects.resize(m_slotIndices.size());
-        m_slotObjects[slot].push_back(m_object);
+        float3 n = v.normal * m_normalTransform;
+        // Unknown or broken normals fall back to the face's (flipped below if mirrored).
+        n = lengthSquared(n) > 1e-20f ? normalize(n) : normalize(faceNormal) * (m_mirrored ? -1.f : 1.f);
+        v.normal = n;
     }
+
+    // A mirroring transform turns counter-clockwise into clockwise; swap two corners back.
+    if (m_mirrored)
+        std::swap(corners[1], corners[2]);
+
+    std::vector<uint32_t>& indices = m_slotIndices[slot];
+    indices.reserve(indices.size() + 3); // Pre-allocate space for the new indices
+    for (const Vertex& v : corners)
+        indices.push_back(AddVertex(v));
+
+    if (m_slotObjects.size() < m_slotIndices.size())
+        m_slotObjects.resize(m_slotIndices.size());
+    m_slotObjects[slot].push_back(m_object);
+}
 
     uint32_t MeshBuilder::TriangleCount() const
     {
@@ -90,60 +92,100 @@ namespace ray
         return uint32_t(count);
     }
 
-    void MeshBuilder::BeginObject(const std::string& name, const float3& origin)
+void MeshBuilder::BeginObject(const std::string& name, const float3& origin)
+{
+    // Pre-compute the base name once
+    const std::string& baseName = name.empty() ? "Object" : name;
+    
+    // Find first available unique name
+    std::string unique = baseName;
+    int n = 2;
+    bool found = true;
+    while (found)
     {
-        // An object with no triangles yet (a node without faces) is reused rather than listed.
-        std::string unique = name.empty() ? "Object" : name;
-        for (int n = 2; std::any_of(m_objects.begin(), m_objects.end(), [&](const MeshData::Object& o) { return o.name == unique; }); ++n)
-            unique = (name.empty() ? "Object" : name) + " " + std::to_string(n);
-        bool used = false;
-        for (const std::vector<uint32_t>& objects : m_slotObjects)
-            used = used || std::find(objects.begin(), objects.end(), m_object) != objects.end();
-        if (!m_objects.empty() && !used)
-            m_objects.back() = { unique, origin };
-        else
+        found = false;
+        for (const auto& obj : m_objects)
         {
-            m_objects.push_back({ unique, origin });
-            m_object = uint32_t(m_objects.size() - 1);
-        }
-    }
-
-    MeshData MeshBuilder::Finish()
-    {
-        MeshData mesh;
-        mesh.slots = std::move(m_slots);
-        mesh.positions.reserve(m_vertices.size());
-        mesh.normals.reserve(m_vertices.size());
-        for (const Vertex& v : m_vertices)
-        {
-            mesh.positions.push_back(v.position);
-            mesh.normals.push_back(v.normal);
-            if (m_hasUvs)
-                mesh.uvs.push_back(v.uv);
-            if (m_hasSkin)
+            if (obj.name == unique)
             {
-                mesh.boneIndices.push_back(v.bones);
-                mesh.boneWeights.push_back(v.weights);
+                found = true;
+                break;
             }
         }
-        for (uint32_t slot = 0; slot < m_slotIndices.size(); ++slot)
+        if (found)
         {
-            const auto& indices = m_slotIndices[slot];
-            if (indices.empty())
-                continue;
-            mesh.parts.push_back({ uint32_t(mesh.indices.size()), uint32_t(indices.size()), slot });
-            mesh.indices.insert(mesh.indices.end(), indices.begin(), indices.end());
-            if (slot < m_slotObjects.size())
-                mesh.triangleObjects.insert(mesh.triangleObjects.end(), m_slotObjects[slot].begin(), m_slotObjects[slot].end());
+            unique = baseName + " " + std::to_string(n++);
         }
-        // (One object, or none named: no split to offer.)
-        if (m_objects.size() > 1)
-            mesh.objects = std::move(m_objects);
-        else
-            mesh.triangleObjects.clear();
-        ComputeBounds(mesh);
-
-        *this = MeshBuilder();
-        return mesh;
     }
+    
+    // Check if current object slot is used
+    bool used = false;
+    for (const auto& objects : m_slotObjects)
+    {
+        if (std::find(objects.begin(), objects.end(), m_object) != objects.end())
+        {
+            used = true;
+            break;
+        }
+    }
+    
+    // Reuse last object if possible, otherwise create new one
+    if (!m_objects.empty() && !used)
+    {
+        m_objects.back() = { unique, origin };
+    }
+    else
+    {
+        m_objects.push_back({ unique, origin });
+        m_object = static_cast<uint32_t>(m_objects.size() - 1);
+    }
+}
+
+MeshData MeshBuilder::Finish()
+{
+    MeshData mesh;
+    mesh.slots = std::move(m_slots);
+    mesh.positions.reserve(m_vertices.size());
+    mesh.normals.reserve(m_vertices.size());
+    if (m_hasUvs)
+        mesh.uvs.reserve(m_vertices.size());
+    if (m_hasSkin)
+    {
+        mesh.boneIndices.reserve(m_vertices.size());
+        mesh.boneWeights.reserve(m_vertices.size());
+    }
+    for (const Vertex& v : m_vertices)
+    {
+        mesh.positions.push_back(v.position);
+        mesh.normals.push_back(v.normal);
+        if (m_hasUvs)
+            mesh.uvs.push_back(v.uv);
+        if (m_hasSkin)
+        {
+            mesh.boneIndices.push_back(v.bones);
+            mesh.boneWeights.push_back(v.weights);
+        }
+    }
+    mesh.parts.reserve(m_slotIndices.size());
+    mesh.indices.reserve(m_slotIndices.size() * 3); // Assuming average 3 indices per part
+    mesh.triangleObjects.reserve(m_slotIndices.size() * 3); // Assuming average 3 objects per part
+    for (uint32_t slot = 0; slot < m_slotIndices.size(); ++slot)
+    {
+        const auto& indices = m_slotIndices[slot];
+        if (indices.empty())
+            continue;
+        mesh.parts.push_back({ uint32_t(mesh.indices.size()), uint32_t(indices.size()), slot });
+        mesh.indices.insert(mesh.indices.end(), indices.begin(), indices.end());
+        if (slot < m_slotObjects.size())
+            mesh.triangleObjects.insert(mesh.triangleObjects.end(), m_slotObjects[slot].begin(), m_slotObjects[slot].end());
+    }
+    if (m_objects.size() > 1)
+        mesh.objects = std::move(m_objects);
+    else
+        mesh.triangleObjects.clear();
+    ComputeBounds(mesh);
+
+    *this = MeshBuilder();
+    return mesh;
+}
 }

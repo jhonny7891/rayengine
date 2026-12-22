@@ -24,86 +24,95 @@ namespace ray
         return std::clamp(machine / 2u, 1u, 6u);
     }
 
-    void NavWorld::Begin(std::vector<NavAgentType> types, const float3& min, const float3& max, unsigned threads)
+void NavWorld::Begin(std::vector<NavAgentType> types, const float3& min, const float3& max, unsigned threads)
+{
+    End();
+    m_types = std::move(types);
+    m_padding = 0.f;
+    m_meshes.reserve(m_types.size());
+    for (const NavAgentType& type : m_types)
     {
-        End();
-        m_types = std::move(types);
-        m_padding = 0.f;
-        for (const NavAgentType& type : m_types)
-        {
-            auto mesh = std::make_unique<NavMesh>(type);
-            if (!mesh->Init(min, max))
-                continue;
-            m_padding = std::max(m_padding, NavTilePadding(type));
-            m_meshes.push_back(std::move(mesh));
-        }
-        if (m_meshes.size() != m_types.size())
-        {
-            m_meshes.clear();   // (all or none: types and meshes keep the same places)
-            return;
-        }
-        if (m_meshes.empty())
-            return;
-        m_queued.assign(size_t(m_meshes[0]->TilesX()) * size_t(m_meshes[0]->TilesZ()), 0);
-        m_done.assign(m_queued.size(), 0);
-        m_again.assign(m_queued.size(), 0);
-        m_total = 0;
-        for (int z = 0; z < m_meshes[0]->TilesZ(); ++z)
-            for (int x = 0; x < m_meshes[0]->TilesX(); ++x)
-                m_total += InArea(x, z) ? 1 : 0;
-        m_stopping = false;
-        for (unsigned i = 0; i < threads; ++i)
-            m_workers.emplace_back([this] { Work(); });
+        auto mesh = std::make_unique<NavMesh>(type);
+        if (!mesh->Init(min, max))
+            continue;
+        m_padding = std::max(m_padding, NavTilePadding(type));
+        m_meshes.push_back(std::move(mesh));
     }
-
-    void NavWorld::SetArea(const float3& centre, float radius)
+    if (m_meshes.size() != m_types.size())
     {
-        m_areaCentre = centre;
-        m_areaRadius = radius;
-        if (m_meshes.empty())
-            return;
-        m_total = 0;
-        size_t built = 0;
-        for (int z = 0; z < m_meshes[0]->TilesZ(); ++z)
-            for (int x = 0; x < m_meshes[0]->TilesX(); ++x)
-                if (InArea(x, z))
-                {
-                    ++m_total;
-                    built += m_done[size_t(z) * size_t(m_meshes[0]->TilesX()) + size_t(x)] ? 1 : 0;
-                }
-        m_built = built;
+        m_meshes.clear();   // (all or none: types and meshes keep the same places)
+        return;
     }
+    if (m_meshes.empty())
+        return;
 
-    void NavWorld::Changed(const float3& min, const float3& max)
-    {
-        if (m_meshes.empty())
-            return;
-        const NavMesh& grid = *m_meshes[0];
-        for (int z = 0; z < grid.TilesZ(); ++z)
-            for (int x = 0; x < grid.TilesX(); ++x)
+    size_t tilesX = m_meshes[0]->TilesX();
+    size_t tilesZ = m_meshes[0]->TilesZ();
+    size_t size = tilesX * tilesZ;
+
+    m_queued.assign(size, 0);
+    m_done.assign(size, 0);
+    m_again.assign(size, 0);
+    m_total = 0;
+
+    for (int z = 0; z < tilesZ; ++z)
+        for (int x = 0; x < tilesX; ++x)
+            m_total += InArea(x, z) ? 1 : 0;
+
+    m_stopping = false;
+    for (unsigned i = 0; i < threads; ++i)
+        m_workers.emplace_back([this] { Work(); });
+}
+
+void NavWorld::SetArea(const float3& centre, float radius)
+{
+    m_areaCentre = centre;
+    m_areaRadius = radius;
+    if (m_meshes.empty())
+        return;
+    m_total = 0;
+    size_t built = 0;
+    const int tilesX = m_meshes[0]->TilesX();
+    const int tilesZ = m_meshes[0]->TilesZ();
+    const size_t mesh0TilesX = size_t(tilesX);
+    for (int z = 0; z < tilesZ; ++z)
+        for (int x = 0; x < tilesX; ++x)
+            if (InArea(x, z))
             {
-                // (With the tile's margin: what stands just outside a tile still shapes its edge.)
-                float3 tileMin, tileMax;
-                grid.TileBounds(x, z, m_padding, tileMin, tileMax);
-                if (max.x < tileMin.x || min.x > tileMax.x || max.z < tileMin.z || min.z > tileMax.z)
-                    continue;
-                const size_t at = size_t(z) * size_t(grid.TilesX()) + size_t(x);
-                if (!m_queued[at])
-                    continue;   // (not handed out yet: it will see the world as it is then)
-                if (m_done[at])
-                {
-                    m_done[at] = 0;
-                    m_queued[at] = 0;
-                    if (InArea(x, z) && m_built > 0)
-                        --m_built;
-                }
-                else
-                    // Being built now, from the world as it was: let that finish and go in (dropping it
-                    // and starting over meant a collider moved every frame never got a tile built:
-                    // 2026-11-25), then once more.
-                    m_again[at] = 1;
+                ++m_total;
+                built += m_done[z * tilesX + x] ? 1 : 0;
             }
-    }
+    m_built = built;
+}
+
+void NavWorld::Changed(const float3& min, const float3& max)
+{
+    if (m_meshes.empty())
+        return;
+    const NavMesh& grid = *m_meshes[0];
+    const int tilesX = grid.TilesX();
+    const int tilesZ = grid.TilesZ();
+    for (int z = 0; z < tilesZ; ++z)
+        for (int x = 0; x < tilesX; ++x)
+        {
+            float3 tileMin, tileMax;
+            grid.TileBounds(x, z, m_padding, tileMin, tileMax);
+            if (max.x < tileMin.x || min.x > tileMax.x || max.z < tileMin.z || min.z > tileMax.z)
+                continue;
+            const size_t at = size_t(z) * size_t(tilesX) + size_t(x);
+            if (!m_queued[at])
+                continue;
+            if (m_done[at])
+            {
+                m_done[at] = 0;
+                m_queued[at] = 0;
+                if (InArea(x, z) && m_built > 0)
+                    --m_built;
+            }
+            else
+                m_again[at] = 1;
+        }
+}
 
     void NavWorld::SetWater(std::vector<NavWater> water)
     {
@@ -159,92 +168,98 @@ namespace ray
         }
     }
 
-    void NavWorld::AddResults()
+void NavWorld::AddResults()
+{
+    std::vector<Result> results;
     {
-        std::vector<Result> results;
+        std::lock_guard lock(m_mutex);
+        results.swap(m_results);
+    }
+    const size_t meshes_count = m_meshes.size();
+    const size_t tiles_x = m_meshes[0]->TilesX();
+    for (const Result& result : results)
+    {
+        --m_pending;
+        const size_t at = size_t(result.z) * tiles_x + size_t(result.x);
+        const size_t tiles_size = result.tiles.size();
+        const size_t min_tiles = (tiles_size < meshes_count) ? tiles_size : meshes_count;
+        for (size_t t = 0; t < min_tiles; ++t)
+            m_meshes[t]->AddTile(result.tiles[t]);
+        if (m_again[at])
+        {
+            m_again[at] = 0;
+            m_queued[at] = 0;
+        }
+        else if (!m_done[at])
+        {
+            m_done[at] = 1;
+            m_built += InArea(result.x, result.z) ? 1 : 0;
+        }
+    }
+}
+
+void NavWorld::Update(const float3& focus, const Gather& gather, double budgetMs)
+{
+    if (m_meshes.empty())
+        return;
+    AddResults();
+    const auto started = std::chrono::steady_clock::now();
+    const NavMesh& grid = *m_meshes[0];
+    const size_t limit = m_workers.empty() ? 1 : m_workers.size() * 2;   // (jobs waiting at most: the rest wait for the next frame's nearest)
+    while (m_pending < limit || m_workers.empty())
+    {
+        // The nearest tile not yet handed out (a scan: a few thousand tiles at most).
+        int bestX = -1, bestZ = -1;
+        float best = std::numeric_limits<float>::max();
+        for (int z = 0; z < grid.TilesZ(); ++z)
+        {
+            for (int x = 0; x < grid.TilesX(); ++x)
+            {
+                if (m_queued[size_t(z) * size_t(grid.TilesX()) + size_t(x)] || !InArea(x, z))
+                    continue;
+                float3 min, max;
+                grid.TileBounds(x, z, 0.f, min, max);
+                const float dx = (min.x + max.x) * 0.5f - focus.x, dz = (min.z + max.z) * 0.5f - focus.z;
+                const float d = dx * dx + dz * dz;
+                if (d < best)
+                {
+                    best = d;
+                    bestX = x;
+                    bestZ = z;
+                }
+            }
+        }
+        if (bestX < 0)
+            break;
+        m_queued[size_t(bestZ) * size_t(grid.TilesX()) + size_t(bestX)] = 1;
+        Job job;
+        job.x = bestX;
+        job.z = bestZ;
+        job.triangles = std::make_shared<std::vector<float3>>();
+        job.water = m_water;
+        float3 min, max;
+        grid.TileBounds(bestX, bestZ, m_padding, min, max);
+        if (gather)
+            gather(min, max, *job.triangles);
+        ++m_pending;
+        if (m_workers.empty())
+        {
+            Result result = Build(job);
+            std::lock_guard lock(m_mutex);
+            m_results.push_back(std::move(result));
+        }
+        else
         {
             std::lock_guard lock(m_mutex);
-            results.swap(m_results);
+            m_jobs.push_back(std::move(job));
+            m_wake.notify_one();
         }
-        for (const Result& result : results)
-        {
-            --m_pending;
-            const size_t at = size_t(result.z) * size_t(m_meshes[0]->TilesX()) + size_t(result.x);
-            for (size_t t = 0; t < result.tiles.size() && t < m_meshes.size(); ++t)
-                m_meshes[t]->AddTile(result.tiles[t]);
-            if (m_again[at])
-            {
-                m_again[at] = 0;
-                m_queued[at] = 0;   // (changed while it was built: once more)
-            }
-            else if (!m_done[at])
-            {
-                m_done[at] = 1;
-                m_built += InArea(result.x, result.z) ? 1 : 0;
-            }
-        }
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() >= budgetMs)
+            break;
     }
-
-    void NavWorld::Update(const float3& focus, const Gather& gather, double budgetMs)
-    {
-        if (m_meshes.empty())
-            return;
+    if (m_workers.empty())
         AddResults();
-        const auto started = std::chrono::steady_clock::now();
-        const NavMesh& grid = *m_meshes[0];
-        const size_t limit = m_workers.empty() ? 1 : m_workers.size() * 2;   // (jobs waiting at most: the rest wait for the next frame's nearest)
-        while (m_pending < limit || m_workers.empty())
-        {
-            // The nearest tile not yet handed out (a scan: a few thousand tiles at most).
-            int bestX = -1, bestZ = -1;
-            float best = std::numeric_limits<float>::max();
-            for (int z = 0; z < grid.TilesZ(); ++z)
-                for (int x = 0; x < grid.TilesX(); ++x)
-                {
-                    if (m_queued[size_t(z) * size_t(grid.TilesX()) + size_t(x)] || !InArea(x, z))
-                        continue;
-                    float3 min, max;
-                    grid.TileBounds(x, z, 0.f, min, max);
-                    const float dx = (min.x + max.x) * 0.5f - focus.x, dz = (min.z + max.z) * 0.5f - focus.z;
-                    const float d = dx * dx + dz * dz;
-                    if (d < best)
-                    {
-                        best = d;
-                        bestX = x;
-                        bestZ = z;
-                    }
-                }
-            if (bestX < 0)
-                break;
-            m_queued[size_t(bestZ) * size_t(grid.TilesX()) + size_t(bestX)] = 1;
-            Job job;
-            job.x = bestX;
-            job.z = bestZ;
-            job.triangles = std::make_shared<std::vector<float3>>();
-            job.water = m_water;
-            float3 min, max;
-            grid.TileBounds(bestX, bestZ, m_padding, min, max);
-            if (gather)
-                gather(min, max, *job.triangles);
-            ++m_pending;
-            if (m_workers.empty())
-            {
-                Result result = Build(job);
-                std::lock_guard lock(m_mutex);
-                m_results.push_back(std::move(result));
-            }
-            else
-            {
-                std::lock_guard lock(m_mutex);
-                m_jobs.push_back(std::move(job));
-                m_wake.notify_one();
-            }
-            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() >= budgetMs)
-                break;
-        }
-        if (m_workers.empty())
-            AddResults();
-    }
+}
 
     void NavWorld::Finish(const Gather& gather)
     {

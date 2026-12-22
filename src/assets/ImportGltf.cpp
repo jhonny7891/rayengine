@@ -63,50 +63,51 @@ namespace ray
         }
     }
 
-    static SlotMaterial ToSlot(const cgltf_material& material, size_t index)
+static SlotMaterial ToSlot(const cgltf_material& material, size_t index)
+{
+    SlotMaterial slot;
+    slot.name = material.name ? material.name : "Material " + std::to_string(index);
+    
+    if (material.has_pbr_metallic_roughness)
     {
-        SlotMaterial slot;
-        slot.name = material.name ? material.name : "Material " + std::to_string(index);
-        if (material.has_pbr_metallic_roughness)
-        {
-            const cgltf_pbr_metallic_roughness& pbr = material.pbr_metallic_roughness;
-            slot.baseColor = float3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]);
-            slot.metallic = pbr.metallic_factor;
-            slot.roughness = pbr.roughness_factor;
-        }
-        else
-        {
-            // glTF's defaults for a material without metallic-roughness values.
-            slot.baseColor = float3(1.f);
-            slot.metallic = 1.f;
-            slot.roughness = 1.f;
-        }
-        const float strength = material.has_emissive_strength ? material.emissive_strength.emissive_strength : 1.f;
-        slot.emissive = float3(material.emissive_factor[0], material.emissive_factor[1], material.emissive_factor[2]) * strength;
-        // Its pictures (one inside the file, with no name of its own: none).
-        auto link = [&](const char* map, const cgltf_texture_view& view) {
-            if (!view.texture)
-                return;
-            // A picture inside the file, or only in a format for the web (Basis, WebP): noted, not read.
-            if (!view.texture->image || !view.texture->image->uri || std::strncmp(view.texture->image->uri, "data:", 5) == 0)
-            {
-                slot.textures.emplace_back(map, "<not readable>");
-                return;
-            }
-            std::string uri = view.texture->image->uri;
-            cgltf_decode_uri(uri.data());
-            uri.resize(std::strlen(uri.c_str()));
-            slot.textures.emplace_back(map, uri);
-        };
-        if (material.has_pbr_metallic_roughness)
-        {
-            link("BaseColor", material.pbr_metallic_roughness.base_color_texture);
-            link("MetallicRoughness", material.pbr_metallic_roughness.metallic_roughness_texture);
-        }
-        link("Normal", material.normal_texture);
-        link("Emission", material.emissive_texture);
-        return slot;
+        const cgltf_pbr_metallic_roughness& pbr = material.pbr_metallic_roughness;
+        slot.baseColor = float3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]);
+        slot.metallic = pbr.metallic_factor;
+        slot.roughness = pbr.roughness_factor;
     }
+    else
+    {
+        slot.baseColor = float3(1.f);
+        slot.metallic = 1.f;
+        slot.roughness = 1.f;
+    }
+    
+    const float strength = material.has_emissive_strength ? material.emissive_strength.emissive_strength : 1.f;
+    slot.emissive = float3(material.emissive_factor[0], material.emissive_factor[1], material.emissive_factor[2]) * strength;
+    
+    auto link = [&](const char* map, const cgltf_texture_view& view) {
+        if (!view.texture || !view.texture->image || !view.texture->image->uri || std::strncmp(view.texture->image->uri, "data:", 5) == 0)
+        {
+            slot.textures.emplace_back(map, "<not readable>");
+            return;
+        }
+        std::string uri = view.texture->image->uri;
+        cgltf_decode_uri(uri.data());
+        uri.resize(std::strlen(uri.c_str()));
+        slot.textures.emplace_back(map, uri);
+    };
+    
+    if (material.has_pbr_metallic_roughness)
+    {
+        link("BaseColor", material.pbr_metallic_roughness.base_color_texture);
+        link("MetallicRoughness", material.pbr_metallic_roughness.metallic_roughness_texture);
+    }
+    
+    link("Normal", material.normal_texture);
+    link("Emission", material.emissive_texture);
+    
+    return slot;
+}
 
     static affine3 ToAffine(const float m[16])
     {
@@ -150,12 +151,14 @@ namespace ray
             }
         };
 
-        GltfSkeleton FindSkeleton(const cgltf_data* data)
+GltfSkeleton FindSkeleton(const cgltf_data* data)
         {
             std::vector<const cgltf_node*> wanted;
+            wanted.reserve(data->skins_count * 4); // Estimate upper bound
             for (size_t s = 0; s < data->skins_count; ++s)
                 for (size_t j = 0; j < data->skins[s].joints_count; ++j)
                     wanted.push_back(data->skins[s].joints[j]);
+            const size_t initial_wanted_size = wanted.size();
             for (size_t a = 0; a < data->animations_count; ++a)
                 for (size_t c = 0; c < data->animations[a].channels_count; ++c)
                     if (data->animations[a].channels[c].target_node && data->animations[a].channels[c].target_path != cgltf_animation_path_type_weights)
@@ -164,18 +167,31 @@ namespace ray
             if (wanted.empty())
                 return skeleton;
             std::vector<const cgltf_node*> all;
+            all.reserve(wanted.size());
             std::unordered_map<const cgltf_node*, bool> seen;
+            seen.reserve(wanted.size());
             for (const cgltf_node* node : wanted)
-                for (const cgltf_node* n = node; n && !seen[n]; n = n->parent)
+            {
+                const cgltf_node* n = node;
+                while (n && !seen[n])
                 {
                     seen[n] = true;
                     all.push_back(n);
+                    n = n->parent;
                 }
-            auto depth = [](const cgltf_node* n) { int d = 0; for (; n->parent; n = n->parent) ++d; return d; };
+            }
+            auto depth = [](const cgltf_node* n) -> int
+            {
+                int d = 0;
+                for (; n->parent; n = n->parent)
+                    ++d;
+                return d;
+            };
             std::stable_sort(all.begin(), all.end(), [&](const cgltf_node* a, const cgltf_node* b) {
                 const int da = depth(a), db = depth(b);
                 return da != db ? da < db : a < b;
             });
+            skeleton.nodes.reserve(all.size() + 1);
             skeleton.nodes.push_back(nullptr);
             for (const cgltf_node* node : all)
             {
@@ -186,63 +202,65 @@ namespace ray
         }
 
         // A channel's value at `time`: `count` floats (3, or 4 for a rotation), between its keys.
-        bool SampleChannel(const cgltf_animation_sampler& sampler, float time, int count, float* out)
-        {
-            const cgltf_accessor* input = sampler.input;
-            const cgltf_accessor* output = sampler.output;
-            if (!input || !output || input->count == 0)
-                return false;
-            const bool cubic = sampler.interpolation == cgltf_interpolation_type_cubic_spline;
-            auto value = [&](size_t key, float* v) {
-                // (A cubic spline's keys hold an in-tangent, the value and an out-tangent: the value, blended straight.)
-                cgltf_accessor_read_float(output, cubic ? key * 3 + 1 : key, v, cgltf_size(count));
-            };
-            float first = 0.f, last = 0.f;
-            cgltf_accessor_read_float(input, 0, &first, 1);
-            cgltf_accessor_read_float(input, input->count - 1, &last, 1);
-            if (input->count == 1 || time <= first)
-            {
-                value(0, out);
-                return true;
-            }
-            if (time >= last)
-            {
-                value(input->count - 1, out);
-                return true;
-            }
-            size_t lo = 0, hi = input->count - 1;
-            while (hi - lo > 1)
-            {
-                const size_t mid = (lo + hi) / 2;
-                float t = 0.f;
-                cgltf_accessor_read_float(input, mid, &t, 1);
-                (t <= time ? lo : hi) = mid;
-            }
-            float t0 = 0.f, t1 = 0.f;
-            cgltf_accessor_read_float(input, lo, &t0, 1);
-            cgltf_accessor_read_float(input, hi, &t1, 1);
-            float a[4] = {}, b[4] = {};
-            value(lo, a);
-            value(hi, b);
-            if (sampler.interpolation == cgltf_interpolation_type_step)
-            {
-                std::copy(a, a + count, out);
-                return true;
-            }
-            const float f = t1 > t0 ? (time - t0) / (t1 - t0) : 0.f;
-            if (count == 4)
-            {
-                BoneTransform ta, tb;
-                ta.rotation = float4(a[0], a[1], a[2], a[3]);
-                tb.rotation = float4(b[0], b[1], b[2], b[3]);
-                const float4 q = BlendBones(ta, tb, f).rotation;
-                out[0] = q.x; out[1] = q.y; out[2] = q.z; out[3] = q.w;
-                return true;
-            }
-            for (int i = 0; i < count; ++i)
-                out[i] = a[i] + (b[i] - a[i]) * f;
-            return true;
-        }
+bool SampleChannel(const cgltf_animation_sampler& sampler, float time, int count, float* out)
+{
+    const cgltf_accessor* input = sampler.input;
+    const cgltf_accessor* output = sampler.output;
+    if (!input || !output || input->count == 0)
+        return false;
+    const bool cubic = sampler.interpolation == cgltf_interpolation_type_cubic_spline;
+    auto value = [&](size_t key, float* v) {
+        cgltf_accessor_read_float(output, cubic ? key * 3 + 1 : key, v, cgltf_size(count));
+    };
+    float first = 0.f, last = 0.f;
+    cgltf_accessor_read_float(input, 0, &first, 1);
+    cgltf_accessor_read_float(input, input->count - 1, &last, 1);
+    if (input->count == 1 || time <= first)
+    {
+        value(0, out);
+        return true;
+    }
+    if (time >= last)
+    {
+        value(input->count - 1, out);
+        return true;
+    }
+    size_t lo = 0, hi = input->count - 1;
+    while (hi - lo > 1)
+    {
+        const size_t mid = (lo + hi) / 2;
+        float t = 0.f;
+        cgltf_accessor_read_float(input, mid, &t, 1);
+        if (t <= time)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    float t0 = 0.f, t1 = 0.f;
+    cgltf_accessor_read_float(input, lo, &t0, 1);
+    cgltf_accessor_read_float(input, hi, &t1, 1);
+    float a[4] = {}, b[4] = {};
+    value(lo, a);
+    value(hi, b);
+    if (sampler.interpolation == cgltf_interpolation_type_step)
+    {
+        std::copy(a, a + count, out);
+        return true;
+    }
+    const float f = t1 > t0 ? (time - t0) / (t1 - t0) : 0.f;
+    if (count == 4)
+    {
+        BoneTransform ta, tb;
+        ta.rotation = float4(a[0], a[1], a[2], a[3]);
+        tb.rotation = float4(b[0], b[1], b[2], b[3]);
+        const float4 q = BlendBones(ta, tb, f).rotation;
+        out[0] = q.x; out[1] = q.y; out[2] = q.z; out[3] = q.w;
+        return true;
+    }
+    for (int i = 0; i < count; ++i)
+        out[i] = a[i] + (b[i] - a[i]) * f;
+    return true;
+}
     }
 
     bool ImportGltf(const std::filesystem::path& path, MeshData& mesh, std::string& error, std::vector<std::string>& warnings)

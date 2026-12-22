@@ -260,35 +260,45 @@ namespace ray
         return true;
     }
 
-    void SceneWorld::DestroyEntity(flecs::entity entity)
+void SceneWorld::DestroyEntity(flecs::entity entity)
+{
+    std::vector<flecs::entity> all;
+    all.reserve(1); // Pre-allocate space for the initial entity
+    all.push_back(entity);
+
+    // Collect all children
+    for (size_t i = 0; i < all.size(); ++i)
+        ForEachChild(all[i], [&](flecs::entity child) { all.push_back(child); });
+
+    // Handle PartOf relationship
+    if (const PartOf* part = entity.try_get<PartOf>())
     {
-        // Everything under it, deepest last in the list, destroyed from the end: flecs would delete
-        // the entities parented with its Parent by itself, but not parts (see PartOf).
-        std::vector<flecs::entity> all = { entity };
-        for (size_t i = 0; i < all.size(); ++i)
-            ForEachChild(all[i], [&](flecs::entity child) { all.push_back(child); });
-        // A part leaving an instance that stays (a prefab lost a child) is taken off its list.
-        if (const PartOf* part = entity.try_get<PartOf>())
+        flecs::entity owner(m_world, part->owner);
+        if (Parts* parts = owner.is_alive() ? owner.try_get_mut<Parts>() : nullptr)
         {
-            flecs::entity owner(m_world, part->owner);
-            if (Parts* parts = owner.is_alive() ? owner.try_get_mut<Parts>() : nullptr)
-            {
-                std::unordered_set<flecs::entity_t> gone;
-                for (flecs::entity e : all)
-                    gone.insert(e.id());
-                std::erase_if(parts->list, [&](flecs::entity_t id) { return gone.count(id) != 0; });
-                if (parts->list.empty())
-                    owner.remove<Parts>();
-            }
+            std::unordered_set<flecs::entity_t> gone;
+            gone.reserve(all.size()); // Pre-allocate space for the gone set
+            for (flecs::entity e : all)
+                gone.insert(e.id());
+
+            parts->list.erase(std::remove_if(parts->list.begin(), parts->list.end(),
+                [&](flecs::entity_t id) { return gone.count(id) != 0; }),
+                parts->list.end());
+
+            if (parts->list.empty())
+                owner.remove<Parts>();
         }
-        for (auto it = all.rbegin(); it != all.rend(); ++it)
-        {
-            ;   // (a dead entity left in m_dirty is skipped: its ID, with its generation, is never alive again)
-            if (it->is_alive())
-                it->destruct();
-        }
-        MarkRenderDirty();
     }
+
+    // Destroy entities from the end
+    for (auto it = all.rbegin(); it != all.rend(); ++it)
+    {
+        if (it->is_alive())
+            it->destruct();
+    }
+
+    MarkRenderDirty();
+}
 
     void SceneWorld::SetTransform(flecs::entity entity, const Transform& transform, bool teleport)
     {
@@ -329,7 +339,7 @@ namespace ray
         MarkRenderDirty();
     }
 
-    void SceneWorld::UpdateTransforms()
+void SceneWorld::UpdateTransforms()
     {
         if (m_dirty.empty())
             return;
@@ -342,6 +352,7 @@ namespace ray
         m_dirty.erase(std::unique(m_dirty.begin(), m_dirty.end()), m_dirty.end());
         std::vector<flecs::entity> roots;
         roots.reserve(m_dirty.size());
+        const auto dirty_end = m_dirty.end();
         for (flecs::entity_t id : m_dirty)
         {
             flecs::entity entity(m_world, id);
@@ -349,7 +360,7 @@ namespace ray
                 continue;
             bool ancestorDirty = false;
             for (flecs::entity p = ParentOf(entity); p; p = ParentOf(p))
-                if (std::binary_search(m_dirty.begin(), m_dirty.end(), p.id()))
+                if (std::binary_search(m_dirty.begin(), dirty_end, p.id()))
                 {
                     ancestorDirty = true;
                     break;
@@ -374,24 +385,23 @@ namespace ray
         }
     }
 
-    void SceneWorld::SetAttachment(flecs::entity entity, const affine3* boneToParent)
+void SceneWorld::SetAttachment(flecs::entity entity, const affine3* boneToParent)
+{
+    const BoneAttachment* now = entity.try_get<BoneAttachment>();
+    if (!boneToParent)
     {
-        const BoneAttachment* now = entity.try_get<BoneAttachment>();
-        if (!boneToParent)
-        {
-            if (!now)
-                return;
-            entity.remove<BoneAttachment>();
-        }
-        else
-        {
-            if (now && all(now->value.m_linear.row0 == boneToParent->m_linear.row0) && all(now->value.m_linear.row1 == boneToParent->m_linear.row1)
-                && all(now->value.m_linear.row2 == boneToParent->m_linear.row2) && all(now->value.m_translation == boneToParent->m_translation))
-                return;
-            entity.set<BoneAttachment>({ *boneToParent });
-        }
-        MarkMoved(entity);
+        if (!now)
+            return;
+        entity.remove<BoneAttachment>();
     }
+    else
+    {
+        if (now && now->value == *boneToParent)
+            return;
+        entity.set<BoneAttachment>({ *boneToParent });
+    }
+    MarkMoved(entity);
+}
 
     void SceneWorld::Resolve(flecs::entity entity, const affine3& parentWorld)
     {

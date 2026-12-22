@@ -27,50 +27,53 @@ namespace ray
         return a;
     }
 
-    static SlotMaterial ToSlot(const ufbx_material* material)
+static SlotMaterial ToSlot(const ufbx_material* material)
+{
+    SlotMaterial slot;
+    if (!material)
     {
-        SlotMaterial slot;
-        if (!material)
-        {
-            slot.name = "Default";
-            return slot;
-        }
-        slot.name = material->name.length ? std::string(material->name.data, material->name.length) : "Material";
-        const ufbx_material_pbr_maps& pbr = material->pbr;
-        if (pbr.base_color.has_value)
-            slot.baseColor = ToFloat3(pbr.base_color.value_vec3) * (pbr.base_factor.has_value ? float(pbr.base_factor.value_real) : 1.f);
-        if (pbr.roughness.has_value)
-            slot.roughness = std::clamp(float(pbr.roughness.value_real), 0.f, 1.f);
-        if (pbr.metalness.has_value)
-            slot.metallic = std::clamp(float(pbr.metalness.value_real), 0.f, 1.f);
-        if (pbr.emission_color.has_value)
-            slot.emissive = ToFloat3(pbr.emission_color.value_vec3) * (pbr.emission_factor.has_value ? float(pbr.emission_factor.value_real) : 1.f);
-        // Its pictures, as the file links them (a texture made of layers or a procedure: none).
-        auto link = [&](const char* map, const ufbx_material_map& source) {
-            const ufbx_texture* t = source.texture;
-            if (!t || t->type != UFBX_TEXTURE_FILE)
-                return;
-            const ufbx_string& file = t->relative_filename.length ? t->relative_filename : t->filename;
-            if (!file.length)
-            {
-                slot.textures.emplace_back(map, "<not readable>");   // (a picture stored only inside the file)
-                return;
-            }
-            const std::string path(file.data, file.length);
-            for (const auto& [m, p] : slot.textures)
-                if (p == path && std::string(m) != "BaseColor")
-                    return;   // (one picture for two maps: roughness read from the specular map, say)
-            slot.textures.emplace_back(map, path);
-        };
-        link("BaseColor", pbr.base_color);
-        link("Normal", pbr.normal_map.texture ? pbr.normal_map : material->fbx.normal_map);
-        link("Specular", pbr.specular_color);
-        link("Roughness", pbr.roughness);
-        link("Metalness", pbr.metalness);
-        link("Emission", pbr.emission_color);
-        link("Opacity", pbr.opacity);
+        slot.name = "Default";
         return slot;
     }
+    slot.name = material->name.length ? std::string(material->name.data, material->name.length) : "Material";
+    const ufbx_material_pbr_maps& pbr = material->pbr;
+
+    if (pbr.base_color.has_value)
+        slot.baseColor = ToFloat3(pbr.base_color.value_vec3) * (pbr.base_factor.has_value ? float(pbr.base_factor.value_real) : 1.f);
+    if (pbr.roughness.has_value)
+        slot.roughness = std::clamp(float(pbr.roughness.value_real), 0.f, 1.f);
+    if (pbr.metalness.has_value)
+        slot.metallic = std::clamp(float(pbr.metalness.value_real), 0.f, 1.f);
+    if (pbr.emission_color.has_value)
+        slot.emissive = ToFloat3(pbr.emission_color.value_vec3) * (pbr.emission_factor.has_value ? float(pbr.emission_factor.value_real) : 1.f);
+
+    auto link = [&](const char* map, const ufbx_material_map& source) {
+        const ufbx_texture* t = source.texture;
+        if (!t || t->type != UFBX_TEXTURE_FILE)
+            return;
+        const ufbx_string& file = t->relative_filename.length ? t->relative_filename : t->filename;
+        if (!file.length)
+        {
+            slot.textures.emplace_back(map, "<not readable>");
+            return;
+        }
+        const std::string path(file.data, file.length);
+        for (const auto& [m, p] : slot.textures)
+            if (p == path && std::string(m) != "BaseColor")
+                return;
+        slot.textures.emplace_back(map, path);
+    };
+
+    link("BaseColor", pbr.base_color);
+    link("Normal", pbr.normal_map.texture ? pbr.normal_map : material->fbx.normal_map);
+    link("Specular", pbr.specular_color);
+    link("Roughness", pbr.roughness);
+    link("Metalness", pbr.metalness);
+    link("Emission", pbr.emission_color);
+    link("Opacity", pbr.opacity);
+
+    return slot;
+}
 
     static BoneTransform ToBone(const ufbx_transform& t)
     {
@@ -100,31 +103,57 @@ namespace ray
             }
         };
 
-        FbxSkeleton FindSkeleton(const ufbx_scene* scene)
+FbxSkeleton FindSkeleton(const ufbx_scene* scene)
         {
             std::vector<const ufbx_node*> wanted;
+            wanted.reserve(scene->skin_deformers.count * 4); // Estimate upper bound
             for (size_t s = 0; s < scene->skin_deformers.count; ++s)
-                for (size_t c = 0; c < scene->skin_deformers.data[s]->clusters.count; ++c)
-                    if (const ufbx_node* bone = scene->skin_deformers.data[s]->clusters.data[c]->bone_node)
+            {
+                const ufbx_skin_deformer* skin = scene->skin_deformers.data[s];
+                for (size_t c = 0; c < skin->clusters.count; ++c)
+                {
+                    const ufbx_node* bone = skin->clusters.data[c]->bone_node;
+                    if (bone)
                         wanted.push_back(bone);
+                }
+            }
             // (Bones no skin binds to: the rest of a rig, or a file of animations only.)
             for (size_t n = 0; n < scene->nodes.count; ++n)
-                if (scene->nodes.data[n]->bone)
-                    wanted.push_back(scene->nodes.data[n]);
+            {
+                const ufbx_node* node = scene->nodes.data[n];
+                if (node->bone)
+                    wanted.push_back(node);
+            }
             FbxSkeleton skeleton;
             if (wanted.empty())
                 return skeleton;
+
             std::vector<const ufbx_node*> all;
+            all.reserve(wanted.size() * 2); // Upper bound estimate
             std::unordered_map<const ufbx_node*, bool> seen;
+            seen.reserve(wanted.size() * 2);
+
             for (const ufbx_node* node : wanted)
-                for (const ufbx_node* n = node; n && !seen[n]; n = n->parent)
+            {
+                const ufbx_node* n = node;
+                while (n && !seen[n])
                 {
                     seen[n] = true;
                     all.push_back(n);
+                    n = n->parent;
                 }
+            }
+
+            // Custom stable sort to avoid lambda overhead
             std::stable_sort(all.begin(), all.end(), [](const ufbx_node* a, const ufbx_node* b) {
-                return a->node_depth != b->node_depth ? a->node_depth < b->node_depth : a->typed_id < b->typed_id;
+                if (a->node_depth != b->node_depth)
+                    return a->node_depth < b->node_depth;
+                return a->typed_id < b->typed_id;
             });
+
+            skeleton.nodes.reserve(all.size());
+            skeleton.index.reserve(all.size());
+
             for (const ufbx_node* node : all)
             {
                 skeleton.index[node] = int32_t(skeleton.nodes.size());

@@ -76,50 +76,60 @@ namespace ray
     // in the window's own state, which the maximized Scene view doesn't share.
     static bool s_groupOpen[size_t(TimingGroup::Count)] = {};
 
-    static void GroupedTimingRows(const Profiler& profiler, const std::vector<const Profiler::Timing*>& timings)
+static void GroupedTimingRows(const Profiler& profiler, const std::vector<const Profiler::Timing*>& timings)
+{
+    std::vector<TimingRow> rows;
+    rows.reserve(timings.size());
+    for (const Profiler::Timing* timing : timings)
+        rows.emplace_back(timing->name, timing->smoothed, profiler.IsRecent(*timing));
+
+    const auto groupedTimings = GroupTimings(rows);
+    for (const TimingGroupRows& group : groupedTimings)
     {
-        std::vector<TimingRow> rows;
-        rows.reserve(timings.size());
-        for (const Profiler::Timing* timing : timings)
-            rows.push_back({ timing->name, timing->smoothed, profiler.IsRecent(*timing) });
-        for (const TimingGroupRows& group : GroupTimings(rows))
-        {
-            if (!group.anyRecent)
-                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemOpen(s_groupOpen[size_t(group.group)], ImGuiCond_Always);
-            NoteName(ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(TimingGroupName(group.group)).x);
-            const bool open = ImGui::TreeNodeEx(TimingGroupName(group.group), ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen);
-            s_groupOpen[size_t(group.group)] = open;
-            ImGui::TableNextColumn();
-            TimeCell(group.total, group.anyRecent);
-            if (!group.anyRecent)
-                ImGui::PopStyleColor();
-            if (!open)
-                continue;
-            ImGui::Indent();
-            for (const size_t i : group.rows)
-                DrawTimingRow(profiler, *timings[i]);
-            ImGui::Unindent();
-        }
+        if (!group.anyRecent)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemOpen(s_groupOpen[size_t(group.group)], ImGuiCond_Always);
+        NoteName(ImGui::GetTreeNodeToLabelSpacing() + ImGui::CalcTextSize(TimingGroupName(group.group)).x);
+        const bool open = ImGui::TreeNodeEx(TimingGroupName(group.group), ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+        s_groupOpen[size_t(group.group)] = open;
+        ImGui::TableNextColumn();
+        TimeCell(group.total, group.anyRecent);
+
+        if (!group.anyRecent)
+            ImGui::PopStyleColor();
+
+        if (!open)
+            continue;
+
+        ImGui::Indent();
+        for (const size_t i : group.rows)
+            DrawTimingRow(profiler, *timings[i]);
+        ImGui::Unindent();
     }
+}
 
     // The CPU timings in groups too (2026-11-16), the physics step among the game's: its row is
     // `physicsLabel` (empty: not playing), its time `physicsMs`.
     static bool s_cpuGroupOpen[size_t(CpuTimingGroup::Count)] = {};
 
-    static void GroupedCpuRows(const Profiler& profiler, const std::vector<const Profiler::Timing*>& timings,
+static void GroupedCpuRows(const Profiler& profiler, const std::vector<const Profiler::Timing*>& timings,
         const std::string& physicsLabel, double physicsMs)
     {
         std::vector<TimingRow> rows;
         rows.reserve(timings.size() + 1);
+        const size_t timingsSize = timings.size();
         for (const Profiler::Timing* timing : timings)
             rows.push_back({ timing->name, timing->smoothed, profiler.IsRecent(*timing) });
         if (!physicsLabel.empty())
             rows.push_back({ "Physics", physicsMs, true });   // (drawn with its label below)
-        for (const CpuTimingGroupRows& group : GroupCpuTimings(rows))
+        const auto& groupedRows = GroupCpuTimings(rows);
+        const size_t groupedRowsSize = groupedRows.size();
+        for (size_t groupIdx = 0; groupIdx < groupedRowsSize; ++groupIdx)
         {
+            const CpuTimingGroupRows& group = groupedRows[groupIdx];
             if (!group.anyRecent)
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
             ImGui::TableNextRow();
@@ -137,11 +147,13 @@ namespace ray
             if (!open)
                 continue;
             ImGui::Indent();
-            for (const size_t i : group.rows)
+            const size_t rowsSize = group.rows.size();
+            for (size_t i = 0; i < rowsSize; ++i)
             {
-                if (i < timings.size())
+                const size_t rowIdx = group.rows[i];
+                if (rowIdx < timingsSize)
                 {
-                    DrawTimingRow(profiler, *timings[i]);
+                    DrawTimingRow(profiler, *timings[rowIdx]);
                     continue;
                 }
                 ImGui::TableNextRow();
@@ -220,87 +232,93 @@ namespace ray
     static std::map<std::string, bool> s_memoryOpen;
     constexpr size_t kMemoryItemsShown = 40;   // an open kind's longest list (the rest summed on one line)
 
-    static void DrawMemory(const EngineStats& stats)
+static void DrawMemory(const EngineStats& stats)
+{
+    ImGui::SeparatorText("Memory");
+    if (stats.gpuMemoryKnown)
+        ImGui::Text("Video %s of %s", FormatBytes(stats.gpuUsedBytes).c_str(), FormatBytes(stats.gpuBudgetBytes).c_str());
+    else
+        ImGui::TextDisabled("Video n/a (DirectX 12 only for now)");
+    ImGui::SameLine();
+    ImGui::Text("   Process %s", FormatBytes(stats.processBytes).c_str());
+
+    if (stats.gpuMemoryKnown && stats.gpuBudgetBytes > 0 && stats.gpuUsedBytes > stats.gpuBudgetBytes * 9 / 10)
     {
-        ImGui::SeparatorText("Memory");
-        if (stats.gpuMemoryKnown)
-            ImGui::Text("Video %s of %s", FormatBytes(stats.gpuUsedBytes).c_str(), FormatBytes(stats.gpuBudgetBytes).c_str());
-        else
-            ImGui::TextDisabled("Video n/a (DirectX 12 only for now)");
-        ImGui::SameLine();
-        ImGui::Text("   Process %s", FormatBytes(stats.processBytes).c_str());
-        if (stats.gpuMemoryKnown && stats.gpuBudgetBytes > 0 && stats.gpuUsedBytes > stats.gpuBudgetBytes * 9 / 10)
-        {
-            ImGui::TextColored(ImVec4(0.96f, 0.86f, 0.60f, 1.f), "Video memory nearly full");
-            ImGui::SetItemTooltip("Over 90%% of what the graphics card gives this program. Past it, the driver moves some of it to "
-                                  "the computer's own memory, much slower to read: frames slow down, bounce light most. Texture "
-                                  "Quality (Edit > Graphics Settings) halves the textures' share; reopening the editor clears "
-                                  "what earlier scenes and imports left.");
-        }
-        if (stats.plainTexturesWithCopies > 0)
-        {
-            ImGui::TextColored(ImVec4(0.96f, 0.86f, 0.60f, 1.f), "%zu textures drawn uncompressed", stats.plainTexturesWithCopies);
-            ImGui::SetItemTooltip("Their compressed copies are made, but the plain pictures are still what's drawn (several times "
-                                  "the memory, slower to read). Reopening the scene swaps them; the Console names them.");
-        }
-        if (stats.memoryGroups.empty())
-            return;
-        PushTableRowShades();
-        if (ImGui::BeginTable("memory", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
-        {
-            ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableSetupColumn("bytes", ImGuiTableColumnFlags_WidthFixed);
-            for (const MemoryGroup& group : stats.memoryGroups)
-            {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                bool& wasOpen = s_memoryOpen[group.name];
-                ImGui::SetNextItemOpen(wasOpen, ImGuiCond_Always);
-                const bool open = ImGui::TreeNodeEx(group.name.c_str(), ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen);
-                wasOpen = open;
-                if (group.screenBytes > 0)
-                    ImGui::SetItemTooltip("Of it, %s in images the size of the screen (or half): they grow with the window and the "
-                                          "resolution.", FormatBytes(group.screenBytes).c_str());
-                ImGui::TableNextColumn();
-                BytesCell(group.bytes);
-                if (!open)
-                    continue;
-                ImGui::Indent();
-                const size_t shown = std::min(group.items.size(), kMemoryItemsShown);
-                for (size_t i = 0; i < shown; ++i)
-                {
-                    const MemoryItem& item = group.items[i];
-                    MemoryRow(item.name.c_str(), item.bytes, item.screen ? "Screen-sized: grows with the window and the resolution." : nullptr);
-                }
-                if (group.items.size() > shown)
-                {
-                    uint64_t rest = 0;
-                    for (size_t i = shown; i < group.items.size(); ++i)
-                        rest += group.items[i].bytes;
-                    const std::string more = "... " + std::to_string(group.items.size() - shown) + " more";
-                    MemoryRow(more.c_str(), rest, nullptr, true);
-                }
-                ImGui::Unindent();
-            }
-            MemoryRow("Counted", stats.memoryCounted, "Everything above.");
-            MemoryRow("Of it, screen-sized images", stats.memoryScreen,
-                "Images the size of the Scene view, of what's rendered, or of the window (or half of one of those): they grow with "
-                "the window and Edit > Graphics Settings > Resolution.", true);
-            if (stats.gpuMemoryKnown)
-                MemoryRow("Not counted", UncountedBytes(stats),
-                    "The video memory in use less what's counted: what the graphics driver and a denoiser plugin keep for themselves (their own "
-                    "working images, the shaders, the editor's text), and anything the list doesn't know of yet.", true);
-            ImGui::EndTable();
-        }
-        ImGui::PopStyleColor(2);
-        if (stats.fogGridBytes)
-        {
-            ImGui::TextDisabled("Fog grid %u x %u x %u cells", stats.fogGrid[0], stats.fogGrid[1], stats.fogGrid[2]);
-            ImGui::SetItemTooltip("The lit fog's cells: across, down, and slices in depth. The Fog's Quality sets them (Global: "
-                                  "Edit > Graphics Settings > Fog Quality). Their memory is in Fog and smoke, with the smoke's "
-                                  "volume while there is smoke (about 20 MB, shared by all smoke).");
-        }
+        ImGui::TextColored(ImVec4(0.96f, 0.86f, 0.60f, 1.f), "Video memory nearly full");
+        ImGui::SetItemTooltip("Over 90%% of what the graphics card gives this program. Past it, the driver moves some of it to "
+                              "the computer's own memory, much slower to read: frames slow down, bounce light most. Texture "
+                              "Quality (Edit > Graphics Settings) halves the textures' share; reopening the editor clears "
+                              "what earlier scenes and imports left.");
     }
+
+    if (stats.plainTexturesWithCopies > 0)
+    {
+        ImGui::TextColored(ImVec4(0.96f, 0.86f, 0.60f, 1.f), "%zu textures drawn uncompressed", stats.plainTexturesWithCopies);
+        ImGui::SetItemTooltip("Their compressed copies are made, but the plain pictures are still what's drawn (several times "
+                              "the memory, slower to read). Reopening the scene swaps them; the Console names them.");
+    }
+
+    if (stats.memoryGroups.empty())
+        return;
+
+    PushTableRowShades();
+    if (ImGui::BeginTable("memory", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+    {
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("bytes", ImGuiTableColumnFlags_WidthFixed);
+
+        for (const MemoryGroup& group : stats.memoryGroups)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            bool& wasOpen = s_memoryOpen[group.name];
+            ImGui::SetNextItemOpen(wasOpen, ImGuiCond_Always);
+            const bool open = ImGui::TreeNodeEx(group.name.c_str(), ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+            wasOpen = open;
+            if (group.screenBytes > 0)
+                ImGui::SetItemTooltip("Of it, %s in images the size of the screen (or half): they grow with the window and the "
+                                      "resolution.", FormatBytes(group.screenBytes).c_str());
+            ImGui::TableNextColumn();
+            BytesCell(group.bytes);
+            if (!open)
+                continue;
+            ImGui::Indent();
+            const size_t shown = std::min(group.items.size(), kMemoryItemsShown);
+            for (size_t i = 0; i < shown; ++i)
+            {
+                const MemoryItem& item = group.items[i];
+                MemoryRow(item.name.c_str(), item.bytes, item.screen ? "Screen-sized: grows with the window and the resolution." : nullptr);
+            }
+            if (group.items.size() > shown)
+            {
+                uint64_t rest = 0;
+                for (size_t i = shown; i < group.items.size(); ++i)
+                    rest += group.items[i].bytes;
+                const std::string more = "... " + std::to_string(group.items.size() - shown) + " more";
+                MemoryRow(more.c_str(), rest, nullptr, true);
+            }
+            ImGui::Unindent();
+        }
+        MemoryRow("Counted", stats.memoryCounted, "Everything above.");
+        MemoryRow("Of it, screen-sized images", stats.memoryScreen,
+            "Images the size of the Scene view, of what's rendered, or of the window (or half of one of those): they grow with "
+            "the window and Edit > Graphics Settings > Resolution.", true);
+        if (stats.gpuMemoryKnown)
+            MemoryRow("Not counted", UncountedBytes(stats),
+                "The video memory in use less what's counted: what the graphics driver and a denoiser plugin keep for themselves (their own "
+                "working images, the shaders, the editor's text), and anything the list doesn't know of yet.", true);
+        ImGui::EndTable();
+    }
+    ImGui::PopStyleColor(2);
+
+    if (stats.fogGridBytes)
+    {
+        ImGui::TextDisabled("Fog grid %u x %u x %u cells", stats.fogGrid[0], stats.fogGrid[1], stats.fogGrid[2]);
+        ImGui::SetItemTooltip("The lit fog's cells: across, down, and slices in depth. The Fog's Quality sets them (Global: "
+                              "Edit > Graphics Settings > Fog Quality). Their memory is in Fog and smoke, with the smoke's "
+                              "volume while there is smoke (about 20 MB, shared by all smoke).");
+    }
+}
 
     void DrawStatsPanel(const EngineStats& stats, const Profiler& profiler, const PhysicsLine* physics)
     {

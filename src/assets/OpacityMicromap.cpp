@@ -36,23 +36,23 @@ using namespace donut::math;
 
 namespace ray
 {
-    AlphaImage DecodeAlpha(const void* bytes, size_t size)
-    {
-        AlphaImage image;
-        if (!bytes || size == 0 || size > size_t(INT32_MAX))
-            return image;
-        int width = 0, height = 0, channels = 0;
-        stbi_uc* pixels = stbi_load_from_memory(static_cast<const stbi_uc*>(bytes), int(size), &width, &height, &channels, 4);
-        if (!pixels)
-            return image;
-        image.width = uint32_t(width);
-        image.height = uint32_t(height);
-        image.alpha.resize(size_t(width) * size_t(height));
-        for (size_t i = 0; i < image.alpha.size(); ++i)
-            image.alpha[i] = pixels[i * 4 + 3];   // (255 where the file has no alpha)
-        stbi_image_free(pixels);
+AlphaImage DecodeAlpha(const void* bytes, size_t size)
+{
+    AlphaImage image;
+    if (!bytes || size == 0 || size > size_t(INT32_MAX))
         return image;
-    }
+    int width = 0, height = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(static_cast<const stbi_uc*>(bytes), int(size), &width, &height, &channels, 4);
+    if (!pixels)
+        return image;
+    image.width = uint32_t(width);
+    image.height = uint32_t(height);
+    image.alpha.resize(size_t(width) * size_t(height));
+    for (size_t i = 0; i < image.alpha.size(); ++i)
+        image.alpha[i] = pixels[i * 4 + 3];   // (255 where the file has no alpha)
+    stbi_image_free(pixels);
+    return image;
+}
 
     // The reference code of the Vulkan specification (VK_EXT_opacity_micromap, "Reference Code"),
     // which DirectX's curve is the same as: barycentrics to the micro-triangle's place on the curve.
@@ -112,36 +112,39 @@ namespace ray
         class AlphaRange
         {
         public:
-            explicit AlphaRange(const AlphaImage& image)
+explicit AlphaRange(const AlphaImage& image)
+{
+    Level base{ image.width, image.height, image.alpha, image.alpha };
+    m_levels.reserve(10); // Pre-allocate space for levels, assuming a reasonable maximum
+    m_levels.push_back(std::move(base));
+    while (m_levels.back().width > 1 || m_levels.back().height > 1)
+    {
+        const Level& below = m_levels.back();
+        Level up;
+        up.width = (below.width + 1) / 2;
+        up.height = (below.height + 1) / 2;
+        up.lo.resize(size_t(up.width) * up.height);
+        up.hi.resize(up.lo.size());
+        const size_t belowWidth = below.width;
+        const size_t belowHeight = below.height;
+        for (uint32_t y = 0; y < up.height; ++y)
+            for (uint32_t x = 0; x < up.width; ++x)
             {
-                Level base{ image.width, image.height, image.alpha, image.alpha };
-                m_levels.push_back(std::move(base));
-                while (m_levels.back().width > 1 || m_levels.back().height > 1)
-                {
-                    const Level& below = m_levels.back();
-                    Level up;
-                    up.width = (below.width + 1) / 2;
-                    up.height = (below.height + 1) / 2;
-                    up.lo.resize(size_t(up.width) * up.height);
-                    up.hi.resize(up.lo.size());
-                    for (uint32_t y = 0; y < up.height; ++y)
-                        for (uint32_t x = 0; x < up.width; ++x)
-                        {
-                            uint8_t lo = 255, hi = 0;
-                            for (uint32_t dy = 0; dy < 2; ++dy)
-                                for (uint32_t dx = 0; dx < 2; ++dx)
-                                {
-                                    const uint32_t sx = std::min(x * 2 + dx, below.width - 1);
-                                    const uint32_t sy = std::min(y * 2 + dy, below.height - 1);
-                                    lo = std::min(lo, below.lo[size_t(sy) * below.width + sx]);
-                                    hi = std::max(hi, below.hi[size_t(sy) * below.width + sx]);
-                                }
-                            up.lo[size_t(y) * up.width + x] = lo;
-                            up.hi[size_t(y) * up.width + x] = hi;
-                        }
-                    m_levels.push_back(std::move(up));
-                }
+                uint8_t lo = 255, hi = 0;
+                for (uint32_t dy = 0; dy < 2; ++dy)
+                    for (uint32_t dx = 0; dx < 2; ++dx)
+                    {
+                        const uint32_t sx = std::min<uint32_t>(x * 2 + dx, belowWidth - 1);
+                        const uint32_t sy = std::min<uint32_t>(y * 2 + dy, belowHeight - 1);
+                        lo = std::min(lo, below.lo[size_t(sy) * belowWidth + sx]);
+                        hi = std::max(hi, below.hi[size_t(sy) * belowWidth + sx]);
+                    }
+                up.lo[size_t(y) * up.width + x] = lo;
+                up.hi[size_t(y) * up.width + x] = hi;
             }
+        m_levels.push_back(std::move(up));
+    }
+}
 
             [[nodiscard]] uint32_t Width() const { return m_levels[0].width; }
             [[nodiscard]] uint32_t Height() const { return m_levels[0].height; }
@@ -163,9 +166,11 @@ namespace ray
             }
 
             // The range over texels [x0, x1] x [y0, y1], anywhere: the image repeats.
-            void Wrapped(int64_t x0, int64_t x1, int64_t y0, int64_t y1, uint8_t& lo, uint8_t& hi) const
+void Wrapped(int64_t x0, int64_t x1, int64_t y0, int64_t y1, uint8_t& lo, uint8_t& hi) const
             {
-                auto split = [](int64_t a, int64_t b, int64_t size, int64_t out[4]) {
+                const int64_t width = Width();
+                const int64_t height = Height();
+                auto split = [width, height](int64_t a, int64_t b, int64_t size, int64_t out[4]) {
                     if (b - a + 1 >= size)
                     {
                         out[0] = 0; out[1] = size - 1; out[2] = 1; out[3] = 0;   // (second range empty)
@@ -181,12 +186,18 @@ namespace ray
                     out[0] = start; out[1] = size - 1; out[2] = 0; out[3] = end - size;
                 };
                 int64_t xs[4], ys[4];
-                split(x0, x1, Width(), xs);
-                split(y0, y1, Height(), ys);
-                for (int i = 0; i < 2; ++i)
-                    for (int j = 0; j < 2; ++j)
-                        if (xs[i * 2] <= xs[i * 2 + 1] && ys[j * 2] <= ys[j * 2 + 1])
-                            Inside(uint32_t(xs[i * 2]), uint32_t(xs[i * 2 + 1]), uint32_t(ys[j * 2]), uint32_t(ys[j * 2 + 1]), lo, hi);
+                split(x0, x1, width, xs);
+                split(y0, y1, height, ys);
+                const int64_t x00 = xs[0], x01 = xs[1], x10 = xs[2], x11 = xs[3];
+                const int64_t y00 = ys[0], y01 = ys[1], y10 = ys[2], y11 = ys[3];
+                if (x00 <= x01 && y00 <= y01)
+                    Inside(uint32_t(x00), uint32_t(x01), uint32_t(y00), uint32_t(y01), lo, hi);
+                if (x00 <= x01 && y10 <= y11)
+                    Inside(uint32_t(x00), uint32_t(x01), uint32_t(y10), uint32_t(y11), lo, hi);
+                if (x10 <= x11 && y00 <= y01)
+                    Inside(uint32_t(x10), uint32_t(x11), uint32_t(y00), uint32_t(y01), lo, hi);
+                if (x10 <= x11 && y10 <= y11)
+                    Inside(uint32_t(x10), uint32_t(x11), uint32_t(y10), uint32_t(y11), lo, hi);
             }
 
             // One texel, repeating.
@@ -497,42 +508,67 @@ namespace ray
         return !ec;
     }
 
-    MicromapBake LoadMicromapBake(const std::filesystem::path& file)
-    {
-        MicromapBake bake;
-        std::string in;
-        if (!ContentFiles::ReadText(file, in))   // (a built game's from its pack)
-            return bake;
-        size_t at = sizeof(kBakeMagic);
-        uint64_t counts[4] = {};
-        const bool ok = in.size() >= sizeof(kBakeMagic) && std::memcmp(in.data(), kBakeMagic, sizeof(kBakeMagic)) == 0
-            && TakeAll(in, at, bake.indices) && TakeAll(in, at, bake.maps) && TakeAll(in, at, bake.data)
-            && TakeAll(in, at, bake.mapsPerLevel) && TakeAll(in, at, bake.usesPerLevel)
-            && Take(in, at, counts[0]) && Take(in, at, counts[1]) && Take(in, at, counts[2]) && Take(in, at, counts[3]) && at == in.size();
-        // (And whole: every map inside the data, every index a map or a whole-triangle state.)
-        bool sound = ok;
-        for (const MicromapBake::Map& map : bake.maps)
-            sound = sound && map.level <= kMicromapMaxLevel
-                && uint64_t(map.byteOffset) + std::max<uint64_t>(1, (uint64_t(1) << (2 * map.level)) / 4) <= bake.data.size();
-        for (int32_t index : bake.indices)
-            sound = sound && index >= kMicromapFullyUnknownOpaque && (index < 0 || size_t(index) < bake.maps.size());
-        if (!sound)
-            return MicromapBake{};
-        bake.opaqueTriangles = size_t(counts[0]);
-        bake.transparentTriangles = size_t(counts[1]);
-        bake.microTriangles = size_t(counts[2]);
-        bake.unknownMicroTriangles = size_t(counts[3]);
+MicromapBake LoadMicromapBake(const std::filesystem::path& file)
+{
+    MicromapBake bake;
+    std::string in;
+    if (!ContentFiles::ReadText(file, in))
         return bake;
+
+    size_t at = sizeof(kBakeMagic);
+    uint64_t counts[4] = {};
+    const bool ok = in.size() >= sizeof(kBakeMagic) &&
+                   std::memcmp(in.data(), kBakeMagic, sizeof(kBakeMagic)) == 0 &&
+                   TakeAll(in, at, bake.indices) &&
+                   TakeAll(in, at, bake.maps) &&
+                   TakeAll(in, at, bake.data) &&
+                   TakeAll(in, at, bake.mapsPerLevel) &&
+                   TakeAll(in, at, bake.usesPerLevel) &&
+                   Take(in, at, counts[0]) &&
+                   Take(in, at, counts[1]) &&
+                   Take(in, at, counts[2]) &&
+                   Take(in, at, counts[3]) &&
+                   at == in.size();
+
+    if (!ok)
+        return MicromapBake{};
+
+    bool sound = true;
+    for (const MicromapBake::Map& map : bake.maps) {
+        if (map.level > kMicromapMaxLevel ||
+            uint64_t(map.byteOffset) + std::max<uint64_t>(1, (uint64_t(1) << (2 * map.level)) / 4) > bake.data.size()) {
+            sound = false;
+            break;
+        }
     }
 
-    std::shared_ptr<const MicromapBake> MicromapCache::Get(const std::vector<float2>& uvs, const uint32_t* indices,
+    if (!sound)
+        return MicromapBake{};
+
+    for (int32_t index : bake.indices) {
+        if (index < kMicromapFullyUnknownOpaque || (index >= 0 && size_t(index) >= bake.maps.size())) {
+            sound = false;
+            break;
+        }
+    }
+
+    if (!sound)
+        return MicromapBake{};
+
+    bake.opaqueTriangles = size_t(counts[0]);
+    bake.transparentTriangles = size_t(counts[1]);
+    bake.microTriangles = size_t(counts[2]);
+    bake.unknownMicroTriangles = size_t(counts[3]);
+    return bake;
+}
+
+std::shared_ptr<const MicromapBake> MicromapCache::Get(const std::vector<float2>& uvs, const uint32_t* indices,
         size_t triangleCount, const std::string& path, float alphaClip)
     {
         const auto start = std::chrono::steady_clock::now();
-        // What it's made from: the texture, the clip, the settings, and each triangle's texture
-        // coordinates (not their positions: a micromap lives in the triangle's own coordinates).
         uint64_t shape = 14695981039346656037ull;
-        for (size_t i = 0; i < triangleCount * 3; ++i)
+        const size_t triangleCount3 = triangleCount * 3;
+        for (size_t i = 0; i < triangleCount3; ++i)
         {
             const float2 uv = indices[i] < uvs.size() ? uvs[indices[i]] : float2(-1.f);
             shape = Fnv(shape, &uv, sizeof(uv));
@@ -545,7 +581,7 @@ namespace ray
             key = Fnv(key, &m_settings.maxLevel, sizeof(m_settings.maxLevel));
             return Fnv(key, &shape, sizeof(shape));
         };
-        const uint64_t key = keyOf(path.data(), path.size());   // (in memory: by the texture's name)
+        const uint64_t key = keyOf(path.data(), path.size());
         m_usedBakes.insert(key);
         m_usedImages.insert(path);
         std::shared_ptr<const MicromapBake> bake;
@@ -558,7 +594,6 @@ namespace ray
             if (!image.read)
             {
                 image.read = true;
-                // (Its content known: read only if a bake must be made.)
                 const uint64_t known = m_content ? m_content(path) : 0;
                 if (known != 0)
                     image.content = Fnv(14695981039346656037ull ^ 0x5a5a, &known, sizeof(known)) | 1u;
@@ -571,7 +606,6 @@ namespace ray
             m_stats.imageMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - imageStart).count();
             if (image.content != 0)
             {
-                // On disk: by the texture's bytes (a file changed while the editor was closed is baked again).
                 std::filesystem::path file;
                 if (!m_folder.empty())
                 {
@@ -591,7 +625,7 @@ namespace ray
                     if (!image.alpha)
                     {
                         if (image.bytes.empty() && m_reader)
-                            image.bytes = m_reader(path);   // (read before, let go at an upload's end)
+                            image.bytes = m_reader(path);
                         const auto decodeStart = std::chrono::steady_clock::now();
                         AlphaImage decoded = DecodeAlpha(image.bytes.data(), image.bytes.size());
                         std::vector<uint8_t>().swap(image.bytes);
