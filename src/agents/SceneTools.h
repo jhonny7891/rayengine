@@ -37,6 +37,7 @@ namespace ray
     {
         // Each may be null (no scene open, no project): the tools then say so.
         std::function<SceneDocument*()> document;
+        std::function<std::string()> projectPath;
         std::function<std::string()> scenePath;             // "Scenes/Forest.scene" ("" none)
         std::function<bool()> sceneUnsaved;
         std::function<const AssetDatabase*()> assets;
