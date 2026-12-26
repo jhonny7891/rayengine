@@ -33,6 +33,7 @@
 #include "render/PipelineLibraries.h"
 #include "render/FogPass.h"
 #include "render/DenoiserPlugin.h"
+#include "render/FsrUpscaler.h"
 #include "stats/Profiler.h"
 
 namespace donut::engine { class ShaderFactory; class Scene; }
@@ -390,5 +391,8 @@ namespace ray
         uint32_t m_outputWidth = 0;     // the output size (larger when DLSS-RR enlarges: R4)
         uint32_t m_outputHeight = 0;
         uint32_t m_parity = 0;
+        FsrUpscaler m_fsrPluginUpscaler;
+        nvrhi::TextureHandle m_fsrRenderInput;
+        bool m_fsrPluginWasOn = false;
     };
 }

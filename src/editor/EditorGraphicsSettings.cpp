@@ -162,7 +162,41 @@ namespace ray
             // In the editor only (2026-11-01: View's Denoiser moved here; the Reference Path
             // Tracer a checkbox in View): a game always runs ReSTIR, denoised.
             section("In the editor only");
-            // The denoiser (2026-11-01): the editor's choice; a game takes DLSS-RR where it runs.
+{
+row("Vulkan SVGF Denoiser");
+const bool hasSvgPlugin = m_viewer.DlssRRAvailable() && std::string(m_viewer.DenoiserPluginName()).find("Vulkan") != std::string::npos;
+bool svgOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasSvgPlugin;
+ImGui::BeginDisabled(!hasSvgPlugin);
+if (ImGui::Checkbox("##vk_svgf", &svgOn))
+{
+m_viewer.SetDenoiser(svgOn);
+if (svgOn) { m_viewer.SetRayDenoiser(false); m_viewer.SetDlssRR(true); }
+}
+ImGui::EndDisabled();
+cost(svgOn ? "Active (RayVulkanDenoiserPlugin.so)" : (hasSvgPlugin ? "Off (available)" : "Not loaded"));
+}
+{
+row("DLSS Ray Reconstruction");
+const bool hasDlss = m_viewer.DlssRRAvailable() && std::string(m_viewer.DenoiserPluginName()).find("DLSS") != std::string::npos;
+bool dlssOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasDlss;
+ImGui::BeginDisabled(!hasDlss);
+if (ImGui::Checkbox("##dlss_rr", &dlssOn))
+{
+m_viewer.SetDenoiser(dlssOn);
+if (dlssOn) { m_viewer.SetRayDenoiser(false); m_viewer.SetDlssRR(true); }
+}
+ImGui::EndDisabled();
+cost(dlssOn ? "Active" : (hasDlss ? "Off (available)" : "Unavailable on Linux Vulkan"));
+}
+{
+row("AMD FSR 3.1 Upscaling");
+bool fsrOn = (m_viewer.RayDenoiserEnlarger() == 1);
+if (ImGui::Checkbox("##amd_fsr31", &fsrOn))
+m_viewer.SetRayDenoiserEnlarger(fsrOn ? 1u : 0u);
+const bool belowNative = render.x != view.x || render.y != view.y;
+cost(!fsrOn ? "Off" : (belowNative && m_viewer.UsingDlssRR() ? "Active (libray_fsr31.so)" : "Enabled (set Resolution < Native)"));
+}
+// The denoiser (2026-11-01): the editor's choice; a game takes DLSS-RR where it runs.
             {
                 row("Denoiser");
                 const bool on = m_viewer.Denoiser();

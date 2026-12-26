@@ -561,6 +561,7 @@ namespace ray
         m_directShadePipeline = create("rayengine/lighting/DirectShade.hlsl", m_layout);
         m_layerDirectShadePipeline = create("rayengine/lighting/DirectShade.hlsl", m_layout, "ReflectionLayer");
         m_dlssInputsPipeline = create("rayengine/lighting/DlssInputs.hlsl", m_layout);   // optional: only DLSS-RR needs them
+        if (std::string fsrWhy = m_fsrPluginUpscaler.Load(m_device); fsrWhy.empty()) log::info("FSR 3.1 ready for plugin denoiser: %s", m_fsrPluginUpscaler.Status().c_str());
         if (!m_dlssInputsPipeline)
             log::warning("The denoiser plugin's input shader didn't load: a plugin can't run.");
 
@@ -654,6 +655,7 @@ namespace ray
         m_frostTemp = make(nvrhi::Format::RGBA16_FLOAT, "FrostBlurTemp");
         m_fog->Resize(width, height);
         CreateDlssImages(m_dlssFullSize);
+        { nvrhi::TextureDesc fd; fd.width = width; fd.height = height; fd.format = nvrhi::Format::RGBA16_FLOAT; fd.isUAV = true; fd.initialState = nvrhi::ResourceStates::UnorderedAccess; fd.keepInitialState = true; fd.debugName = "FsrPluginRenderInput"; m_fsrRenderInput = m_device->createTexture(fd); }
 
         m_bindingSets[0] = m_bindingSets[1] = nullptr;
         m_historyDirty = true;
@@ -1653,6 +1655,26 @@ namespace ray
             else
                 runOutput(m_compositePipeline);
         }
+
+        const bool runPluginFsr = (settings.rayDenoiserEnlarger == 1) && useDlss && !m_dlss->Enlarges() && (m_outputWidth != m_width || m_outputHeight != m_height) && m_fsrPluginUpscaler.Ready() && m_fsrRenderInput && m_dlssImages.depth && m_dlssImages.motionVectors;
+        if (runPluginFsr)
+        {
+            GpuScope timing(m_profiler, commandList, "FSR 3.1 Upscale");
+            const nvrhi::TextureSlice slice = nvrhi::TextureSlice().setWidth(m_width).setHeight(m_height);
+            commandList->copyTexture(m_fsrRenderInput, slice, m_output, slice);
+            FsrUpscaler::Frame f;
+            f.colour = m_fsrRenderInput;
+            f.depth = m_dlssImages.depth;
+            f.motion = m_dlssImages.motionVectors;
+            f.output = m_output;
+            f.jitterX = -jitter.x;
+            f.jitterY = -jitter.y;
+            f.verticalFovRadians = 2.f * atanf(currentCamera.tanHalfFovY);
+            f.reset = historyWasReset || !m_fsrPluginWasOn;
+            f.sharpening = settings.rayDenoiserSharpening;
+            m_fsrPluginUpscaler.Upscale(commandList, f);
+        }
+        m_fsrPluginWasOn = runPluginFsr;
         // What frosted glass shows, blurred (S5c): pixels without it return at once. After the denoiser, as DLSS-RR's
         // light is denoised before the composite: RayDenoiser works on the composited picture, so the blur waits for it.
         // Before it, the blur spread each pixel's noise into a disc wider than the network's reach, which it kept as detail,
