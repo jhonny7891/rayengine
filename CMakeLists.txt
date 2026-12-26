@@ -318,3 +318,30 @@ set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT R
 
 # ---- Shareable build (see cmake/Packaging.cmake) ----------------------------------
 include(cmake/Packaging.cmake)
+
+# ---- Vulkan Denoiser Plugin (Linux / Vulkan) ---------------------------------
+if (UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/vulkan_denoiser/CMakeLists.txt")
+    include(ExternalProject)
+    set(RAY_VK_DENOISER_BUILD "${CMAKE_BINARY_DIR}/vulkan_denoiser")
+    ExternalProject_Add(RayVkDenoiserBuild
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/plugins/vulkan_denoiser"
+        BINARY_DIR "${RAY_VK_DENOISER_BUILD}"
+        CMAKE_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build "${RAY_VK_DENOISER_BUILD}"
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS ON)
+    add_custom_target(RayVkDenoiserBundle ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin/plugins"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${RAY_VK_DENOISER_BUILD}/plugins/libRayVulkanDenoiser.so"
+            "${CMAKE_BINARY_DIR}/bin/plugins/RayVulkanDenoiserPlugin.so"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${RAY_VK_DENOISER_BUILD}/plugins/temporal.spv"
+            "${CMAKE_BINARY_DIR}/bin/plugins/temporal.spv"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${RAY_VK_DENOISER_BUILD}/plugins/spatial.spv"
+            "${CMAKE_BINARY_DIR}/bin/plugins/spatial.spv"
+        COMMENT "Building and bundling RayVulkanDenoiser plugin")
+    add_dependencies(RayVkDenoiserBundle RayVkDenoiserBuild)
+    add_dependencies(RayEngine RayVkDenoiserBundle)
+endif()
