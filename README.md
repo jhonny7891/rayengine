@@ -32,6 +32,32 @@ hour with it, then every guide, the API and every component.
 - Visual Studio 2026 (Community is fine) with the "Desktop development with C++" workload
 - Git for Windows
 
+## RayEngine (Linux Branch)
+```
+A Local AI-optimized fork of juggrnaute/rayengine featuring automatic building and bundling of RayVulkanDenoiserPlugin.so, multi-GPU optimizations, and dynamic MCP project path reporting.
+    -qwen3:latest 
+    -qwen2.5-coder:14b 
+##Tested Hardware
+
+Tested and verified on CachyOS (Arch Linux):
+• NVIDIA RTX 4060 8GB
+• AMD RX 6750 XT 12GB
+```
+## Quick Build (Arch / CachyOS) 
+Requires shaderc (glslc for denoiser compute shaders), Vulkan/X11 development libraries, and git submodules:
+```bash
+sudo pacman -S --needed base-devel cmake git shaderc vulkan-headers vulkan-icd-loader libx11 libxrandr libxinerama libxcursor libxi
+  git clone --recurse-submodules -b Linux https://github.com/jhonny8791/rayengine.git
+  cd rayengine
+  cmake -S . -B build && cmake --build build -j$(nproc)
+
+(If cloned without --recurse-submodules, run git submodule update --init --recursive before configuring).
+
+Run
+
+bash
+  ./build/bin/RayEngine
+```
 ## Setting up a new machine
 
 1. Install **Git for Windows**.
@@ -347,8 +373,6 @@ plugin installer with a stand-in for downloading, and fetch nothing.
 
 ## Contact
 
-Questions, bug reports and feedback: **rayengine@proton.me**. It's a personal project, so there are no support
-guarantees, but every message is read.
 
 ## License
 
