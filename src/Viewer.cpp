@@ -7185,9 +7185,9 @@ namespace ray
                 frame.normal = m_lighting->GetGBufferNormal();
                 frame.picture = m_lighting->GetOutput();
                 frame.camera = camera.position;
-                frame.screenWidth = frame.picture->getDesc().width;
+                if (frame.picture) { frame.screenWidth = frame.picture->getDesc().width;
                 frame.screenHeight = frame.picture->getDesc().height;
-                RunComputeStage(frame);
+                RunComputeStage(frame); }
             }
             // Exposure, bloom, grading, lens effects and tone mapping, the same for both (PostPass).
             UpdatePostAssets();
@@ -7795,7 +7795,7 @@ namespace ray
         m_commandList->open();
         nvrhi::ITexture* picture = StretchedPicture(made);
         const nvrhi::TextureSlice region = nvrhi::TextureSlice().setWidth(m_viewportSize.x).setHeight(m_viewportSize.y);
-        m_commandList->copyTexture(m_viewportTexture, region, picture, region);
+        if (picture) if (m_viewportTexture && picture) if (m_viewportTexture && picture) m_commandList->copyTexture(m_viewportTexture, region, picture, region);
         if (m_outline && m_outlineEnabled)
         {
             // The mask maps the selection to GPU instance slots, which change when the scene does.

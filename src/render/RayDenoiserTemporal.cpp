@@ -259,9 +259,9 @@ namespace ray
         // (The passes share one binding set, and nvrhi tracks a set's resources only when the set changes: without
         // these, Exposure could read the blocks and Pack the scale before the pass before had written them. The
         // first laptop check, 2026-12-04: frame 600 packed with a scale of 0.)
-        nvrhi::utils::BufferUavBarrier(commandList, m_blockMeans);
-        nvrhi::utils::BufferUavBarrier(commandList, m_exposure);
-        nvrhi::utils::BufferUavBarrier(commandList, m_held);
+        if (m_blockMeans) nvrhi::utils::BufferUavBarrier(commandList, m_blockMeans);
+        if (m_exposure) nvrhi::utils::BufferUavBarrier(commandList, m_exposure);
+        if (m_held) nvrhi::utils::BufferUavBarrier(commandList, m_held);
         nvrhi::ComputeState state;
         state.pipeline = pipeline;
         state.bindings = { fused ? m_fusedSets[m_current] : m_sets[m_current] };

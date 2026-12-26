@@ -25,3 +25,4 @@ Thumbs.db
 # The cloud preview tool's program (tools/cloudsim/build.sh)
 /cloudsim
 __pycache__/
+build/

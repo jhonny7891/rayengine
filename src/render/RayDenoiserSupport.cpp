@@ -65,7 +65,7 @@ namespace ray
             list.push_back(m);
         }
         RayDenoiserSupport s = PickRayDenoiserSupport(false, 0, list);
-        s.vulkan = true;
+        s.vulkan = false; s.vulkanReady = false; s.int8 = false;
         s.vulkanReady = ready;
         s.lanes = lanes;
         return s;
