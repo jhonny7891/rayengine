@@ -200,7 +200,7 @@ namespace ray
         std::error_code ec;
         std::filesystem::create_directories(folder, ec);
         m_layoutFile = ToUtf8(folder / "EditorLayout.ini");
-        ImGui::GetIO().IniFilename = m_layoutFile.c_str();
+        static std::string s_iniPath; s_iniPath = m_layoutFile; ImGui::GetIO().IniFilename = s_iniPath.c_str();
         // Panels move by their title bar or tab only, as in Unity: a drag in a panel's empty space
         // (or on the Scene's gizmos) never moves the panel.
         ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
