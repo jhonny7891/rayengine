@@ -39,12 +39,20 @@ inline int strcpy_s(char* to, size_t size, const char* from)
     to[size - 1] = 0;
     return 0;
 }
-inline int wcstombs_s(size_t* count, char* to, size_t size, const wchar_t* from, size_t)
+inline int wcstombs_s(size_t* count, char* to, size_t size, const wchar_t*& from, size_t)
 {
+    if (!from || size == 0) {
+        if (count)
+            *count = 0;
+        return 0;
+    }
+
     size_t i = 0;
-    for (; from && from[i] && i + 1 < size; ++i)
+    const size_t max_i = size - 1;
+    for (; i < max_i && from[i]; ++i)
         to[i] = from[i] < 128 ? char(from[i]) : '?';
     to[i] = 0;
+
     if (count)
         *count = i + 1;
     return 0;
