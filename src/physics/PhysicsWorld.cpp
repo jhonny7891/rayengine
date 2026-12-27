@@ -176,29 +176,29 @@ namespace ray
             return result.IsValid() ? result.Get() : shape;
         }
 
-        JPH::ShapeRefC MakeSimpleShape(const ColliderShape& dims)
-        {
-            JPH::ShapeRefC shape;
-            switch (dims.kind)
-            {
-            case ColliderShape::Kind::Sphere:
-                shape = new JPH::SphereShape(dims.radius);
-                break;
-            case ColliderShape::Kind::Capsule:
-                shape = new JPH::CapsuleShape(dims.halfCylinder, dims.radius);
-                break;
-            case ColliderShape::Kind::Mesh:   // (made by Impl::MakeShape, which has the mesh)
-            case ColliderShape::Kind::Box:
-            default:
-            {
-                const float3 half = dims.halfExtents;
-                const float convex = std::min(JPH::cDefaultConvexRadius, std::min(half.x, std::min(half.y, half.z)) * 0.5f);
-                shape = new JPH::BoxShape(ToJolt(half), convex);
-                break;
-            }
-            }
-            return OffsetShape(shape, dims.centre);
-        }
+JPH::ShapeRefC MakeSimpleShape(const ColliderShape& dims)
+{
+    JPH::ShapeRefC shape;
+    switch (dims.kind)
+    {
+    case ColliderShape::Kind::Sphere:
+        shape = new JPH::SphereShape(dims.radius);
+        break;
+    case ColliderShape::Kind::Capsule:
+        shape = new JPH::CapsuleShape(dims.halfCylinder, dims.radius);
+        break;
+    case ColliderShape::Kind::Mesh:   // (made by Impl::MakeShape, which has the mesh)
+    case ColliderShape::Kind::Box:
+    default:
+    {
+        const float3 half = dims.halfExtents;
+        const float convex = std::min(JPH::cDefaultConvexRadius, std::min(half.x, std::min(half.y, half.z)) * 0.5f);
+        shape = new JPH::BoxShape(ToJolt(half), convex);
+        break;
+    }
+    }
+    return OffsetShape(shape, dims.centre);
+}
 
         // Contacts as Jolt reports them during a step (from its worker threads), kept for after it:
         // a point of contact between two bodies' parts came (+1) or went (-1).
@@ -336,16 +336,21 @@ namespace ray
             return x < y ? std::make_pair(x, y) : std::make_pair(y, x);
         }
 
-        void ObjectsTouch(const BodyPair& pair, bool began)
-        {
-            const auto key = pair.a < pair.b ? std::make_pair(pair.a, pair.b) : std::make_pair(pair.b, pair.a);
-            int& count = touchingObjects[key];
-            count += began ? 1 : -1;
-            if ((began && count == 1) || (!began && count <= 0))
-                contacts->push_back({ key.first, key.second, began, pair.trigger });
-            if (count <= 0)
-                touchingObjects.erase(key);
-        }
+void ObjectsTouch(const BodyPair& pair, bool began)
+{
+    const auto key = pair.a < pair.b ? std::make_pair(pair.a, pair.b) : std::make_pair(pair.b, pair.a);
+    int& count = touchingObjects[key];
+    if (count <= 0 && !began) {
+        return;
+    }
+    count += began ? 1 : -1;
+    if (count == 1 && began) {
+        contacts->push_back({ key.first, key.second, began, pair.trigger });
+    } else if (count <= 0) {
+        contacts->push_back({ key.first, key.second, began, pair.trigger });
+        touchingObjects.erase(key);
+    }
+}
 
         // A body that can sleep and is asleep (fixed bodies never are).
         bool Asleep(JPH::BodyID id) const
@@ -357,61 +362,75 @@ namespace ray
         // After a step: the contacts it found and lost, as objects starting or stopping touching.
         // Jolt also drops a sleeping body's contacts: those pairs stay touching until it wakes
         // away from the other.
-        void UpdateContacts()
+void UpdateContacts()
+{
+    for (const ContactRecorder::Change& change : recorder.Take())
+    {
+        const auto key = PairKey(change.a, change.b);
+        if (change.delta > 0)
         {
-            for (const ContactRecorder::Change& change : recorder.Take())
-            {
-                const auto key = PairKey(change.a, change.b);
-                if (change.delta > 0)
-                {
-                    BodyPair& pair = bodyPairs[key];
-                    ++pair.points;
-                    pair.a = change.entityA;
-                    pair.b = change.entityB;
-                    pair.trigger = change.trigger;
-                    pair.first = change.a;
-                    pair.second = change.b;
-                }
-                else if (const auto found = bodyPairs.find(key); found != bodyPairs.end())
-                    found->second.points = std::max(found->second.points - 1, 0);
-            }
-            for (auto it = bodyPairs.begin(); it != bodyPairs.end();)
-            {
-                BodyPair& pair = it->second;
-                if (pair.points > 0 && !pair.touching)
-                {
-                    pair.touching = true;
-                    ObjectsTouch(pair, true);
-                }
-                else if (pair.points == 0)
-                {
-                    if (pair.touching && (Asleep(pair.first) || Asleep(pair.second)))
-                    {
-                        ++it;
-                        continue;
-                    }
-                    if (pair.touching)
-                        ObjectsTouch(pair, false);
-                    it = bodyPairs.erase(it);
-                    continue;
-                }
-                ++it;
-            }
+            BodyPair& pair = bodyPairs[key];
+            ++pair.points;
+            pair.a = change.entityA;
+            pair.b = change.entityB;
+            pair.trigger = change.trigger;
+            pair.first = change.a;
+            pair.second = change.b;
+            continue;
         }
+        if (const auto found = bodyPairs.find(key); found != bodyPairs.end())
+            found->second.points = std::max(found->second.points - 1, 0);
+    }
+    for (auto it = bodyPairs.begin(); it != bodyPairs.end();)
+    {
+        BodyPair& pair = it->second;
+        const bool isTouching = pair.points > 0 && !pair.touching;
+        const bool isZeroPoints = pair.points == 0;
+        const bool isAsleep = Asleep(pair.first) || Asleep(pair.second);
+
+        if (isTouching)
+        {
+            pair.touching = true;
+            ObjectsTouch(pair, true);
+            ++it;
+        }
+        else if (isZeroPoints)
+        {
+            if (pair.touching && isAsleep)
+            {
+                ++it;
+                continue;
+            }
+            if (pair.touching)
+                ObjectsTouch(pair, false);
+            it = bodyPairs.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
 
         // A body going (its object destroyed or switched off): what it touched stops touching it.
-        void ForgetContacts(JPH::BodyID id)
+void ForgetContacts(const JPH::BodyID& id)
+{
+    if (!contacts)
+        return;
+
+    for (auto it = bodyPairs.begin(); it != bodyPairs.end();)
+    {
+        bool isMatchingID = it->second.first == id || it->second.second == id;
+        if (isMatchingID)
         {
-            for (auto it = bodyPairs.begin(); it != bodyPairs.end();)
-                if (it->second.first == id || it->second.second == id)
-                {
-                    if (it->second.touching && contacts)
-                        ObjectsTouch(it->second, false);
-                    it = bodyPairs.erase(it);
-                }
-                else
-                    ++it;
+            if (it->second.touching)
+                ObjectsTouch(it->second, false);
+            it = bodyPairs.erase(it);
         }
+        else
+            ++it;
+    }
+}
         flecs::query<const Collider, const WorldTransform> colliders;
 
         // Characters (PH5): Jolt's virtual characters, moved by the code's Move each step. Each has an
@@ -442,186 +461,197 @@ namespace ray
         uint64_t cookTriangles = 0;
         uint32_t treeColliders = 0;
 
-        JPH::ShapeRefC MeshShapeFor(const Guid& mesh, bool hull)
-        {
-            auto& cache = hull ? hullShapes : meshShapes;
-            if (const auto found = cache.find(mesh); found != cache.end())
-                return found->second;
-            if (missingMeshes.count(mesh))
-                return nullptr;
-            std::vector<float3> positions;
-            std::vector<uint32_t> indices;
-            if (!sources.mesh || !sources.mesh(mesh, positions, indices) || indices.size() < 3)
-            {
-                missingMeshes.insert(mesh);
-                return nullptr;
-            }
-            const auto start = std::chrono::steady_clock::now();
-            JPH::ShapeSettings::ShapeResult result;
-            if (hull)
-            {
-                JPH::Array<JPH::Vec3> points;
-                points.reserve(positions.size());
-                for (const float3& p : positions)
-                    points.push_back(ToJolt(p));
-                result = JPH::ConvexHullShapeSettings(points).Create();
-            }
-            else
-            {
-                JPH::VertexList vertices;
-                vertices.reserve(positions.size());
-                for (const float3& p : positions)
-                    vertices.push_back(JPH::Float3(p.x, p.y, p.z));
-                JPH::IndexedTriangleList triangles;
-                triangles.reserve(indices.size() / 3);
-                for (size_t i = 0; i + 2 < indices.size(); i += 3)
-                    triangles.push_back(JPH::IndexedTriangle(indices[i], indices[i + 1], indices[i + 2], 0));
-                result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
-                cookTriangles += indices.size() / 3;
-            }
-            cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            JPH::ShapeRefC shape = result.IsValid() ? result.Get() : nullptr;
-            if (!shape)
-                missingMeshes.insert(mesh);
-            cache[mesh] = shape;
-            return shape;
-        }
+JPH::ShapeRefC MeshShapeFor(const Guid& mesh, bool hull)
+{
+    auto& cache = hull ? hullShapes : meshShapes;
+    if (const auto found = cache.find(mesh); found != cache.end())
+        return found->second;
+    if (missingMeshes.count(mesh))
+        return nullptr;
+    std::vector<float3> positions;
+    std::vector<uint32_t> indices;
+    if (!sources.mesh || !sources.mesh(mesh, positions, indices) || indices.size() < 3)
+    {
+        missingMeshes.insert(mesh);
+        return nullptr;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    JPH::ShapeSettings::ShapeResult result;
+    if (hull)
+    {
+        JPH::Array<JPH::Vec3> points;
+        points.reserve(positions.size());
+        for (const float3& p : positions)
+            points.push_back(ToJolt(p));
+        result = JPH::ConvexHullShapeSettings(points).Create();
+    }
+    else
+    {
+        JPH::VertexList vertices;
+        vertices.reserve(positions.size());
+        for (const float3& p : positions)
+            vertices.push_back(JPH::Float3(p.x, p.y, p.z));
+        JPH::IndexedTriangleList triangles;
+        triangles.reserve(indices.size() / 3);
+        const size_t numTriangles = indices.size() / 3;
+        for (size_t i = 0; i < numTriangles; ++i)
+            triangles.push_back(JPH::IndexedTriangle(indices[i * 3], indices[i * 3 + 1], indices[i * 3 + 2], 0));
+        result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
+        cookTriangles += numTriangles;
+    }
+    cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    JPH::ShapeRefC shape = result.IsValid() ? result.Get() : nullptr;
+    if (!shape)
+        missingMeshes.insert(mesh);
+    cache[mesh] = shape;
+    return shape;
+}
 
         // The shape a Collider makes on this entity at this scale (a Mesh one from its Static Mesh).
-        JPH::ShapeRefC MakeShape(flecs::entity entity, const Collider& collider, const float3& scale, bool moving)
-        {
-            const ColliderShape dims = ShapeOf(collider, scale);
-            if (dims.kind != ColliderShape::Kind::Mesh)
-                return MakeSimpleShape(dims);
-            const Guid mesh = CollisionMeshOf(collider, entity.try_get<MeshAsset>());
-            JPH::ShapeRefC shape = mesh.IsNull() ? nullptr : MeshShapeFor(mesh, moving || dims.hull);
-            if (!shape)
-            {
-                if (warnings)
-                    warnings->push_back(SceneDocument::NameOf(entity) + ": its Collider's Shape is Mesh or Convex, but it has no Collision Mesh or "
-                        "Static Mesh to take the shape from (or the mesh couldn't be read); it doesn't collide.");
-                return nullptr;
-            }
-            if (any(dims.scale != float3(1.f)))
-            {
-                // (A mirrored mesh's triangles are turned around by the scale: Jolt handles that.)
-                JPH::ShapeSettings::ShapeResult scaled = JPH::ScaledShapeSettings(shape, ToJolt(dims.scale)).Create();
-                if (scaled.IsValid())
-                    shape = scaled.Get();
-            }
-            return OffsetShape(shape, dims.centre);
-        }
+JPH::ShapeRefC MakeShape(flecs::entity entity, const Collider& collider, const float3& scale, bool moving)
+{
+    const ColliderShape& dims = ShapeOf(collider, scale);
+    if (dims.kind != ColliderShape::Kind::Mesh)
+        return MakeSimpleShape(dims);
+    const Guid mesh = CollisionMeshOf(collider, entity.try_get<MeshAsset>());
+    if (mesh.IsNull())
+    {
+        if (warnings)
+            warnings->push_back(SceneDocument::NameOf(entity) + ": its Collider's Shape is Mesh or Convex, but it has no Collision Mesh or "
+                "Static Mesh to take the shape from (or the mesh couldn't be read); it doesn't collide.");
+        return nullptr;
+    }
+    JPH::ShapeRefC shape = MeshShapeFor(mesh, moving || dims.hull);
+    if (!shape)
+    {
+        if (warnings)
+            warnings->push_back(SceneDocument::NameOf(entity) + ": its Collider's Shape is Mesh or Convex, but it has no Collision Mesh or "
+                "Static Mesh to take the shape from (or the mesh couldn't be read); it doesn't collide.");
+        return nullptr;
+    }
+    if (any(dims.scale != float3(1.f)))
+    {
+        // (A mirrored mesh's triangles are turned around by the scale: Jolt handles that.)
+        JPH::ShapeSettings::ShapeResult scaled = JPH::ScaledShapeSettings(shape, ToJolt(dims.scale)).Create();
+        if (scaled.IsValid())
+            shape = scaled.Get();
+    }
+    return OffsetShape(shape, dims.centre);
+}
 
         // A tree's Collider at its scale (a Mesh one from its mesh); null if it has none.
-        JPH::ShapeRefC TreeShape(const PhysicsSources::TreeCollider& tree)
-        {
-            const ColliderShape dims = ShapeOf(tree.collider, tree.scale);
-            if (dims.kind != ColliderShape::Kind::Mesh)
-                return MakeSimpleShape(dims);
-            JPH::ShapeRefC shape = tree.mesh.IsNull() ? nullptr : MeshShapeFor(tree.mesh, false);
-            if (!shape)
-                return nullptr;
-            if (any(dims.scale != float3(1.f)))
-            {
-                JPH::ShapeSettings::ShapeResult scaled = JPH::ScaledShapeSettings(shape, ToJolt(dims.scale)).Create();
-                if (scaled.IsValid())
-                    shape = scaled.Get();
-            }
-            return OffsetShape(shape, dims.centre);
-        }
+JPH::ShapeRefC TreeShape(const PhysicsSources::TreeCollider& tree)
+{
+    const ColliderShape& dims = ShapeOf(tree.collider, tree.scale);
+    const float3 centre = dims.centre;
+    if (dims.kind != ColliderShape::Kind::Mesh)
+        return MakeSimpleShape(dims);
+    JPH::ShapeRefC shape = tree.mesh.IsNull() ? nullptr : MeshShapeFor(tree.mesh, false);
+    if (!shape)
+        return nullptr;
+    if (any(dims.scale != float3(1.f)))
+    {
+        JPH::ShapeSettings::ShapeResult scaled = JPH::ScaledShapeSettings(shape, ToJolt(dims.scale)).Create();
+        if (scaled.IsValid())
+            shape = scaled.Get();
+    }
+    return OffsetShape(shape, centre);
+}
 
         // A Terrain's trees (PH3b): their colliders gathered into one fixed body for each 64 m patch
         // (Jolt's compound shapes: thousands of bodies would each cost the broad phase, and one body
         // for all of them would run out of the numbers Jolt gives each part), at the Terrain's corner.
         static constexpr float kTreePatch = 64.f;
-        void AddTrees(flecs::entity entity, Body& record)
+void AddTrees(flecs::entity entity, Body& record)
+{
+    if (!sources.trees)
+        return;
+    const auto start = std::chrono::steady_clock::now();   // (finding the trees counts too)
+    std::vector<PhysicsSources::TreeCollider> trees;
+    sources.trees(entity.id(), trees);
+    if (trees.empty())
+        return;
+    std::map<std::pair<int, int>, JPH::StaticCompoundShapeSettings> patches;
+    uint32_t skipped = 0;
+    for (const PhysicsSources::TreeCollider& tree : trees)
+    {
+        if (tree.collider.trigger)
         {
-            if (!sources.trees)
-                return;
-            const auto start = std::chrono::steady_clock::now();   // (finding the trees counts too)
-            std::vector<PhysicsSources::TreeCollider> trees;
-            sources.trees(entity.id(), trees);
-            if (trees.empty())
-                return;
-            std::map<std::pair<int, int>, JPH::StaticCompoundShapeSettings> patches;
-            uint32_t skipped = 0;
-            for (const PhysicsSources::TreeCollider& tree : trees)
-            {
-                if (tree.collider.trigger)
-                {
-                    ++skipped;   // (a trigger on a tree: PH4, with the contacts)
-                    continue;
-                }
-                const JPH::ShapeRefC shape = TreeShape(tree);
-                if (!shape)
-                    continue;
-                const std::pair<int, int> patch(int(std::floor(tree.position.x / kTreePatch)), int(std::floor(tree.position.z / kTreePatch)));
-                patches[patch].AddShape(ToJolt(tree.position), ToJolt(tree.rotation), shape);
-                ++treeColliders;
-            }
-            const float3 corner = entity.get<WorldTransform>().value.m_translation;
-            JPH::BodyInterface& bi = system->GetBodyInterface();
-            for (const auto& [patch, settings] : patches)
-            {
-                JPH::ShapeSettings::ShapeResult result = settings.Create(*temp);
-                if (!result.IsValid())
-                {
-                    if (warnings)
-                        warnings->push_back(SceneDocument::NameOf(entity) + ": some of its trees couldn't be made solid ("
-                            + std::string(result.GetError().c_str()) + ").");
-                    continue;
-                }
-                JPH::BodyCreationSettings body(result.Get(), JPH::RVec3(corner.x, corner.y, corner.z), JPH::Quat::sIdentity(),
-                    JPH::EMotionType::Static, Layers::kFixed);
-                body.mUserData = entity.id();
-                body.mFriction = 0.6f;
-                const JPH::BodyID id = bi.CreateAndAddBody(body, JPH::EActivation::DontActivate);
-                if (!id.IsInvalid())
-                    record.trees.push_back(id);
-            }
-            cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            if (skipped && warnings)
-                warnings->push_back(SceneDocument::NameOf(entity) + ": its trees' trigger Colliders don't work yet (only solid ones do); "
-                    "left out.");
+            ++skipped;   // (a trigger on a tree: PH4, with the contacts)
+            continue;
         }
+        const JPH::ShapeRefC shape = TreeShape(tree);
+        if (!shape)
+            continue;
+        const int patchX = int(std::floor(tree.position.x / kTreePatch));
+        const int patchZ = int(std::floor(tree.position.z / kTreePatch));
+        const std::pair<int, int> patch(patchX, patchZ);
+        patches[patch].AddShape(ToJolt(tree.position), ToJolt(tree.rotation), shape);
+        ++treeColliders;
+    }
+    const float3 corner = entity.get<WorldTransform>().value.m_translation;
+    JPH::BodyInterface& bi = system->GetBodyInterface();
+    for (const auto& [patch, settings] : patches)
+    {
+        JPH::ShapeSettings::ShapeResult result = settings.Create(*temp);
+        if (!result.IsValid())
+        {
+            if (warnings)
+                warnings->push_back(SceneDocument::NameOf(entity) + ": some of its trees couldn't be made solid ("
+                    + std::string(result.GetError().c_str()) + ").");
+            continue;
+        }
+        JPH::BodyCreationSettings body(result.Get(), JPH::RVec3(corner.x, corner.y, corner.z), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Static, Layers::kFixed);
+        body.mUserData = entity.id();
+        body.mFriction = 0.6f;
+        const JPH::BodyID id = bi.CreateAndAddBody(body, JPH::EActivation::DontActivate);
+        if (!id.IsInvalid())
+            record.trees.push_back(id);
+    }
+    cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (skipped && warnings)
+        warnings->push_back(SceneDocument::NameOf(entity) + ": its trees' trigger Colliders don't work yet (only solid ones do); "
+            "left out.");
+}
 
         // A Terrain's ground, as a height field over its samples (spec 02).
-        void AddTerrain(flecs::entity entity, const Terrain& terrain)
-        {
-            PhysicsSources::TerrainHeights heights;
-            if (!sources.terrain || !sources.terrain(entity.id(), heights) || !heights.heights || heights.resolution < 2)
-                return;
-            const int n = heights.resolution;
-            JPH::HeightFieldShapeSettings settings(heights.heights, JPH::Vec3::sZero(),
-                JPH::Vec3(heights.width / float(n - 1), 1.f, heights.length / float(n - 1)), uint32_t(n));
-            settings.mBlockSize = 4;
-            settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.005f);   // within 5 mm of the drawn ground
-            const auto start = std::chrono::steady_clock::now();
-            JPH::ShapeSettings::ShapeResult result = settings.Create();
-            cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            if (!result.IsValid())
-            {
-                if (warnings)
-                    warnings->push_back(SceneDocument::NameOf(entity) + ": its ground couldn't be made solid (" + std::string(result.GetError().c_str()) + ").");
-                return;
-            }
-            const Placement at = WorldPlacement(entity);
-            JPH::BodyCreationSettings body(result.Get(), JPH::RVec3(at.position.x, at.position.y, at.position.z), ToJolt(at.rotation),
-                JPH::EMotionType::Static, Layers::kFixed);
-            body.mUserData = entity.id();
-            body.mFriction = 0.7f;
-            const JPH::BodyID id = system->GetBodyInterface().CreateAndAddBody(body, JPH::EActivation::DontActivate);
-            if (id.IsInvalid())
-                return;
-            Body record;
-            record.id = id;
-            record.seen = true;
-            record.placedAt = entity.get<WorldTransform>().value;
-            record.terrain = true;
-            AddTrees(entity, record);
-            bodies[entity.id()] = record;
-            (void)terrain;
-        }
+void AddTerrain(flecs::entity entity, const Terrain& terrain)
+{
+    PhysicsSources::TerrainHeights heights;
+    if (!sources.terrain || !sources.terrain(entity.id(), heights) || !heights.heights || heights.resolution < 2)
+        return;
+    const int n = heights.resolution;
+    JPH::HeightFieldShapeSettings settings(heights.heights, JPH::Vec3::sZero(),
+        JPH::Vec3(heights.width / float(n - 1), 1.f, heights.length / float(n - 1)), uint32_t(n));
+    settings.mBlockSize = 4;
+    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.005f);   // within 5 mm of the drawn ground
+    const auto start = std::chrono::steady_clock::now();
+    JPH::ShapeSettings::ShapeResult result = settings.Create();
+    cookMilliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!result.IsValid())
+    {
+        if (warnings)
+            warnings->push_back(SceneDocument::NameOf(entity) + ": its ground couldn't be made solid (" + std::string(result.GetError().c_str()) + ").");
+        return;
+    }
+    const Placement at = WorldPlacement(entity);
+    JPH::BodyCreationSettings body(result.Get(), JPH::RVec3(at.position.x, at.position.y, at.position.z), ToJolt(at.rotation),
+        JPH::EMotionType::Static, Layers::kFixed);
+    body.mUserData = entity.id();
+    body.mFriction = 0.7f;
+    const JPH::BodyID id = system->GetBodyInterface().CreateAndAddBody(body, JPH::EActivation::DontActivate);
+    if (id.IsInvalid())
+        return;
+    Body record;
+    record.id = id;
+    record.seen = true;
+    record.placedAt = entity.get<WorldTransform>().value;
+    record.terrain = true;
+    AddTrees(entity, record);
+    bodies[entity.id()] = record;
+    (void)terrain;
+}
 
         void AddCharacter(flecs::entity entity, const Character& settings)
         {
@@ -690,88 +720,90 @@ namespace ray
             }
         }
 
-        void AddBody(flecs::entity entity, const Collider& collider)
-        {
-            if (const Character* character = entity.try_get<Character>(); character && character->present)
-            {
-                // (Its capsule is its shape: a Collider beside it would be a second body in its way.)
-                Body none;
-                none.seen = true;
-                none.failed = true;
-                bodies[entity.id()] = none;
-                if (warnings)
-                    warnings->push_back(SceneDocument::NameOf(entity) + " has a Character and a Collider: the Character's capsule "
-                        "is its shape, so the Collider is left out (remove it, or put it on a part).");
-                return;
-            }
-            const Rigidbody* rigidbody = entity.try_get<Rigidbody>();
-            if (rigidbody && !rigidbody->present)
-                rigidbody = nullptr;
-            const Placement at = WorldPlacement(entity);
-            const bool moving = rigidbody && rigidbody->motion == Rigidbody::Motion::Moving;
-            const bool kinematic = rigidbody && rigidbody->motion == Rigidbody::Motion::MovedByCode;
-            const JPH::ShapeRefC shape = MakeShape(entity, collider, at.scale, moving);
-            if (!shape)
-            {
-                // (Tried once: no body, and no second warning every frame.)
-                Body none;
-                none.seen = true;
-                none.failed = true;
-                bodies[entity.id()] = none;
-                return;
-            }
-            JPH::BodyCreationSettings settings(shape, JPH::RVec3(at.position.x, at.position.y, at.position.z), ToJolt(at.rotation),
-                moving ? JPH::EMotionType::Dynamic : kinematic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
-                rigidbody ? Layers::kMoving : Layers::kFixed);
-            settings.mIsSensor = collider.trigger;
-            settings.mUserData = entity.id();
-            if (rigidbody)
-            {
-                // Swept between steps, so a small fast thing (a ball dropped from high up) can't pass
-                // through a floor or a wall between two steps. Costs a little per moving body.
-                if (moving)
-                    settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-                settings.mFriction = rigidbody->friction;
-                settings.mRestitution = rigidbody->bounciness;
-                settings.mLinearDamping = rigidbody->damping;
-                settings.mAngularDamping = rigidbody->damping;
-                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-                settings.mMassPropertiesOverride.mMass = std::max(rigidbody->mass, 0.001f);
-            }
-            JPH::BodyInterface& bi = system->GetBodyInterface();
-            const JPH::BodyID id = bi.CreateAndAddBody(settings, rigidbody ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-            if (id.IsInvalid())
-                return;   // (the most bodies a world takes: past that, nothing more collides)
-            Body body;
-            body.id = id;
-            body.moving = moving;
-            body.kinematic = kinematic;
-            body.seen = true;
-            body.previousPosition = body.currentPosition = settings.mPosition;
-            body.previousRotation = body.currentRotation = settings.mRotation;
-            body.placedAt = entity.get<WorldTransform>().value;
-            bodies[entity.id()] = body;
-            NoteFixed(id);
-        }
+void AddBody(flecs::entity entity, const Collider& collider)
+{
+    if (const Character* character = entity.try_get<Character>(); character && character->present)
+    {
+        // (Its capsule is its shape: a Collider beside it would be a second body in its way.)
+        Body none;
+        none.seen = true;
+        none.failed = true;
+        bodies[entity.id()] = none;
+        if (warnings)
+            warnings->push_back(SceneDocument::NameOf(entity) + " has a Character and a Collider: the Character's capsule "
+                "is its shape, so the Collider is left out (remove it, or put it on a part).");
+        return;
+    }
+    const Rigidbody* rigidbody = entity.try_get<Rigidbody>();
+    if (rigidbody && !rigidbody->present)
+        rigidbody = nullptr;
+    const Placement at = WorldPlacement(entity);
+    const bool moving = rigidbody && rigidbody->motion == Rigidbody::Motion::Moving;
+    const bool kinematic = rigidbody && rigidbody->motion == Rigidbody::Motion::MovedByCode;
+    const JPH::ShapeRefC shape = MakeShape(entity, collider, at.scale, moving);
+    if (!shape)
+    {
+        // (Tried once: no body, and no second warning every frame.)
+        Body none;
+        none.seen = true;
+        none.failed = true;
+        bodies[entity.id()] = none;
+        return;
+    }
+    JPH::BodyCreationSettings settings(shape, JPH::RVec3(at.position.x, at.position.y, at.position.z), ToJolt(at.rotation),
+        moving ? JPH::EMotionType::Dynamic : kinematic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+        rigidbody ? Layers::kMoving : Layers::kFixed);
+    settings.mIsSensor = collider.trigger;
+    settings.mUserData = entity.id();
+    if (rigidbody)
+    {
+        // Swept between steps, so a small fast thing (a ball dropped from high up) can't pass
+        // through a floor or a wall between two steps. Costs a little per moving body.
+        if (moving)
+            settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        settings.mFriction = rigidbody->friction;
+        settings.mRestitution = rigidbody->bounciness;
+        settings.mLinearDamping = rigidbody->damping;
+        settings.mAngularDamping = rigidbody->damping;
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = std::max(rigidbody->mass, 0.001f);
+    }
+    JPH::BodyInterface& bi = system->GetBodyInterface();
+    const JPH::BodyID id = bi.CreateAndAddBody(settings, rigidbody ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+    if (id.IsInvalid())
+        return;   // (the most bodies a world takes: past that, nothing more collides)
+    Body body;
+    body.id = id;
+    body.moving = moving;
+    body.kinematic = kinematic;
+    body.seen = true;
+    body.previousPosition = body.currentPosition = settings.mPosition;
+    body.previousRotation = body.currentRotation = settings.mRotation;
+    body.placedAt = entity.get<WorldTransform>().value;
+    bodies[entity.id()] = body;
+    NoteFixed(id);
+}
 
-        void RemoveBody(const Body& body)
-        {
-            if (body.failed)
-                return;
-            JPH::BodyInterface& bi = system->GetBodyInterface();
-            NoteFixed(body.id);
-            for (const JPH::BodyID& tree : body.trees)
-                NoteFixed(tree);
-            ForgetContacts(body.id);
-            bi.RemoveBody(body.id);
-            bi.DestroyBody(body.id);
-            for (const JPH::BodyID& tree : body.trees)
-            {
-                ForgetContacts(tree);
-                bi.RemoveBody(tree);
-                bi.DestroyBody(tree);
-            }
-        }
+void RemoveBody(const Body& body)
+{
+    if (body.failed)
+        return;
+    JPH::BodyInterface& bi = system->GetBodyInterface();
+    NoteFixed(body.id);
+    const auto& trees = body.trees;
+    size_t numTrees = trees.size();
+    for (size_t i = 0; i < numTrees; ++i)
+        NoteFixed(trees[i]);
+    ForgetContacts(body.id);
+    bi.RemoveBody(body.id);
+    bi.DestroyBody(body.id);
+    for (size_t i = 0; i < numTrees; ++i)
+    {
+        ForgetContacts(trees[i]);
+        bi.RemoveBody(trees[i]);
+        bi.DestroyBody(trees[i]);
+    }
+}
     };
 
     PhysicsWorld::PhysicsWorld() = default;
@@ -1067,41 +1099,41 @@ namespace ray
         return Raycast(from, direction, maxDistance, hit, QueryFilter());
     }
 
-    bool PhysicsWorld::SphereCast(const float3& from, const float3& direction, float radius, float maxDistance, RayHit& hit,
-        const QueryFilter& filter) const
-    {
-        if (!m_impl || !(maxDistance > 0.f) || !std::isfinite(maxDistance) || !all(isfinite(direction)) || !(radius > 0.f)
-            || !all(isfinite(from)))
-            return false;
-        const float length = donut::math::length(direction);
-        if (length < 1e-12f)
-            return false;
-        const Impl& impl = *m_impl;
-        const JPH::SphereShape sphere(radius);
-        sphere.SetEmbedded();
-        const JPH::RVec3 start(from.x, from.y, from.z);
-        const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(start),
-            ToJolt(direction / length * maxDistance));
-        JPH::ShapeCastSettings settings;
-        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
-        settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
-        // Every hit, the nearest kept: those it starts already touching (at 0) are passed over, as a ray's are.
-        JPH::AllHitCollisionCollector<JPH::CastShapeCollector> all;
-        const QueryBodies bodies(filter);
-        impl.system->GetNarrowPhaseQuery().CastShape(cast, settings, start, all, {}, {}, bodies);
-        const JPH::ShapeCastResult* nearest = nullptr;
-        for (const JPH::ShapeCastResult& result : all.mHits)
-            if (result.mFraction > 0.f && (!nearest || result.mFraction < nearest->mFraction))
-                nearest = &result;
-        if (!nearest)
-            return false;
-        hit.object = flecs::entity_t(impl.system->GetBodyInterface().GetUserData(nearest->mBodyID2));
-        hit.point = FromJolt(JPH::Vec3(start + nearest->mContactPointOn2));
-        const JPH::Vec3 axis = nearest->mPenetrationAxis;
-        hit.normal = axis.LengthSq() > 0.f ? FromJolt(-axis.Normalized()) : -direction / length;
-        hit.distance = nearest->mFraction * maxDistance;
-        return true;
-    }
+bool PhysicsWorld::SphereCast(const float3& from, const float3& direction, float radius, float maxDistance, RayHit& hit,
+    const QueryFilter& filter) const
+{
+    if (!m_impl || !(maxDistance > 0.f) || !std::isfinite(maxDistance) || !all(isfinite(direction)) || !(radius > 0.f)
+        || !all(isfinite(from)))
+        return false;
+    const float length = donut::math::length(direction);
+    if (length < 1e-12f)
+        return false;
+    const Impl& impl = *m_impl;
+    const JPH::SphereShape sphere(radius);
+    sphere.SetEmbedded();
+    const JPH::RVec3 start(from.x, from.y, from.z);
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(start),
+        ToJolt(direction / length * maxDistance));
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+    // Every hit, the nearest kept: those it starts already touching (at 0) are passed over, as a ray's are.
+    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> all;
+    const QueryBodies bodies(filter);
+    impl.system->GetNarrowPhaseQuery().CastShape(cast, settings, start, all, {}, {}, bodies);
+    const JPH::ShapeCastResult* nearest = nullptr;
+    for (const JPH::ShapeCastResult& result : all.mHits)
+        if (result.mFraction > 0.f && (!nearest || result.mFraction < nearest->mFraction))
+            nearest = &result;
+    if (!nearest)
+        return false;
+    hit.object = flecs::entity_t(impl.system->GetBodyInterface().GetUserData(nearest->mBodyID2));
+    hit.point = FromJolt(JPH::Vec3(start + nearest->mContactPointOn2));
+    const JPH::Vec3 axis = nearest->mPenetrationAxis;
+    hit.normal = axis.LengthSq() > 0.f ? FromJolt(-axis.Normalized()) : -direction / length;
+    hit.distance = nearest->mFraction * maxDistance;
+    return true;
+}
 
     namespace
     {
@@ -1126,54 +1158,60 @@ namespace ray
         }
     }
 
-    bool PhysicsWorld::FixedBounds(float3& min, float3& max) const
+bool PhysicsWorld::FixedBounds(float3& min, float3& max) const
+{
+    if (!m_impl)
+        return false;
+    // Every fixed body (by its broad-phase layer, so a Terrain's trees too), triggers left out.
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> found;
+    const JPH::AABox everywhere(JPH::Vec3::sReplicate(-1e7f), JPH::Vec3::sReplicate(1e7f));
+    m_impl->system->GetBroadPhaseQuery().CollideAABox(everywhere, found, JPH::SpecifiedBroadPhaseLayerFilter(JPH::BroadPhaseLayer(0)));
+    JPH::AABox bounds;
+    const JPH::BodyLockInterfaceNoLock& locks = m_impl->system->GetBodyLockInterfaceNoLock();
+    for (const JPH::BodyID& id : found.mHits)
     {
-        if (!m_impl)
-            return false;
-        // Every fixed body (by its broad-phase layer, so a Terrain's trees too), triggers left out.
-        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> found;
-        const JPH::AABox everywhere(JPH::Vec3::sReplicate(-1e7f), JPH::Vec3::sReplicate(1e7f));
-        m_impl->system->GetBroadPhaseQuery().CollideAABox(everywhere, found, JPH::SpecifiedBroadPhaseLayerFilter(JPH::BroadPhaseLayer(0)));
-        JPH::AABox bounds;
-        const JPH::BodyLockInterfaceNoLock& locks = m_impl->system->GetBodyLockInterfaceNoLock();
-        for (const JPH::BodyID& id : found.mHits)
-        {
-            JPH::BodyLockRead lock(locks, id);
-            if (lock.Succeeded() && !lock.GetBody().IsSensor())
-                bounds.Encapsulate(lock.GetBody().GetWorldSpaceBounds());
-        }
-        if (!bounds.IsValid())
-            return false;
-        min = float3(bounds.mMin.GetX(), bounds.mMin.GetY(), bounds.mMin.GetZ());
-        max = float3(bounds.mMax.GetX(), bounds.mMax.GetY(), bounds.mMax.GetZ());
-        return true;
+        JPH::BodyLockRead lock(locks, id);
+        if (!lock.Succeeded())
+            continue;
+        if (!lock.GetBody().IsSensor())
+            bounds.Encapsulate(lock.GetBody().GetWorldSpaceBounds());
     }
+    if (!bounds.IsValid())
+        return false;
+    min = float3(bounds.mMin.GetX(), bounds.mMin.GetY(), bounds.mMin.GetZ());
+    max = float3(bounds.mMax.GetX(), bounds.mMax.GetY(), bounds.mMax.GetZ());
+    return true;
+}
 
     std::vector<PhysicsWorld::Box> PhysicsWorld::TakeFixedChanges()
     {
         return m_impl ? std::exchange(m_impl->fixedChanged, {}) : std::vector<Box>();
     }
 
-    void PhysicsWorld::MovingBodies(const float3& min, const float3& max, std::vector<MovingBody>& out) const
+void PhysicsWorld::MovingBodies(const float3& min, const float3& max, std::vector<MovingBody>& out) const
+{
+    if (!m_impl)
+        return;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> found;
+    const JPH::AABox box(JPH::Vec3(min.x, min.y, min.z), JPH::Vec3(max.x, max.y, max.z));
+    m_impl->system->GetBroadPhaseQuery().CollideAABox(box, found, JPH::SpecifiedBroadPhaseLayerFilter(JPH::BroadPhaseLayer(1)));
+    const JPH::BodyLockInterfaceNoLock& locks = m_impl->system->GetBodyLockInterfaceNoLock();
+    for (const JPH::BodyID& id : found.mHits)
     {
-        if (!m_impl)
-            return;
-        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> found;
-        const JPH::AABox box(JPH::Vec3(min.x, min.y, min.z), JPH::Vec3(max.x, max.y, max.z));
-        m_impl->system->GetBroadPhaseQuery().CollideAABox(box, found, JPH::SpecifiedBroadPhaseLayerFilter(JPH::BroadPhaseLayer(1)));
-        const JPH::BodyLockInterfaceNoLock& locks = m_impl->system->GetBodyLockInterfaceNoLock();
-        for (const JPH::BodyID& id : found.mHits)
-        {
-            JPH::BodyLockRead lock(locks, id);
-            if (!lock.Succeeded() || lock.GetBody().IsSensor() || lock.GetBody().GetUserData() == 0)
-                continue;
-            const JPH::Body& body = lock.GetBody();
-            const JPH::AABox& around = body.GetWorldSpaceBounds();
-            const JPH::Vec3 velocity = body.IsStatic() ? JPH::Vec3::sZero() : body.GetLinearVelocity();
-            out.push_back({ flecs::entity_t(body.GetUserData()), float3(around.mMin.GetX(), around.mMin.GetY(), around.mMin.GetZ()),
-                float3(around.mMax.GetX(), around.mMax.GetY(), around.mMax.GetZ()), float3(velocity.GetX(), velocity.GetY(), velocity.GetZ()) });
-        }
+        JPH::BodyLockRead lock(locks, id);
+        if (!lock.Succeeded() || lock.GetBody().IsSensor() || lock.GetBody().GetUserData() == 0)
+            continue;
+        const JPH::Body& body = lock.GetBody();
+        const JPH::AABox& around = body.GetWorldSpaceBounds();
+        JPH::Vec3 velocity;
+        if (body.IsStatic())
+            velocity = JPH::Vec3::sZero();
+        else
+            velocity = body.GetLinearVelocity();
+        out.push_back({ flecs::entity_t(body.GetUserData()), float3(around.mMin.GetX(), around.mMin.GetY(), around.mMin.GetZ()),
+            float3(around.mMax.GetX(), around.mMax.GetY(), around.mMax.GetZ()), float3(velocity.GetX(), velocity.GetY(), velocity.GetZ()) });
     }
+}
 
     void PhysicsWorld::FixedTriangles(const float3& min, const float3& max, std::vector<float3>& out) const
     {
@@ -1213,48 +1251,51 @@ namespace ray
         return Overlapping(*m_impl->system, sphere, JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z)), filter);
     }
 
-    std::vector<flecs::entity_t> PhysicsWorld::OverlapBox(const float3& center, const float3& halfExtents, const quat& rotation,
-        const QueryFilter& filter) const
-    {
-        if (!m_impl || !all(isfinite(center)) || !all(isfinite(halfExtents)) || !(halfExtents.x > 0.f && halfExtents.y > 0.f && halfExtents.z > 0.f))
-            return {};
-        const JPH::BoxShape box(ToJolt(halfExtents), 0.f);   // (no rounded corners: exactly the box asked for)
-        box.SetEmbedded();
-        const JPH::Quat turn = ToJolt(normalize(rotation));
-        return Overlapping(*m_impl->system, box, JPH::RMat44::sRotationTranslation(turn, JPH::RVec3(center.x, center.y, center.z)), filter);
-    }
+std::vector<flecs::entity_t> PhysicsWorld::OverlapBox(const float3& center, const float3& halfExtents, const quat& rotation,
+    const QueryFilter& filter) const
+{
+    if (!m_impl || !all(isfinite(center)) || !all(isfinite(halfExtents)) || !(halfExtents.x > 0.f && halfExtents.y > 0.f && halfExtents.z > 0.f))
+        return {};
+    
+    const JPH::Vec3 joltHalfExtents = ToJolt(halfExtents);
+    const JPH::BoxShape box(joltHalfExtents, 0.f);   // (no rounded corners: exactly the box asked for)
+    box.SetEmbedded();
+    
+    const JPH::Quat turn = ToJolt(normalize(rotation));
+    return Overlapping(*m_impl->system, box, JPH::RMat44::sRotationTranslation(turn, JPH::RVec3(center.x, center.y, center.z)), filter);
+}
 
-    bool PhysicsWorld::Raycast(const float3& from, const float3& direction, float maxDistance, RayHit& hit, const QueryFilter& filter) const
-    {
-        if (!m_impl || !(maxDistance > 0.f) || !std::isfinite(maxDistance) || !all(isfinite(direction)))
-            return false;
-        const float length = donut::math::length(direction);
-        if (length < 1e-12f)
-            return false;
-        const Impl& impl = *m_impl;
-        const JPH::RRayCast ray(JPH::RVec3(from.x, from.y, from.z), ToJolt(direction / length * maxDistance));
-        // A ray that starts inside a shape doesn't hit it (a crate casting from its own centre sees
-        // past itself), and triangles are hit from their front only.
-        JPH::RayCastSettings settings;
-        settings.mTreatConvexAsSolid = false;
-        settings.SetBackFaceMode(JPH::EBackFaceMode::IgnoreBackFaces);
-        JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> closest;
-        const QueryBodies bodies(filter);
-        impl.system->GetNarrowPhaseQuery().CastRay(ray, settings, closest, {}, {}, bodies);
-        if (!closest.HadHit())
-            return false;
-        const JPH::RayCastResult& result = closest.mHit;
-        const JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
-        const JPH::BodyLockRead lock(impl.system->GetBodyLockInterface(), result.mBodyID);
-        if (!lock.Succeeded())
-            return false;
-        const JPH::Body& body = lock.GetBody();
-        hit.object = flecs::entity_t(body.GetUserData());
-        hit.point = FromJolt(JPH::Vec3(point));
-        hit.normal = FromJolt(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
-        hit.distance = result.mFraction * maxDistance;
-        return true;
-    }
+bool PhysicsWorld::Raycast(const float3& from, const float3& direction, float maxDistance, RayHit& hit, const QueryFilter& filter) const
+{
+    if (!m_impl || !(maxDistance > 0.f) || !std::isfinite(maxDistance) || !all(isfinite(direction)))
+        return false;
+    const float length = donut::math::length(direction);
+    if (length < 1e-12f)
+        return false;
+    const Impl& impl = *m_impl;
+    const JPH::RRayCast ray(JPH::RVec3(from.x, from.y, from.z), ToJolt(direction / length * maxDistance));
+    // A ray that starts inside a shape doesn't hit it (a crate casting from its own centre sees
+    // past itself), and triangles are hit from their front only.
+    JPH::RayCastSettings settings;
+    settings.mTreatConvexAsSolid = false;
+    settings.SetBackFaceMode(JPH::EBackFaceMode::IgnoreBackFaces);
+    JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> closest;
+    const QueryBodies bodies(filter);
+    impl.system->GetNarrowPhaseQuery().CastRay(ray, settings, closest, {}, {}, bodies);
+    if (!closest.HadHit())
+        return false;
+    const JPH::RayCastResult& result = closest.mHit;
+    const JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
+    const JPH::BodyLockRead lock(impl.system->GetBodyLockInterface(), result.mBodyID);
+    if (!lock.Succeeded())
+        return false;
+    const JPH::Body& body = lock.GetBody();
+    hit.object = flecs::entity_t(body.GetUserData());
+    hit.point = FromJolt(JPH::Vec3(point));
+    hit.normal = FromJolt(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
+    hit.distance = result.mFraction * maxDistance;
+    return true;
+}
 
     bool PhysicsWorld::HasBody(flecs::entity_t entity) const
     {
@@ -1275,54 +1316,55 @@ namespace ray
         return true;
     }
 
-    void PhysicsWorld::ApplyRigidbodySettings(flecs::entity_t entity, const Rigidbody& rigidbody)
+void PhysicsWorld::ApplyRigidbodySettings(flecs::entity_t entity, const Rigidbody& rigidbody)
+{
+    if (!m_impl)
+        return;
+    const auto found = m_impl->bodies.find(entity);
+    if (found == m_impl->bodies.end() || found->second.failed)
+        return;
+    JPH::BodyInterface& bi = m_impl->system->GetBodyInterface();
+    const JPH::BodyID id = found->second.id;
+    bi.SetFriction(id, rigidbody.friction);
+    bi.SetRestitution(id, rigidbody.bounciness);
+    const bool moving = found->second.moving;
+    if (moving)
     {
-        if (!m_impl)
-            return;
-        const auto found = m_impl->bodies.find(entity);
-        if (found == m_impl->bodies.end() || found->second.failed)
-            return;
-        JPH::BodyInterface& bi = m_impl->system->GetBodyInterface();
-        const JPH::BodyID id = found->second.id;
-        bi.SetFriction(id, rigidbody.friction);
-        bi.SetRestitution(id, rigidbody.bounciness);
-        if (found->second.moving)
-        {
-            // (Its mass and damping are its motion's: locked while changed.)
-            JPH::BodyLockWrite lock(m_impl->system->GetBodyLockInterface(), id);
-            if (lock.Succeeded())
-                if (JPH::MotionProperties* motion = lock.GetBody().GetMotionProperties())
-                {
-                    motion->ScaleToMass(std::max(rigidbody.mass, 0.001f));
-                    motion->SetLinearDamping(rigidbody.damping);
-                    motion->SetAngularDamping(rigidbody.damping);
-                }
-        }
-        if (found->second.moving)
-            bi.ActivateBody(id);
+        // (Its mass and damping are its motion's: locked while changed.)
+        JPH::BodyLockWrite lock(m_impl->system->GetBodyLockInterface(), id);
+        if (lock.Succeeded())
+            if (JPH::MotionProperties* motion = lock.GetBody().GetMotionProperties())
+            {
+                motion->ScaleToMass(std::max(rigidbody.mass, 0.001f));
+                motion->SetLinearDamping(rigidbody.damping);
+                motion->SetAngularDamping(rigidbody.damping);
+            }
     }
+    if (moving)
+        bi.ActivateBody(id);
+}
 
-    void PhysicsWorld::SetVelocity(flecs::entity_t entity, const float3& velocity)
-    {
-        if (!m_impl || !all(isfinite(velocity)))
-            return;
-        const auto found = m_impl->bodies.find(entity);
-        if (found == m_impl->bodies.end() || !found->second.moving)
-            return;   // (Moved By Code goes where its Transform says)
-        JPH::BodyInterface& bi = m_impl->system->GetBodyInterface();
-        bi.SetLinearVelocity(found->second.id, ToJolt(velocity));
-        bi.ActivateBody(found->second.id);
-    }
+void PhysicsWorld::SetVelocity(flecs::entity_t entity, const float3& velocity)
+{
+    if (!m_impl || !all(isfinite(velocity)))
+        return;
+    const auto found = m_impl->bodies.find(entity);
+    if (found == m_impl->bodies.end() || !found->second.moving)
+        return;   // (Moved By Code goes where its Transform says)
+    JPH::BodyInterface& bi = m_impl->system->GetBodyInterface();
+    bi.SetLinearVelocity(found->second.id, ToJolt(velocity));
+    bi.ActivateBody(found->second.id);
+}
 
-    void PhysicsWorld::AddImpulse(flecs::entity_t entity, const float3& impulse)
-    {
-        if (!m_impl || !all(isfinite(impulse)))
-            return;
-        const auto found = m_impl->bodies.find(entity);
-        if (found == m_impl->bodies.end() || !found->second.moving)
-            return;
-        m_impl->system->GetBodyInterface().AddImpulse(found->second.id, ToJolt(impulse));   // (wakes it)
-    }
+void PhysicsWorld::AddImpulse(flecs::entity_t entity, const float3& impulse)
+{
+    if (!m_impl || !all(isfinite(impulse)))
+        return;
+    const auto found = m_impl->bodies.find(entity);
+    if (found == m_impl->bodies.end() || !found->second.moving)
+        return;
+    m_impl->system->GetBodyInterface().AddImpulse(found->second.id, ToJolt(impulse));   // (wakes it)
+}
 
     bool PhysicsWorld::HasCharacter(flecs::entity_t entity) const
     {
@@ -1337,16 +1379,16 @@ namespace ray
             found->second.desired = velocity;
     }
 
-    bool PhysicsWorld::AddCharacterMotion(flecs::entity_t entity, const float3& distance)
-    {
-        if (!m_impl || !all(isfinite(distance)))
-            return false;
-        const auto found = m_impl->characters.find(entity);
-        if (found == m_impl->characters.end())
-            return false;
-        found->second.extra += distance;
-        return true;
-    }
+bool PhysicsWorld::AddCharacterMotion(flecs::entity_t entity, const float3& distance)
+{
+    if (!m_impl || !all(isfinite(distance)))
+        return false;
+    const auto found = m_impl->characters.find(entity);
+    if (found == m_impl->characters.end())
+        return false;
+    found->second.extra += distance;
+    return true;
+}
 
     bool PhysicsWorld::CharacterState(flecs::entity_t entity, float3& velocity, bool& grounded) const
     {
