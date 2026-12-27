@@ -230,11 +230,11 @@ int32_t Denoise(const RayDenoiserFrame* f) {
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_sPipe);
-    const int32_t steps[3] = { 1, 2, 4 };
-    VkImageView srcs[3] = { g_view[curr], g_view[2], g_view[prev] };
-    VkImageView dsts[3] = { g_view[2], g_view[prev], (VkImageView)f->output.view };
+    const int32_t steps[2] = { 1, 2 };
+    VkImageView srcs[2] = { g_view[curr], g_view[2] };
+    VkImageView dsts[2] = { g_view[2], (VkImageView)f->output.view };
 
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < 2; ++pass) {
         VkImageView sv[7] = {
             srcs[pass], (VkImageView)f->diffuseAlbedo.view,
             (VkImageView)f->specularAlbedo.view, (VkImageView)f->normalRoughness.view,
@@ -249,11 +249,11 @@ int32_t Denoise(const RayDenoiserFrame* f) {
         }
         vkUpdateDescriptorSets(g_dev, 7, sw, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_sPLay, 0, 1, &g_sSet[slot][pass], 0, nullptr);
-        struct { uint32_t w, h; int32_t st; uint32_t fin; } sp{ w, h, steps[pass], pass == 2 ? 1u : 0u };
+        struct { uint32_t w, h; int32_t st; uint32_t fin; } sp{ w, h, steps[pass], pass == 1 ? 1u : 0u };
         vkCmdPushConstants(cmd, g_sPLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, &sp);
         vkCmdDispatch(cmd, (w + 15) / 16, (h + 15) / 16, 1);
 
-        if (pass < 2) {
+        if (pass < 1) {
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         }
     }

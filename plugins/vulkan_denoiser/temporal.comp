@@ -9,43 +9,71 @@ layout(set = 0, binding = 5, rg16f)   uniform readonly image2D uMotion;
 layout(set = 0, binding = 6, rgba16f) uniform readonly image2D uHistoryIn;
 layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D uHistoryOut;
 layout(push_constant) uniform Constants { uint width; uint height; uint reset; float blendMax; } pc;
-vec3 Sanitize(vec3 c) { return clamp(mix(c, vec3(0.0), bvec3(isnan(c.x)||isinf(c.x), isnan(c.y)||isinf(c.y), isnan(c.z)||isinf(c.z))), vec3(0.0), vec3(65000.0)); }
+
+vec3 Sanitize(vec3 c) {
+    return clamp(mix(c, vec3(0.0), bvec3(isnan(c.x)||isinf(c.x), isnan(c.y)||isinf(c.y), isnan(c.z)||isinf(c.z))), vec3(0.0), vec3(65000.0));
+}
+
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
+
     vec3 col = Sanitize(imageLoad(uColor, px).rgb);
     vec3 albedo = max(imageLoad(uDiffAlbedo, px).rgb + imageLoad(uSpecAlbedo, px).rgb, vec3(0.04));
     vec3 demod = col / albedo;
-    vec3 m1 = vec3(0.0), m2 = vec3(0.0);
-    for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-        ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), ivec2(int(pc.width) - 1, int(pc.height) - 1));
-        vec3 qd = Sanitize(imageLoad(uColor, q).rgb) / max(imageLoad(uDiffAlbedo, q).rgb + imageLoad(uSpecAlbedo, q).rgb, vec3(0.04));
-        m1 += qd; m2 += qd * qd;
-    }
-    vec3 mean = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
-    demod = clamp(demod, max(vec3(0.0), mean - 2.0 * sigma), mean + 2.0 * sigma);
 
+    float currZ = imageLoad(uDepth, px).r;
     vec3 currN = imageLoad(uNormalRough, px).xyz;
     bool hasN = length(currN) > 0.1;
-    vec2 motion = imageLoad(uMotion, px).xy;
-    vec3 result = demod; float historyLen = 1.0;
-    float effectiveMax = mix(10.0, 3.0, clamp(length(motion) / 12.0, 0.0, 1.0));
 
-    if (pc.reset == 0u) {
+    // 3x3 varianssirajaus vain samalla pinnalla (ei vuoda reunojen yli)
+    vec3 m1 = demod, m2 = demod * demod;
+    float count = 1.0;
+    float zTol = max(currZ * 0.03, 0.02);
+    for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+        if (dx == 0 && dy == 0) continue;
+        ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), ivec2(int(pc.width) - 1, int(pc.height) - 1));
+        float qZ = imageLoad(uDepth, q).r;
+        if (currZ > 0.0 && (qZ <= 0.0 || abs(currZ - qZ) > zTol)) continue;
+        vec3 qd = Sanitize(imageLoad(uColor, q).rgb) / max(imageLoad(uDiffAlbedo, q).rgb + imageLoad(uSpecAlbedo, q).rgb, vec3(0.04));
+        m1 += qd; m2 += qd * qd; count += 1.0;
+    }
+    vec3 mean = m1 / count;
+    vec3 sigma = sqrt(max(m2 / count - mean * mean, vec3(0.0)));
+    demod = clamp(demod, max(vec3(0.0), mean - 2.2 * sigma), mean + 2.2 * sigma);
+
+    vec2 motion = imageLoad(uMotion, px).xy;
+    vec3 result = demod;
+    float historyLen = 1.0;
+    float effectiveMax = mix(12.0, 3.0, clamp(length(motion) / 10.0, 0.0, 1.0));
+
+    if (pc.reset == 0u && currZ > 0.0) {
         vec2 prevPos = vec2(px) + 0.5 + motion;
-        ivec2 p0 = ivec2(floor(prevPos - 0.5)); vec2 f = fract(prevPos - 0.5);
-        vec3 histSum = vec3(0.0); float histLenSum = 0.0, wSum = 0.0;
+        ivec2 p0 = ivec2(floor(prevPos - 0.5));
+        vec2 f = fract(prevPos - 0.5);
+        // Terävämpi subpikselipainotus estää bilineaarisen pehmennyksen
+        vec2 sf = smoothstep(0.15, 0.85, f);
+
+        vec3 histSum = vec3(0.0);
+        float histLenSum = 0.0, wSum = 0.0;
         for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
             ivec2 sp = p0 + ivec2(i, j);
             if (sp.x < 0 || sp.y < 0 || sp.x >= int(pc.width) || sp.y >= int(pc.height)) continue;
+            float spZ = imageLoad(uDepth, sp).r;
+            if (spZ <= 0.0 || abs(currZ - spZ) > zTol * 1.5) continue;
             vec3 spN = imageLoad(uNormalRough, sp).xyz;
-            if (hasN && length(spN) > 0.1 && dot(currN, spN) < 0.75) continue;
-            float bw = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+            if (hasN && length(spN) > 0.1 && dot(currN, spN) < 0.85) continue;
+
+            float bw = (i == 0 ? 1.0 - sf.x : sf.x) * (j == 0 ? 1.0 - sf.y : sf.y);
             vec4 h = imageLoad(uHistoryIn, sp);
-            if (h.a > 0.5) { histSum += Sanitize(h.rgb) * bw; histLenSum += h.a * bw; wSum += bw; }
+            if (h.a > 0.5) {
+                histSum += Sanitize(h.rgb) * bw;
+                histLenSum += h.a * bw;
+                wSum += bw;
+            }
         }
-        if (wSum > 0.1) {
-            vec3 clampedHist = clamp(histSum / wSum, max(vec3(0.0), mean - 1.6 * sigma), mean + 1.6 * sigma);
+        if (wSum > 0.05) {
+            vec3 clampedHist = clamp(histSum / wSum, max(vec3(0.0), mean - 1.5 * sigma), mean + 1.5 * sigma);
             historyLen = min(histLenSum / wSum + 1.0, effectiveMax);
             result = mix(clampedHist, demod, 1.0 / historyLen);
         }
