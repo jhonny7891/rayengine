@@ -163,401 +163,444 @@ namespace ray
             nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(shader::ParticleDrawConstants), "ParticleDrawConstants", 16));
     }
 
-    bool ParticlePass::CreatePipelines()
+bool ParticlePass::CreatePipelines()
+{
+    m_simulate = nullptr;
+    m_drawPipeline = nullptr;   // (made at the first draw, for its target's format)
+    nvrhi::ShaderHandle simulate = m_shaderFactory->CreateShader("rayengine/particles/Simulate.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+    if (!simulate)
+        return false;
+
+    nvrhi::ComputePipelineDesc desc;
+    desc.CS = simulate;
+    desc.bindingLayouts = { m_simulateLayout, m_bindlessLayout };
+    m_simulate = m_device->createComputePipeline(desc);
+
+    m_lightsPipeline = nullptr;
+    nvrhi::ShaderHandle lights = m_shaderFactory->CreateShader("rayengine/particles/Lights.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+    if (!lights)
+        return false;
+
+    desc.CS = lights;
+    desc.bindingLayouts = { m_lightsLayout };
+    m_lightsPipeline = m_device->createComputePipeline(desc);   // (optional: without it particles light nothing)
+
+    m_solidPipeline = nullptr;
+    nvrhi::ShaderHandle solid = m_shaderFactory->CreateShader("rayengine/particles/SolidInstances.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+    if (!solid)
+        return false;
+
+    desc.CS = solid;
+    desc.bindingLayouts = { m_solidLayout };
+    m_solidPipeline = m_device->createComputePipeline(desc);   // (optional: without it, no solid particles)
+
+    m_shapesPipeline = nullptr;
+    bool rayQuerySupported = m_device->queryFeatureSupport(nvrhi::Feature::RayQuery);
+    if (rayQuerySupported)
     {
-        m_simulate = nullptr;
-        m_drawPipeline = nullptr;   // (made at the first draw, for its target's format)
-        nvrhi::ShaderHandle simulate = m_shaderFactory->CreateShader("rayengine/particles/Simulate.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
-        if (simulate)
+        nvrhi::ShaderHandle shapes = m_shaderFactory->CreateShader("rayengine/particles/Shapes.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (shapes)
         {
-            nvrhi::ComputePipelineDesc desc;
-            desc.CS = simulate;
-            desc.bindingLayouts = { m_simulateLayout, m_bindlessLayout };
-            m_simulate = m_device->createComputePipeline(desc);
+            desc.CS = shapes;
+            desc.bindingLayouts = { m_shapesLayout };
+            m_shapesPipeline = m_device->createComputePipeline(desc);   // (optional: without it, none in mirrors)
         }
-        m_lightsPipeline = nullptr;
-        if (nvrhi::ShaderHandle lights = m_shaderFactory->CreateShader("rayengine/particles/Lights.hlsl", "main", nullptr, nvrhi::ShaderType::Compute))
-        {
-            nvrhi::ComputePipelineDesc desc;
-            desc.CS = lights;
-            desc.bindingLayouts = { m_lightsLayout };
-            m_lightsPipeline = m_device->createComputePipeline(desc);   // (optional: without it particles light nothing)
-        }
-        m_solidPipeline = nullptr;
-        if (nvrhi::ShaderHandle solid = m_shaderFactory->CreateShader("rayengine/particles/SolidInstances.hlsl", "main", nullptr, nvrhi::ShaderType::Compute))
-        {
-            nvrhi::ComputePipelineDesc desc;
-            desc.CS = solid;
-            desc.bindingLayouts = { m_solidLayout };
-            m_solidPipeline = m_device->createComputePipeline(desc);   // (optional: without it, no solid particles)
-        }
-        m_shapesPipeline = nullptr;
-        if (m_device->queryFeatureSupport(nvrhi::Feature::RayQuery))
-            if (nvrhi::ShaderHandle shapes = m_shaderFactory->CreateShader("rayengine/particles/Shapes.hlsl", "main", nullptr, nvrhi::ShaderType::Compute))
-            {
-                nvrhi::ComputePipelineDesc desc;
-                desc.CS = shapes;
-                desc.bindingLayouts = { m_shapesLayout };
-                m_shapesPipeline = m_device->createComputePipeline(desc);   // (optional: without it, none in mirrors)
-            }
-        m_vertex = m_shaderFactory->CreateShader("rayengine/particles/Draw.hlsl", "MainVS", nullptr, nvrhi::ShaderType::Vertex);
-        m_pixel = m_shaderFactory->CreateShader("rayengine/particles/Draw.hlsl", "MainPS", nullptr, nvrhi::ShaderType::Pixel);
-        return Ready();
     }
 
-    void ParticlePass::Grow(size_t emitters, size_t blocks)
+    m_vertex = m_shaderFactory->CreateShader("rayengine/particles/Draw.hlsl", "MainVS", nullptr, nvrhi::ShaderType::Vertex);
+    m_pixel = m_shaderFactory->CreateShader("rayengine/particles/Draw.hlsl", "MainPS", nullptr, nvrhi::ShaderType::Pixel);
+    return Ready();
+}
+
+void ParticlePass::Grow(size_t emitters, size_t blocks)
+{
+    bool changed = false;
+
+    if (!m_emitters)
     {
-        bool changed = false;
-        if (emitters > m_emitterRoom || !m_emitters)
-        {
-            m_emitterRoom = std::max<size_t>(std::max<size_t>(emitters, 16), m_emitterRoom * 2);
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_emitterRoom * sizeof(shader::ParticleEmitterData);
-            desc.structStride = sizeof(shader::ParticleEmitterData);
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            desc.debugName = "ParticleEmitters";
-            m_emitters = m_device->createBuffer(desc);
-            changed = true;
-        }
-        if (blocks > m_blockRoom || !m_blocks)
-        {
-            m_blockRoom = std::max<size_t>(std::max<size_t>(blocks, 17), m_blockRoom * 2);
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_blockRoom * sizeof(SurfaceBlock);
-            desc.canHaveRawViews = true;
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            desc.debugName = "ParticleShaderBlocks";
-            m_blocks = m_device->createBuffer(desc);
-            changed = true;
-        }
-        if (changed)
-            m_simulateSet = nullptr;
+        m_emitterRoom = std::max<size_t>(std::max<size_t>(emitters, 16), m_emitterRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_emitterRoom * sizeof(shader::ParticleEmitterData);
+        desc.structStride = sizeof(shader::ParticleEmitterData);
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleEmitters";
+        m_emitters = m_device->createBuffer(desc);
+        changed = true;
+    }
+    else if (emitters > m_emitterRoom)
+    {
+        m_emitterRoom = std::max<size_t>(std::max<size_t>(emitters, 16), m_emitterRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_emitterRoom * sizeof(shader::ParticleEmitterData);
+        desc.structStride = sizeof(shader::ParticleEmitterData);
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleEmitters";
+        m_emitters = m_device->createBuffer(desc);
+        changed = true;
     }
 
-    void ParticlePass::Simulate(nvrhi::ICommandList* commandList, const ParticlePlan& plan, const std::vector<SurfaceBlock>& blocks,
-        float dt, float time, const CollisionScene& scene, nvrhi::IDescriptorTable* descriptorTable, Profiler* profiler)
+    if (!m_blocks)
     {
-        m_chunkCount = 0;
-        if (!m_simulate || plan.chunks.empty() || blocks.size() < plan.emitters.size() + kLeadingSurfaceBlocks)   // (LeadingSurfaceBlocks first)
-            return;
-        GpuScope timing(profiler, commandList, "Particles (simulate)");
-        Grow(plan.emitters.size(), blocks.size());
-        // What solid particles collide with (P4b): the scene as last frame built it, or nothing.
-        const bool collide = scene.tlas && scene.instances && scene.geometry;
-        if (!collide && !m_noScene)
-        {
-            nvrhi::rt::AccelStructDesc desc;
-            desc.isTopLevel = true;
-            desc.topLevelMaxInstances = 1;
-            desc.debugName = "ParticleNoScene";
-            m_noScene = m_device->createAccelStruct(desc);
-            nvrhi::rt::InstanceDesc nothing = {};
-            nothing.instanceMask = 0;
-            commandList->buildTopLevelAccelStruct(m_noScene, &nothing, 1, nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances);
-        }
-        nvrhi::rt::IAccelStruct* tlas = collide ? scene.tlas : m_noScene.Get();
-        nvrhi::IBuffer* instances = collide ? scene.instances : m_noInstances.Get();
-        nvrhi::IBuffer* geometry = collide ? scene.geometry : m_noGeometry.Get();
-        if (!m_simulateSet || m_simulateSetTlas != tlas || m_simulateSetInstances != instances || m_simulateSetGeometry != geometry)
-        {
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::ParticleSimulateConstants)),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_emitters),
-                nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
-                nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_particles),
-                nvrhi::BindingSetItem::RawBuffer_SRV(17, m_blocks),
-                nvrhi::BindingSetItem::Sampler(1, m_sampler),
-                nvrhi::BindingSetItem::RayTracingAccelStruct(8, tlas),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(9, instances),
-                nvrhi::BindingSetItem::RawBuffer_SRV(10, geometry),
-            };
-            m_simulateSet = m_device->createBindingSet(set, m_simulateLayout);
-            // (Held, so a new one can't come back at its address.)
-            m_simulateSetTlas = tlas;
-            m_simulateSetInstances = instances;
-            m_simulateSetGeometry = geometry;
-        }
-        // (No clearing: an emitter's chunks are new to it the first frame it holds them, `fresh`, and
-        // the simulation empties each slot then.)
-        commandList->writeBuffer(m_emitters, plan.emitters.data(), plan.emitters.size() * sizeof(shader::ParticleEmitterData));
-        commandList->writeBuffer(m_chunks, plan.chunks.data(), plan.chunks.size() * sizeof(uint32_t));
-        commandList->writeBuffer(m_blocks, blocks.data(), blocks.size() * sizeof(SurfaceBlock));
-
-        shader::ParticleSimulateConstants constants;
-        std::memset(static_cast<void*>(&constants), 0, sizeof(constants));
-        constants.dt = dt;
-        constants.time = time;
-        constants.chunkCount = uint32_t(plan.chunks.size());
-        constants.collide = collide ? 1u : 0u;
-        nvrhi::ComputeState state;
-        state.pipeline = m_simulate;
-        state.bindings = { m_simulateSet, descriptorTable };
-        commandList->setComputeState(state);
-        commandList->setPushConstants(&constants, sizeof(constants));
-        commandList->dispatch(constants.chunkCount);
-        m_chunkCount = constants.chunkCount;
+        m_blockRoom = std::max<size_t>(std::max<size_t>(blocks, 17), m_blockRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_blockRoom * sizeof(SurfaceBlock);
+        desc.canHaveRawViews = true;
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleShaderBlocks";
+        m_blocks = m_device->createBuffer(desc);
+        changed = true;
+    }
+    else if (blocks > m_blockRoom)
+    {
+        m_blockRoom = std::max<size_t>(std::max<size_t>(blocks, 17), m_blockRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_blockRoom * sizeof(SurfaceBlock);
+        desc.canHaveRawViews = true;
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleShaderBlocks";
+        m_blocks = m_device->createBuffer(desc);
+        changed = true;
     }
 
-    void ParticlePass::BuildShapes(nvrhi::ICommandList* commandList, bool sharp, bool all, Profiler* profiler)
+    if (changed)
+        m_simulateSet = nullptr;
+}
+
+void ParticlePass::Simulate(nvrhi::ICommandList* commandList, const ParticlePlan& plan, const std::vector<SurfaceBlock>& blocks,
+    float dt, float time, const CollisionScene& scene, nvrhi::IDescriptorTable* descriptorTable, Profiler* profiler)
+{
+    m_chunkCount = 0;
+    if (!m_simulate || plan.chunks.empty() || blocks.size() < plan.emitters.size() + kLeadingSurfaceBlocks)   // (LeadingSurfaceBlocks first)
+        return;
+    GpuScope timing(profiler, commandList, "Particles (simulate)");
+    Grow(plan.emitters.size(), blocks.size());
+    // What solid particles collide with (P4b): the scene as last frame built it, or nothing.
+    const bool collide = scene.tlas && scene.instances && scene.geometry;
+    if (!collide && !m_noScene)
     {
-        m_shapesBuilt = false;
-        if (!sharp || !m_shapesPipeline || m_chunkCount == 0)
-            return;
-        GpuScope timing(profiler, commandList, "Particles (mirror shapes)");
-        const uint64_t count = uint64_t(m_chunkCount) * PARTICLE_CHUNK;
-        auto boxesGeometry = [&](uint64_t boxes) {
-            nvrhi::rt::GeometryDesc geometry;
-            geometry.setAABBs(nvrhi::rt::GeometryAABBs().setBuffer(m_boxes).setCount(uint32_t(boxes)).setStride(24));
-            geometry.setFlags(nvrhi::rt::GeometryFlags::None);   // (not opaque: every box the ray passes is looked at)
-            return geometry;
+        nvrhi::rt::AccelStructDesc desc;
+        desc.isTopLevel = true;
+        desc.topLevelMaxInstances = 1;
+        desc.debugName = "ParticleNoScene";
+        m_noScene = m_device->createAccelStruct(desc);
+        nvrhi::rt::InstanceDesc nothing = {};
+        nothing.instanceMask = 0;
+        commandList->buildTopLevelAccelStruct(m_noScene, &nothing, 1, nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances);
+    }
+    nvrhi::rt::IAccelStruct* tlas = collide ? scene.tlas : m_noScene.Get();
+    nvrhi::IBuffer* instances = collide ? scene.instances : m_noInstances.Get();
+    nvrhi::IBuffer* geometry = collide ? scene.geometry : m_noGeometry.Get();
+    if (!m_simulateSet || m_simulateSetTlas != tlas || m_simulateSetInstances != instances || m_simulateSetGeometry != geometry)
+    {
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::ParticleSimulateConstants)),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_emitters),
+            nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_particles),
+            nvrhi::BindingSetItem::RawBuffer_SRV(17, m_blocks),
+            nvrhi::BindingSetItem::Sampler(1, m_sampler),
+            nvrhi::BindingSetItem::RayTracingAccelStruct(8, tlas),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(9, instances),
+            nvrhi::BindingSetItem::RawBuffer_SRV(10, geometry),
         };
-        if (count > m_boxRoom || !m_boxes)
+        m_simulateSet = m_device->createBindingSet(set, m_simulateLayout);
+        // (Held, so a new one can't come back at its address.)
+        m_simulateSetTlas = tlas;
+        m_simulateSetInstances = instances;
+        m_simulateSetGeometry = geometry;
+    }
+    // (No clearing: an emitter's chunks are new to it the first frame it holds them, `fresh`, and
+    // the simulation empties each slot then.)
+    commandList->writeBuffer(m_emitters, plan.emitters.data(), plan.emitters.size() * sizeof(shader::ParticleEmitterData));
+    commandList->writeBuffer(m_chunks, plan.chunks.data(), plan.chunks.size() * sizeof(uint32_t));
+    commandList->writeBuffer(m_blocks, blocks.data(), blocks.size() * sizeof(SurfaceBlock));
+
+    shader::ParticleSimulateConstants constants;
+    std::memset(static_cast<void*>(&constants), 0, sizeof(constants));
+    constants.dt = dt;
+    constants.time = time;
+    constants.chunkCount = uint32_t(plan.chunks.size());
+    constants.collide = collide ? 1u : 0u;
+    nvrhi::ComputeState state;
+    state.pipeline = m_simulate;
+    state.bindings = { m_simulateSet, descriptorTable };
+    commandList->setComputeState(state);
+    commandList->setPushConstants(&constants, sizeof(constants));
+    commandList->dispatch(constants.chunkCount);
+    m_chunkCount = constants.chunkCount;
+}
+
+void ParticlePass::BuildShapes(nvrhi::ICommandList* commandList, bool sharp, bool all, Profiler* profiler)
+{
+    m_shapesBuilt = false;
+    if (!sharp || !m_shapesPipeline || m_chunkCount == 0)
+        return;
+    GpuScope timing(profiler, commandList, "Particles (mirror shapes)");
+    const uint64_t count = uint64_t(m_chunkCount) * PARTICLE_CHUNK;
+    auto boxesGeometry = [&](uint64_t boxes) -> const nvrhi::rt::GeometryDesc& {
+        static nvrhi::rt::GeometryDesc geometry;
+        geometry.setAABBs(nvrhi::rt::GeometryAABBs().setBuffer(m_boxes).setCount(uint32_t(boxes)).setStride(24));
+        geometry.setFlags(nvrhi::rt::GeometryFlags::None);   // (not opaque: every box the ray passes is looked at)
+        return geometry;
+    };
+    if (count > m_boxRoom || !m_boxes)
+    {
+        // Room for twice as many, at least 4,096, so it's seldom made again.
+        m_boxRoom = std::max<uint64_t>(4096, std::max<uint64_t>(count, m_boxRoom * 2));
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_boxRoom * 24;
+        desc.structStride = 24;
+        desc.canHaveUAVs = true;
+        desc.isAccelStructBuildInput = true;
+        desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleMirrorBoxes";
+        m_boxes = m_device->createBuffer(desc);
+        nvrhi::rt::AccelStructDesc blas;
+        blas.bottomLevelGeometries = { boxesGeometry(m_boxRoom) };
+        blas.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
+        blas.debugName = "ParticleMirrorShapes";
+        m_shapeBlas = m_device->createAccelStruct(blas);
+        if (!m_shapeTlas)
         {
-            // Room for twice as many, at least 4,096, so it's seldom made again.
-            m_boxRoom = std::max<uint64_t>(4096, std::max<uint64_t>(count, m_boxRoom * 2));
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_boxRoom * 24;
-            desc.structStride = 24;
-            desc.canHaveUAVs = true;
-            desc.isAccelStructBuildInput = true;
-            desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-            desc.keepInitialState = true;
-            desc.debugName = "ParticleMirrorBoxes";
-            m_boxes = m_device->createBuffer(desc);
-            nvrhi::rt::AccelStructDesc blas;
-            blas.bottomLevelGeometries = { boxesGeometry(m_boxRoom) };
-            blas.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
-            blas.debugName = "ParticleMirrorShapes";
-            m_shapeBlas = m_device->createAccelStruct(blas);
-            if (!m_shapeTlas)
-            {
-                nvrhi::rt::AccelStructDesc tlas;
-                tlas.isTopLevel = true;
-                tlas.topLevelMaxInstances = 1;
-                tlas.debugName = "ParticleMirrorShapesTop";
-                m_shapeTlas = m_device->createAccelStruct(tlas);
-            }
-            m_shapesSet = nullptr;
+            nvrhi::rt::AccelStructDesc tlas;
+            tlas.isTopLevel = true;
+            tlas.topLevelMaxInstances = 1;
+            tlas.debugName = "ParticleMirrorShapesTop";
+            m_shapeTlas = m_device->createAccelStruct(tlas);
         }
-        if (!m_shapeBlas || !m_shapeTlas)
-            return;
-        if (!m_shapesSet)
-        {
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::PushConstants(0, sizeof(uint32_t)),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
-                nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
-                nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_boxes),
-            };
-            m_shapesSet = m_device->createBindingSet(set, m_shapesLayout);
-        }
-        nvrhi::ComputeState state;
-        state.pipeline = m_shapesPipeline;
-        state.bindings = { m_shapesSet };
-        commandList->setComputeState(state);
-        const uint32_t everyOne = all ? 1u : 0u;
-        commandList->setPushConstants(&everyOne, sizeof(everyOne));
-        commandList->dispatch(m_chunkCount);
-        const nvrhi::rt::GeometryDesc geometry = boxesGeometry(count);
-        commandList->buildBottomLevelAccelStruct(m_shapeBlas, &geometry, 1, nvrhi::rt::AccelStructBuildFlags::PreferFastBuild);
-        nvrhi::rt::InstanceDesc instance;
-        instance.setBLAS(m_shapeBlas);
-        instance.setInstanceMask(0xFF);
-        instance.setTransform(nvrhi::rt::c_IdentityTransform);
-        commandList->buildTopLevelAccelStruct(m_shapeTlas, &instance, 1);
-        m_shapesBuilt = true;
+        m_shapesSet = nullptr;
+    }
+    if (!m_shapeBlas || !m_shapeTlas)
+        return;
+    if (!m_shapesSet)
+    {
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::PushConstants(0, sizeof(uint32_t)),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
+            nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_boxes),
+        };
+        m_shapesSet = m_device->createBindingSet(set, m_shapesLayout);
+    }
+    nvrhi::ComputeState state;
+    state.pipeline = m_shapesPipeline;
+    state.bindings = { m_shapesSet };
+    commandList->setComputeState(state);
+    const uint32_t everyOne = all ? 1u : 0u;
+    commandList->setPushConstants(&everyOne, sizeof(everyOne));
+    commandList->dispatch(m_chunkCount);
+    const nvrhi::rt::GeometryDesc& geometry = boxesGeometry(count);
+    commandList->buildBottomLevelAccelStruct(m_shapeBlas, &geometry, 1, nvrhi::rt::AccelStructBuildFlags::PreferFastBuild);
+    nvrhi::rt::InstanceDesc instance;
+    instance.setBLAS(m_shapeBlas);
+    instance.setInstanceMask(0xFF);
+    instance.setTransform(nvrhi::rt::c_IdentityTransform);
+    commandList->buildTopLevelAccelStruct(m_shapeTlas, &instance, 1);
+    m_shapesBuilt = true;
+}
+
+void ParticlePass::WriteLights(nvrhi::ICommandList* commandList, nvrhi::IBuffer* lights, uint32_t firstLight)
+{
+    if (!m_lightsPipeline || !lights || m_lightEmitterList.empty())
+        return;
+
+    bool changed = false;
+    const size_t emitterSize = sizeof(shader::ParticleLightEmitter);
+    const size_t emitterCount = m_lightEmitterList.size();
+
+    if (emitterCount > m_lightEmitterRoom || !m_lightEmitters)
+    {
+        m_lightEmitterRoom = std::max<size_t>(std::max<size_t>(emitterCount, 16), m_lightEmitterRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_lightEmitterRoom * emitterSize;
+        desc.structStride = emitterSize;
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "ParticleLightEmitters";
+        m_lightEmitters = m_device->createBuffer(desc);
+        changed = true;
     }
 
-    void ParticlePass::WriteLights(nvrhi::ICommandList* commandList, nvrhi::IBuffer* lights, uint32_t firstLight)
+    if (changed || !m_lightsSet || m_lightsSetFor != lights)
     {
-        if (!m_lightsPipeline || !lights || m_lightEmitterList.empty())
-            return;
-        bool changed = false;
-        if (m_lightEmitterList.size() > m_lightEmitterRoom || !m_lightEmitters)
-        {
-            m_lightEmitterRoom = std::max<size_t>(std::max<size_t>(m_lightEmitterList.size(), 16), m_lightEmitterRoom * 2);
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_lightEmitterRoom * sizeof(shader::ParticleLightEmitter);
-            desc.structStride = sizeof(shader::ParticleLightEmitter);
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            desc.debugName = "ParticleLightEmitters";
-            m_lightEmitters = m_device->createBuffer(desc);
-            changed = true;
-        }
-        if (changed || !m_lightsSet || m_lightsSetFor != lights)
-        {
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::ParticleLightConstants)),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_lightEmitters),
-                nvrhi::BindingSetItem::StructuredBuffer_UAV(0, lights),
-            };
-            m_lightsSet = m_device->createBindingSet(set, m_lightsLayout);
-            m_lightsSetFor = lights;
-            m_lightsSetHeld = lights;
-        }
-        commandList->writeBuffer(m_lightEmitters, m_lightEmitterList.data(), m_lightEmitterList.size() * sizeof(shader::ParticleLightEmitter));
-        shader::ParticleLightConstants constants = Zeroed<shader::ParticleLightConstants>();
-        constants.emitterCount = uint32_t(m_lightEmitterList.size());
-        constants.firstLight = firstLight;
-        nvrhi::ComputeState state;
-        state.pipeline = m_lightsPipeline;
-        state.bindings = { m_lightsSet };
-        commandList->setComputeState(state);
-        commandList->setPushConstants(&constants, sizeof(constants));
-        commandList->dispatch(constants.emitterCount);
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::ParticleLightConstants)),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_lightEmitters),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(0, lights),
+        };
+        m_lightsSet = m_device->createBindingSet(set, m_lightsLayout);
+        m_lightsSetFor = lights;
+        m_lightsSetHeld = lights;
     }
 
-    void ParticlePass::WriteSolidInstances(nvrhi::ICommandList* commandList, const std::vector<shader::SolidParticleEmitter>& emitters,
-        nvrhi::IBuffer* instances, nvrhi::IBuffer* tlasInstances, Profiler* profiler)
-    {
-        if (!m_solidPipeline || emitters.empty() || !instances || !tlasInstances)
-            return;
-        GpuScope timing(profiler, commandList, "Particles (solid)");
-        bool changed = false;
-        if (emitters.size() > m_solidEmitterRoom || !m_solidEmitters)
-        {
-            m_solidEmitterRoom = std::max<size_t>(std::max<size_t>(emitters.size(), 16), m_solidEmitterRoom * 2);
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_solidEmitterRoom * sizeof(shader::SolidParticleEmitter);
-            desc.structStride = sizeof(shader::SolidParticleEmitter);
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            desc.debugName = "SolidParticleEmitters";
-            m_solidEmitters = m_device->createBuffer(desc);
-            changed = true;
-        }
-        if (changed || !m_solidSet || m_solidSetInstances != instances || m_solidSetTlas != tlasInstances)
-        {
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::SolidInstanceConstants)),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_solidEmitters),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_particles),
-                nvrhi::BindingSetItem::StructuredBuffer_UAV(0, instances),
-                nvrhi::BindingSetItem::StructuredBuffer_UAV(1, tlasInstances),
-            };
-            m_solidSet = m_device->createBindingSet(set, m_solidLayout);
-            m_solidSetInstances = instances;   // (held, so a new buffer can't come back at its address)
-            m_solidSetTlas = tlasInstances;
-        }
-        commandList->writeBuffer(m_solidEmitters, emitters.data(), emitters.size() * sizeof(shader::SolidParticleEmitter));
-        shader::SolidInstanceConstants constants = Zeroed<shader::SolidInstanceConstants>();
-        constants.emitterCount = uint32_t(emitters.size());
-        for (const shader::SolidParticleEmitter& e : emitters)
-            constants.slotCount += e.capacity;
-        nvrhi::ComputeState state;
-        state.pipeline = m_solidPipeline;
-        state.bindings = { m_solidSet };
-        commandList->setComputeState(state);
-        commandList->setPushConstants(&constants, sizeof(constants));
-        commandList->dispatch((constants.slotCount + 63) / 64);
-    }
+    const auto* lightEmitterData = m_lightEmitterList.data();
+    commandList->writeBuffer(m_lightEmitters, lightEmitterData, emitterCount * emitterSize);
 
-    void ParticlePass::Draw(nvrhi::ICommandList* commandList, nvrhi::ITexture* target, nvrhi::ITexture* viewZ, const Light& light,
-        const shader::ParticleDrawConstants& constants, nvrhi::IDescriptorTable* descriptorTable, Profiler* profiler)
+    shader::ParticleLightConstants constants = Zeroed<shader::ParticleLightConstants>();
+    constants.emitterCount = uint32_t(emitterCount);
+    constants.firstLight = firstLight;
+
+    nvrhi::ComputeState state;
+    state.pipeline = m_lightsPipeline;
+    state.bindings = { m_lightsSet };
+    commandList->setComputeState(state);
+    commandList->setPushConstants(&constants, sizeof(constants));
+    commandList->dispatch(constants.emitterCount);
+}
+
+void ParticlePass::WriteSolidInstances(nvrhi::ICommandList* commandList, const std::vector<shader::SolidParticleEmitter>& emitters,
+    nvrhi::IBuffer* instances, nvrhi::IBuffer* tlasInstances, Profiler* profiler)
+{
+    if (!m_solidPipeline || emitters.empty() || !instances || !tlasInstances)
+        return;
+    GpuScope timing(profiler, commandList, "Particles (solid)");
+    bool changed = false;
+    if (emitters.size() > m_solidEmitterRoom || !m_solidEmitters)
     {
-        if (m_chunkCount == 0 || !target || !viewZ || !m_vertex || !m_pixel || !descriptorTable)
-            return;
-        GpuScope timing(profiler, commandList, "Particles (draw)");
-        if (!m_standInsCleared)
-        {
-            commandList->clearTextureFloat(m_noGrid, nvrhi::AllSubresources, nvrhi::Color(0.f));
-            commandList->clearTextureFloat(m_noSky, nvrhi::AllSubresources, nvrhi::Color(0.f));
-            m_standInsCleared = true;
-        }
-        nvrhi::ITexture* arriving = light.arriving && light.arrivingDirection ? light.arriving : m_noGrid.Get();
-        nvrhi::ITexture* direction = light.arriving && light.arrivingDirection ? light.arrivingDirection : m_noGrid.Get();
-        nvrhi::ITexture* sky = light.skyAverage ? light.skyAverage : m_noSky.Get();
-        nvrhi::ITexture* integrated = light.integrated && light.arriving ? light.integrated : m_noGrid.Get();
-        nvrhi::ITexture* smoke = light.smokeVolume ? light.smokeVolume : m_noGrid.Get();
-        nvrhi::IBuffer* volumeBoxes = light.volumeBoxes ? light.volumeBoxes : m_noVolumeBoxes.Get();
-        nvrhi::ITexture* volumes = light.volumeShape ? light.volumeShape : m_noGrid.Get();
-        nvrhi::ITexture* position = light.gbufferPosition ? light.gbufferPosition : m_noSky.Get();   // (w 0: no surface)
-        nvrhi::ITexture* skyRay = light.skyRay ? light.skyRay : m_noSky.Get();                      // (w 0: no mirror)
-        if (m_framebufferFor.Get() != target || !m_framebuffer)
-        {
-            m_framebufferFor = target;
-            m_framebuffer = m_device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target));
-            m_drawPipeline = nullptr;
-        }
+        m_solidEmitterRoom = std::max<size_t>(std::max<size_t>(emitters.size(), 16), m_solidEmitterRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_solidEmitterRoom * sizeof(shader::SolidParticleEmitter);
+        desc.structStride = sizeof(shader::SolidParticleEmitter);
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "SolidParticleEmitters";
+        m_solidEmitters = m_device->createBuffer(desc);
+        changed = true;
+    }
+    if (changed || !m_solidSet || m_solidSetInstances != instances || m_solidSetTlas != tlasInstances)
+    {
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::SolidInstanceConstants)),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_solidEmitters),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_particles),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(0, instances),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(1, tlasInstances),
+        };
+        m_solidSet = m_device->createBindingSet(set, m_solidLayout);
+        m_solidSetInstances = instances;   // (held, so a new buffer can't come back at its address)
+        m_solidSetTlas = tlasInstances;
+    }
+    commandList->writeBuffer(m_solidEmitters, emitters.data(), emitters.size() * sizeof(shader::SolidParticleEmitter));
+    shader::SolidInstanceConstants constants = Zeroed<shader::SolidInstanceConstants>();
+    constants.emitterCount = uint32_t(emitters.size());
+    for (const shader::SolidParticleEmitter& e : emitters)
+        constants.slotCount += e.capacity;
+    nvrhi::ComputeState state;
+    state.pipeline = m_solidPipeline;
+    state.bindings = { m_solidSet };
+    commandList->setComputeState(state);
+    commandList->setPushConstants(&constants, sizeof(constants));
+    commandList->dispatch((constants.slotCount + 63) / 64);
+}
+
+void ParticlePass::Draw(nvrhi::ICommandList* commandList, nvrhi::ITexture* target, nvrhi::ITexture* viewZ, const Light& light,
+    const shader::ParticleDrawConstants& constants, nvrhi::IDescriptorTable* descriptorTable, Profiler* profiler)
+{
+    if (m_chunkCount == 0 || !target || !viewZ || !m_vertex || !m_pixel || !descriptorTable)
+        return;
+    GpuScope timing(profiler, commandList, "Particles (draw)");
+    if (!m_standInsCleared)
+    {
+        commandList->clearTextureFloat(m_noGrid, nvrhi::AllSubresources, nvrhi::Color(0.f));
+        commandList->clearTextureFloat(m_noSky, nvrhi::AllSubresources, nvrhi::Color(0.f));
+        m_standInsCleared = true;
+    }
+    nvrhi::ITexture* arriving = light.arriving && light.arrivingDirection ? light.arriving : m_noGrid.Get();
+    nvrhi::ITexture* direction = light.arriving && light.arrivingDirection ? light.arrivingDirection : m_noGrid.Get();
+    nvrhi::ITexture* sky = light.skyAverage ? light.skyAverage : m_noSky.Get();
+    nvrhi::ITexture* integrated = light.integrated && light.arriving ? light.integrated : m_noGrid.Get();
+    nvrhi::ITexture* smoke = light.smokeVolume ? light.smokeVolume : m_noGrid.Get();
+    nvrhi::IBuffer* volumeBoxes = light.volumeBoxes ? light.volumeBoxes : m_noVolumeBoxes.Get();
+    nvrhi::ITexture* volumes = light.volumeShape ? light.volumeShape : m_noGrid.Get();
+    nvrhi::ITexture* position = light.gbufferPosition ? light.gbufferPosition : m_noSky.Get();   // (w 0: no surface)
+    nvrhi::ITexture* skyRay = light.skyRay ? light.skyRay : m_noSky.Get();                      // (w 0: no mirror)
+    if (m_framebufferFor.Get() != target || !m_framebuffer)
+    {
+        m_framebufferFor = target;
+        m_framebuffer = m_device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target));
+        m_drawPipeline = nullptr;
+    }
+    if (!m_drawPipeline)
+    {
+        nvrhi::GraphicsPipelineDesc desc;
+        desc.VS = m_vertex;
+        desc.PS = m_pixel;
+        desc.primType = nvrhi::PrimitiveType::TriangleList;
+        desc.bindingLayouts = { m_drawLayout, m_bindlessLayout };   // (the flipbooks' textures: P5)
+        // Premultiplied: their light added, the image behind dimmed by their cover (P2a; 0 for glowing
+        // ones: only added). The image's alpha (the debug views' mark) kept.
+        desc.renderState.blendState.targets[0]
+            .enableBlend()
+            .setSrcBlend(nvrhi::BlendFactor::One)
+            .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+            .setBlendOp(nvrhi::BlendOp::Add)
+            .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
+            .setDestBlendAlpha(nvrhi::BlendFactor::One)
+            .setBlendOpAlpha(nvrhi::BlendOp::Add);
+        desc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
+        desc.renderState.rasterState.setCullNone();
+        m_drawPipeline = m_device->createGraphicsPipeline(desc, m_framebuffer->getFramebufferInfo());
         if (!m_drawPipeline)
-        {
-            nvrhi::GraphicsPipelineDesc desc;
-            desc.VS = m_vertex;
-            desc.PS = m_pixel;
-            desc.primType = nvrhi::PrimitiveType::TriangleList;
-            desc.bindingLayouts = { m_drawLayout, m_bindlessLayout };   // (the flipbooks' textures: P5)
-            // Premultiplied: their light added, the image behind dimmed by their cover (P2a; 0 for glowing
-            // ones: only added). The image's alpha (the debug views' mark) kept.
-            desc.renderState.blendState.targets[0]
-                .enableBlend()
-                .setSrcBlend(nvrhi::BlendFactor::One)
-                .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
-                .setBlendOp(nvrhi::BlendOp::Add)
-                .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
-                .setDestBlendAlpha(nvrhi::BlendFactor::One)
-                .setBlendOpAlpha(nvrhi::BlendOp::Add);
-            desc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
-            desc.renderState.rasterState.setCullNone();
-            m_drawPipeline = m_device->createGraphicsPipeline(desc, m_framebuffer->getFramebufferInfo());
-            if (!m_drawPipeline)
-                return;
-        }
-        if (m_drawSetFor.Get() != viewZ || m_drawSetArriving.Get() != arriving || m_drawSetDirection.Get() != direction
-            || m_drawSetSky.Get() != sky || m_drawSetIntegrated.Get() != integrated
-            || m_drawSetVolumes.Get() != volumes || m_drawSetVolumeBoxes.Get() != volumeBoxes
-            || m_drawSetSmoke.Get() != smoke || m_drawSetPosition.Get() != position || m_drawSetSkyRay.Get() != skyRay || !m_drawSet)
-        {
-            m_drawSetFor = viewZ;
-            m_drawSetArriving = arriving;
-            m_drawSetDirection = direction;
-            m_drawSetSky = sky;
-            m_drawSetIntegrated = integrated;
-            m_drawSetSmoke = smoke;
-            m_drawSetVolumes = volumes;
-            m_drawSetVolumeBoxes = volumeBoxes;
-            m_drawSetPosition = position;
-            m_drawSetSkyRay = skyRay;
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::ConstantBuffer(0, m_drawConstants),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
-                nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
-                nvrhi::BindingSetItem::Texture_SRV(2, viewZ),
-                nvrhi::BindingSetItem::Texture_SRV(3, arriving),
-                nvrhi::BindingSetItem::Texture_SRV(4, direction),
-                nvrhi::BindingSetItem::Texture_SRV(5, sky),
-                nvrhi::BindingSetItem::Texture_SRV(6, integrated),
-                nvrhi::BindingSetItem::Texture_SRV(7, smoke),
-                nvrhi::BindingSetItem::Texture_SRV(8, position),
-                nvrhi::BindingSetItem::Texture_SRV(9, skyRay),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(10, volumeBoxes),
-                nvrhi::BindingSetItem::Texture_SRV(11, volumes),
-                nvrhi::BindingSetItem::Sampler(0, m_linear),
-            };
-            m_drawSet = m_device->createBindingSet(set, m_drawLayout);
-        }
-        commandList->writeBuffer(m_drawConstants, &constants, sizeof(constants));
-        const nvrhi::TextureDesc& size = target->getDesc();
-        nvrhi::GraphicsState state;
-        state.pipeline = m_drawPipeline;
-        state.framebuffer = m_framebuffer;
-        state.bindings = { m_drawSet, descriptorTable };
-        state.viewport.addViewport(nvrhi::Viewport(float(size.width), float(size.height)));
-        state.viewport.addScissorRect(nvrhi::Rect(int(size.width), int(size.height)));
-        commandList->setGraphicsState(state);
-        nvrhi::DrawArguments args;
-        args.vertexCount = 6;
-        args.instanceCount = m_chunkCount * PARTICLE_CHUNK;
-        commandList->draw(args);
+            return;
     }
+    if (m_drawSetFor.Get() != viewZ || m_drawSetArriving.Get() != arriving || m_drawSetDirection.Get() != direction
+        || m_drawSetSky.Get() != sky || m_drawSetIntegrated.Get() != integrated
+        || m_drawSetVolumes.Get() != volumes || m_drawSetVolumeBoxes.Get() != volumeBoxes
+        || m_drawSetSmoke.Get() != smoke || m_drawSetPosition.Get() != position || m_drawSetSkyRay.Get() != skyRay || !m_drawSet)
+    {
+        m_drawSetFor = viewZ;
+        m_drawSetArriving = arriving;
+        m_drawSetDirection = direction;
+        m_drawSetSky = sky;
+        m_drawSetIntegrated = integrated;
+        m_drawSetSmoke = smoke;
+        m_drawSetVolumes = volumes;
+        m_drawSetVolumeBoxes = volumeBoxes;
+        m_drawSetPosition = position;
+        m_drawSetSkyRay = skyRay;
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::ConstantBuffer(0, m_drawConstants),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(0, m_particles),
+            nvrhi::BindingSetItem::RawBuffer_SRV(1, m_chunks),
+            nvrhi::BindingSetItem::Texture_SRV(2, viewZ),
+            nvrhi::BindingSetItem::Texture_SRV(3, arriving),
+            nvrhi::BindingSetItem::Texture_SRV(4, direction),
+            nvrhi::BindingSetItem::Texture_SRV(5, sky),
+            nvrhi::BindingSetItem::Texture_SRV(6, integrated),
+            nvrhi::BindingSetItem::Texture_SRV(7, smoke),
+            nvrhi::BindingSetItem::Texture_SRV(8, position),
+            nvrhi::BindingSetItem::Texture_SRV(9, skyRay),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(10, volumeBoxes),
+            nvrhi::BindingSetItem::Texture_SRV(11, volumes),
+            nvrhi::BindingSetItem::Sampler(0, m_linear),
+        };
+        m_drawSet = m_device->createBindingSet(set, m_drawLayout);
+    }
+    commandList->writeBuffer(m_drawConstants, &constants, sizeof(constants));
+    const nvrhi::TextureDesc& size = target->getDesc();
+    nvrhi::GraphicsState state;
+    state.pipeline = m_drawPipeline;
+    state.framebuffer = m_framebuffer;
+    state.bindings = { m_drawSet, descriptorTable };
+    state.viewport.addViewport(nvrhi::Viewport(float(size.width), float(size.height)));
+    state.viewport.addScissorRect(nvrhi::Rect(int(size.width), int(size.height)));
+    commandList->setGraphicsState(state);
+    nvrhi::DrawArguments args;
+    args.vertexCount = 6;
+    args.instanceCount = m_chunkCount * PARTICLE_CHUNK;
+    commandList->draw(args);
+}
 
     void ParticlePass::TallyMemory(GpuMemoryTally& tally) const
     {
