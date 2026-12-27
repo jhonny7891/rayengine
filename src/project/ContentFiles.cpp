@@ -24,21 +24,21 @@ namespace ray::ContentFiles
         std::shared_ptr<const PackReader> g_pack;
 
         // The path inside the pack ("" with `inside` false when it isn't under the root).
-        std::string Relative(const fs::path& path, bool& inside, std::shared_ptr<const PackReader>& pack)
-        {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            pack = g_pack;
-            inside = false;
-            if (!pack)
-                return {};
-            const fs::path relative = path.lexically_normal().lexically_relative(g_root);
-            if (relative.empty() || *relative.begin() == "..")
-                return {};
-            inside = true;
-            const std::u8string text = relative.generic_u8string();
-            std::string out(text.begin(), text.end());
-            return out == "." ? std::string() : out;
-        }
+std::string Relative(const fs::path& path, bool& inside, std::shared_ptr<const PackReader>& pack)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    pack = g_pack;
+    inside = false;
+    if (!pack)
+        return {};
+    const fs::path relative = path.lexically_normal().lexically_relative(g_root);
+    if (relative.empty() || *relative.begin() == "..")
+        return {};
+    inside = true;
+    const std::u8string text = relative.generic_u8string();
+    std::string out(text.begin(), text.end());
+    return out == "." ? std::string() : out;
+}
 
         class PackSystem : public donut::vfs::IFileSystem
         {
@@ -60,35 +60,53 @@ namespace ray::ContentFiles
                 return std::make_shared<donut::vfs::Blob>(data, bytes.size());
             }
             bool writeFile(const fs::path&, const void*, size_t) override { return false; }
-            int enumerateFiles(const fs::path& path, const std::vector<std::string>& extensions, donut::vfs::enumerate_callback_t callback,
-                bool) override
-            {
-                int found = 0;
-                for (const std::string& file : m_pack->List(Inside(path)))
-                {
-                    if (file.find('/') != std::string::npos)
-                        continue;   // (this folder's own files only)
-                    bool wanted = extensions.empty();
-                    for (const std::string& extension : extensions)
-                        wanted = wanted || (file.size() >= extension.size() && file.compare(file.size() - extension.size(), extension.size(), extension) == 0);
-                    if (wanted)
-                    {
-                        callback(file);
-                        ++found;
-                    }
-                }
-                return found;
-            }
-            int enumerateDirectories(const fs::path& path, donut::vfs::enumerate_callback_t callback, bool) override
-            {
-                std::set<std::string> folders;
-                for (const std::string& file : m_pack->List(Inside(path)))
-                    if (const size_t slash = file.find('/'); slash != std::string::npos)
-                        folders.insert(file.substr(0, slash));
-                for (const std::string& folder : folders)
-                    callback(folder);
-                return int(folders.size());
-            }
+int enumerateFiles(const fs::path& path, const std::vector<std::string>& extensions, donut::vfs::enumerate_callback_t callback,
+    bool) override
+{
+    int found = 0;
+    if (extensions.empty())
+    {
+        for (const std::string& file : m_pack->List(Inside(path)))
+        {
+            if (file.find('/') != std::string::npos)
+                continue;   // (this folder's own files only)
+            callback(file);
+            ++found;
+        }
+        return found;
+    }
+
+    for (const std::string& file : m_pack->List(Inside(path)))
+    {
+        if (file.find('/') != std::string::npos)
+            continue;   // (this folder's own files only)
+        bool wanted = false;
+        for (const std::string& extension : extensions)
+        {
+            size_t extension_size = extension.size();
+            wanted = wanted || (file.size() >= extension_size && file.compare(file.size() - extension_size, extension_size, extension) == 0);
+        }
+        if (wanted)
+        {
+            callback(file);
+            ++found;
+        }
+    }
+    return found;
+}
+int enumerateDirectories(const fs::path& path, donut::vfs::enumerate_callback_t callback, bool) override
+{
+    std::set<std::string> folders;
+    for (const std::string& file : m_pack->List(Inside(path)))
+    {
+        const size_t slash = file.find('/');
+        if (slash != std::string::npos)
+            folders.insert(file.substr(0, slash));
+    }
+    for (const std::string& folder : folders)
+        callback(folder);
+    return int(folders.size());
+}
 
         private:
             std::string Inside(const fs::path& name) const
@@ -131,26 +149,26 @@ namespace ray::ContentFiles
         return inside;
     }
 
-    bool Locate(const fs::path& path, fs::path& file, uint64_t& offset, uint64_t& size)
+bool Locate(const fs::path& path, fs::path& file, uint64_t& offset, uint64_t& size)
+{
+    bool inside = false;
+    std::shared_ptr<const PackReader> pack;
+    const std::string relative = Relative(path, inside, pack);
+    if (inside)
     {
-        bool inside = false;
-        std::shared_ptr<const PackReader> pack;
-        const std::string relative = Relative(path, inside, pack);
-        if (inside)
-        {
-            if (!pack->Span(relative, offset, size))
-                return false;
-            file = pack->File();
-            return true;
-        }
-        std::error_code ec;
-        size = fs::file_size(path, ec);
-        if (ec)
+        if (!pack->Span(relative, offset, size))
             return false;
-        file = path;
-        offset = 0;
+        file = pack->File();
         return true;
     }
+    std::error_code ec;
+    size = fs::file_size(path, ec);
+    if (ec)
+        return false;
+    file = path;
+    offset = 0;
+    return true;
+}
 
     bool ReadBytes(const fs::path& path, std::vector<uint8_t>& bytes)
     {
@@ -199,23 +217,25 @@ namespace ray::ContentFiles
         return fs::is_directory(path, ec);
     }
 
-    std::vector<std::string> ListFiles(const fs::path& folder)
+std::vector<std::string> ListFiles(const fs::path& folder)
+{
+    bool inside = false;
+    std::shared_ptr<const PackReader> pack;
+    const std::string relative = Relative(folder, inside, pack);
+    if (inside)
+        return pack->List(relative);
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
     {
-        bool inside = false;
-        std::shared_ptr<const PackReader> pack;
-        const std::string relative = Relative(folder, inside, pack);
-        if (inside)
-            return pack->List(relative);
-        std::vector<std::string> files;
-        std::error_code ec;
-        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-            if (it->is_regular_file(ec))
-            {
-                const std::u8string text = fs::relative(it->path(), folder, ec).generic_u8string();
-                files.emplace_back(text.begin(), text.end());
-            }
-        return files;
+        if (it->is_regular_file(ec))
+        {
+            const std::u8string text = fs::relative(it->path(), folder, ec).generic_u8string();
+            files.emplace_back(text.begin(), text.end());
+        }
     }
+    return files;
+}
 
     std::shared_ptr<donut::vfs::IFileSystem> PackFileSystem(const fs::path& folder)
     {
