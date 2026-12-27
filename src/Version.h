@@ -31,24 +31,26 @@ namespace ray
 
     // As shown to people: "0.1.1234" for main's builds; "0.1.1234 (stars, a1b2c3d)" for a branch's, so a
     // picture or a report says what it was built from; "0.1 (built without git)" when there was none.
-    inline std::string EngineVersionText(const EngineVersionInfo& v)
-    {
-        if (v.build <= 0 && v.shallow)
-            return std::to_string(v.major) + "." + std::to_string(v.minor) + " (" + (v.commit.empty() ? std::string() : v.commit + ", ")
-                + "a shallow copy: no build number)";
-        if (v.build <= 0)
-            return std::to_string(v.major) + "." + std::to_string(v.minor) + " (built without git)";
-        std::string text = EngineVersionNumber(v);
-        if (v.branch == "main" || (v.branch.empty() && v.commit.empty()))
-            return text;
-        text += " (";
-        if (!v.branch.empty() && v.branch != "HEAD")
-            text += v.branch + (v.commit.empty() ? "" : ", ");
-        text += v.commit.empty() ? std::string() : v.commit;
-        if (text.back() == '(')
-            text += "not main";
-        return text + ")";
-    }
+inline std::string EngineVersionText(const EngineVersionInfo& v)
+{
+    if (v.build <= 0 && v.shallow)
+        return std::to_string(v.major) + "." + std::to_string(v.minor) + " (" + (v.commit.empty() ? std::string() : v.commit + ", ")
+            + "a shallow copy: no build number)";
+    if (v.build <= 0)
+        return std::to_string(v.major) + "." + std::to_string(v.minor) + " (built without git)";
+
+    std::string text = EngineVersionNumber(v);
+    if (v.branch == "main" || (v.branch.empty() && v.commit.empty()))
+        return text;
+
+    text += " (";
+    if (!v.branch.empty() && v.branch != "HEAD")
+        text += v.branch + (v.commit.empty() ? "" : ", ");
+    text += v.commit.empty() ? std::string() : v.commit;
+    if (text.back() == '(')
+        text += "not main";
+    return text + ")";
+}
 
     inline std::string EngineVersionNumber() { return EngineVersionNumber(EngineVersion()); }
     inline std::string EngineVersionText() { return EngineVersionText(EngineVersion()); }
