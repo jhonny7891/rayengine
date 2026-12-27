@@ -125,20 +125,20 @@ namespace ray
         return type;
     }
 
-    float SoundDistanceGain(float distance, float nearDistance, float farDistance, SoundFalloff falloff)
-    {
-        nearDistance = std::max(nearDistance, 0.f);
-        farDistance = std::max(farDistance, nearDistance + 0.01f);
-        if (!(distance > nearDistance))
-            return 1.f;
-        if (distance >= farDistance)
-            return 0.f;
-        if (falloff == SoundFalloff::Linear)
-            return 1.f - (distance - nearDistance) / (farDistance - nearDistance);
-        // Natural: as 1 / distance (6 dB quieter each time the distance doubles), shifted down so it
-        // reaches silence at Far instead of fading for ever. (Near 0: as Near 1 cm.)
-        const float n = std::max(nearDistance, 0.01f);
-        const float atFar = n / farDistance;
-        return std::clamp((n / distance - atFar) / (1.f - atFar), 0.f, 1.f);
-    }
+float SoundDistanceGain(float distance, float nearDistance, float farDistance, SoundFalloff falloff)
+{
+    nearDistance = std::max(nearDistance, 0.f);
+    farDistance = std::max(farDistance, nearDistance + 0.01f);
+    if (!(distance > nearDistance))
+        return 1.f;
+    if (distance >= farDistance)
+        return 0.f;
+    if (falloff == SoundFalloff::Linear)
+        return 1.f - (distance - nearDistance) / (farDistance - nearDistance);
+    // Natural: as 1 / distance (6 dB quieter each time the distance doubles), shifted down so it
+    // reaches silence at Far instead of fading for ever. (Near 0: as Near 1 cm.)
+    const float n = std::max(nearDistance, 0.01f);
+    const float atFar = n / farDistance;
+    return std::clamp((n / distance - atFar) / (1.f - atFar), 0.f, 1.f);
+}
 }
