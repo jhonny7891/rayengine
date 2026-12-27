@@ -19,58 +19,58 @@ namespace ray
         donut::log::Callback g_previous;
         std::filesystem::path g_crashDump;
 
-        const char* SeverityName(donut::log::Severity severity)
-        {
-            switch (severity)
-            {
-            case donut::log::Severity::Debug: return "DEBUG";
-            case donut::log::Severity::Info: return "INFO";
-            case donut::log::Severity::Warning: return "WARNING";
-            case donut::log::Severity::Error: return "ERROR";
-            case donut::log::Severity::Fatal: return "FATAL";
-            default: return "";
-            }
-        }
+const char* SeverityName(donut::log::Severity severity)
+{
+    switch (severity)
+    {
+    case donut::log::Severity::Debug: return "DEBUG";
+    case donut::log::Severity::Info: return "INFO";
+    case donut::log::Severity::Warning: return "WARNING";
+    case donut::log::Severity::Error: return "ERROR";
+    case donut::log::Severity::Fatal: return "FATAL";
+    default: return "";
+    }
+}
     }
 
-    bool StartLogFile(const std::filesystem::path& file)
-    {
-        StopLogFile();
-        std::error_code ec;
-        std::filesystem::create_directories(file.parent_path(), ec);
-        const std::filesystem::path previous = file.parent_path() / (file.stem().string() + "-previous" + file.extension().string());
-        if (std::filesystem::exists(file, ec))
-            std::filesystem::rename(file, previous, ec);
+bool StartLogFile(const std::filesystem::path& file)
+{
+    StopLogFile();
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    const std::filesystem::path previous = file.parent_path() / (file.stem().string() + "-previous" + file.extension().string());
+    if (std::filesystem::exists(file, ec))
+        std::filesystem::rename(file, previous, ec);
 #ifdef _WIN32
-        std::FILE* opened = _wfsopen(file.wstring().c_str(), L"w", 0x20 /* _SH_DENYWR: others may read it while it's written */);
+    std::FILE* opened = _wfsopen(file.wstring().c_str(), L"w", 0x20 /* _SH_DENYWR: others may read it while it's written */);
 #else
-        std::FILE* opened = std::fopen(file.string().c_str(), "w");
+    std::FILE* opened = std::fopen(file.string().c_str(), "w");
 #endif
-        if (!opened)
-            return false;
-        {
-            std::lock_guard lock(g_mutex);
-            g_file = opened;
-            g_path = file;
-            g_crashDump = file.parent_path() / (file.stem().string() + "-crash.dmp");
-        }
-        const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        char stamp[64] = {};
-        std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
-        std::fprintf(opened, "RayEngine log, started %s\n", stamp);
-        std::fflush(opened);
-        g_previous = donut::log::GetCallback();
-        donut::log::SetCallback([](donut::log::Severity severity, const char* text) {
-            if (g_previous)
-                g_previous(severity, text);   // (the console, the debugger, error boxes, as before)
-            std::lock_guard lock(g_mutex);
-            if (!g_file)
-                return;
-            std::fprintf(g_file, "%s: %s\n", SeverityName(severity), text);
-            std::fflush(g_file);
-        });
-        return true;
+    if (!opened)
+        return false;
+    {
+        std::lock_guard lock(g_mutex);
+        g_file = opened;
+        g_path = file;
+        g_crashDump = file.parent_path() / (file.stem().string() + "-crash.dmp");
     }
+    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    char stamp[64] = {};
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+    std::fprintf(opened, "RayEngine log, started %s\n", stamp);
+    std::fflush(opened);
+    g_previous = donut::log::GetCallback();
+    donut::log::SetCallback([](donut::log::Severity severity, const char* text) {
+        if (g_previous)
+            g_previous(severity, text);   // (the console, the debugger, error boxes, as before)
+        std::lock_guard lock(g_mutex);
+        if (!g_file)
+            return;
+        std::fprintf(g_file, "%s: %s\n", SeverityName(severity), text);
+        std::fflush(g_file);
+    });
+    return true;
+}
 
     void StopLogFile()
     {
