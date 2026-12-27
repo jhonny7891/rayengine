@@ -17,20 +17,20 @@ namespace ray
     namespace
     {
         // A program run to its end; its last lines of output are the error when it fails.
-        bool RunTool(const char* program, const std::vector<std::string>& arguments, std::string& error)
-        {
-            BackgroundCommand command;
-            command.Start(program, arguments);
-            command.Wait();
-            const std::vector<std::string> output = command.TakeOutput();
-            const std::optional<int> code = command.TakeExitCode();
-            if (code && *code == 0)
-                return true;
-            error = std::string(program) + " failed";
-            if (!output.empty())
-                error += ": " + output.back();
-            return false;
-        }
+bool RunTool(const char* program, const std::vector<std::string>& arguments, std::string& error)
+{
+    BackgroundCommand command;
+    command.Start(program, arguments);
+    command.Wait();
+    const std::vector<std::string> output = command.TakeOutput();
+    const std::optional<int> code = command.TakeExitCode();
+    if (code && *code == 0)
+        return true;
+    error = std::string(program) + " failed";
+    if (!output.empty())
+        error += ": " + output.back();
+    return false;
+}
 
         std::string Lower(std::string text)
         {
@@ -45,137 +45,144 @@ namespace ray
         }
     }
 
-    PluginInstallTools SystemInstallTools()
-    {
-        PluginInstallTools tools;
-        tools.fetch = [](const std::string& url, const fs::path& file, std::string& error) {
-            // (--fail: a "not found" page isn't kept as the file. --location: GitHub's releases redirect.)
-            return RunTool("curl", { "--fail", "--location", "--silent", "--show-error", "--output", ToUtf8(file), url }, error);
-        };
-        tools.unzip = [](const fs::path& archive, const std::vector<std::string>& entries, const fs::path& folder, std::string& error) {
-            std::vector<std::string> arguments = { "-xf", ToUtf8(archive), "-C", ToUtf8(folder) };
-            arguments.insert(arguments.end(), entries.begin(), entries.end());
+PluginInstallTools SystemInstallTools()
+{
+    PluginInstallTools tools;
+    tools.fetch = [](const std::string& url, const fs::path& file, std::string& error) {
+        // (--fail: a "not found" page isn't kept as the file. --location: GitHub's releases redirect.)
+        return RunTool("curl", { "--fail", "--location", "--silent", "--show-error", "--output", ToUtf8(file), url }, error);
+    };
+    tools.unzip = [](const fs::path& archive, const std::vector<std::string>& entries, const fs::path& folder, std::string& error) {
+        std::string archiveUtf8 = ToUtf8(archive);
+        std::string folderUtf8 = ToUtf8(folder);
+        std::vector<std::string> arguments;
+        arguments.reserve(4 + entries.size());
+        arguments = { "-xf", archiveUtf8, "-C", folderUtf8 };
+        arguments.insert(arguments.end(), entries.begin(), entries.end());
 #ifdef _WIN32
-            return RunTool("tar", arguments, error);   // (Windows' tar is bsdtar: it reads zip archives)
+        return RunTool("tar", arguments, error);   // (Windows' tar is bsdtar: it reads zip archives)
 #else
             // (Linux's usual tar, GNU's, can't read a zip archive: bsdtar where it's installed, else unzip.)
             std::string first;
             if (RunTool("bsdtar", arguments, first))
                 return true;
-            std::vector<std::string> unzip = { "-o", "-q", ToUtf8(archive) };
+            std::vector<std::string> unzip;
+            unzip.reserve(4 + entries.size());
+            unzip = { "-o", "-q", archiveUtf8 };
             unzip.insert(unzip.end(), entries.begin(), entries.end());
-            unzip.insert(unzip.end(), { "-d", ToUtf8(folder) });
+            unzip.insert(unzip.end(), { "-d", folderUtf8 });
             if (RunTool("unzip", unzip, error))
                 return true;
             error = first + "; " + error + " (Linux needs bsdtar or unzip to take files out of a zip archive)";
             return false;
 #endif
         };
-        return tools;
-    }
+    return tools;
+}
 
-    bool InstallPluginFiles(const std::vector<PluginDownload>& downloads, const fs::path& folder, const fs::path& working,
-        const PluginInstallTools& tools, const std::function<void(const std::string&)>& step, std::string& error)
+bool InstallPluginFiles(const std::vector<PluginDownload>& downloads, const fs::path& folder, const fs::path& working,
+    const PluginInstallTools& tools, const std::function<void(const std::string&)>& step, std::string& error)
+{
+    std::error_code ec;
+    fs::remove_all(working, ec);
+    fs::create_directories(working, ec);
+    if (ec)
     {
-        std::error_code ec;
-        fs::remove_all(working, ec);
-        fs::create_directories(working, ec);
-        if (ec)
-        {
-            error = "Couldn't make a working folder (" + working.string() + "): " + ec.message();
-            return false;
-        }
-        const auto say = [&](const std::string& text) {
-            if (step)
-                step(text);
-        };
-        // Everything fetched and checked first; moved beside the plugin only once all of it is right.
-        std::vector<std::pair<fs::path, fs::path>> moves;
-        bool ok = true;
-        for (size_t i = 0; ok && i < downloads.size(); ++i)
-        {
-            const PluginDownload& download = downloads[i];
-            const fs::path fetched = working / ("download" + std::to_string(i));
-            if (download.url.rfind("https://", 0) != 0)
-            {
-                error = "The plugin names a download that isn't https (" + download.url + ").";
-                ok = false;
-                break;
-            }
-            say(download.megabytes ? "Downloading (about " + std::to_string(download.megabytes) + " MB)..." : std::string("Downloading..."));
-            if (!tools.fetch(download.url, fetched, error))
-            {
-                error = "The download failed (" + download.url + "): " + error;
-                ok = false;
-                break;
-            }
-            say("Checking the download...");
-            const std::string hash = Sha256HexOfFile(fetched);
-            if (hash.empty() || hash != Lower(download.sha256))
-            {
-                error = "The download isn't the file the plugin expects (" + download.url + "): nothing was installed.";
-                ok = false;
-                break;
-            }
-            std::vector<std::string> entries;
-            for (const auto& file : download.files)
-            {
-                if (!PlainName(file.second))
-                {
-                    error = "The plugin names a file outside its own folder (" + file.second + ").";
-                    ok = false;
-                    break;
-                }
-                if (!file.first.empty())
-                    entries.push_back(file.first);
-            }
-            if (!ok)
-                break;
-            const fs::path unpacked = working / ("unpacked" + std::to_string(i));
-            if (!entries.empty())
-            {
-                say("Unpacking...");
-                fs::create_directories(unpacked, ec);
-                if (!tools.unzip(fetched, entries, unpacked, error))
-                {
-                    error = "Couldn't unpack the download: " + error;
-                    ok = false;
-                    break;
-                }
-            }
-            for (const auto& file : download.files)
-            {
-                const fs::path from = file.first.empty() ? fetched : unpacked / fs::path(file.first);
-                if (!fs::is_regular_file(from, ec))
-                {
-                    error = "The download doesn't hold " + file.first + ".";
-                    ok = false;
-                    break;
-                }
-                moves.emplace_back(from, folder / file.second);
-            }
-        }
-        if (ok)
-        {
-            say("Installing...");
-            for (const auto& move : moves)
-            {
-                fs::copy_file(move.first, move.second, fs::copy_options::overwrite_existing, ec);
-                if (ec)
-                {
-                    error = "Couldn't write " + move.second.string() + ": " + ec.message();
-                    ok = false;
-                    break;
-                }
-            }
-            // (A failure part way: what was written is taken back, so the plugin still reads as not installed.)
-            if (!ok)
-                for (const auto& move : moves)
-                    fs::remove(move.second, ec);
-        }
-        fs::remove_all(working, ec);
-        return ok;
+        error = "Couldn't make a working folder (" + working.string() + "): " + ec.message();
+        return false;
     }
+    const auto say = [&](const std::string& text) {
+        if (step)
+            step(text);
+    };
+    // Everything fetched and checked first; moved beside the plugin only once all of it is right.
+    std::vector<std::pair<fs::path, fs::path>> moves;
+    moves.reserve(downloads.size());
+    bool ok = true;
+    for (size_t i = 0; ok && i < downloads.size(); ++i)
+    {
+        const auto& download = downloads[i];
+        const fs::path fetched = working / ("download" + std::to_string(i));
+        if (download.url.rfind("https://", 0) != 0)
+        {
+            error = "The plugin names a download that isn't https (" + download.url + ").";
+            ok = false;
+            break;
+        }
+        say(download.megabytes ? "Downloading (about " + std::to_string(download.megabytes) + " MB)..." : std::string("Downloading..."));
+        if (!tools.fetch(download.url, fetched, error))
+        {
+            error = "The download failed (" + download.url + "): " + error;
+            ok = false;
+            break;
+        }
+        say("Checking the download...");
+        const std::string hash = Sha256HexOfFile(fetched);
+        if (hash.empty() || hash != Lower(download.sha256))
+        {
+            error = "The download isn't the file the plugin expects (" + download.url + "): nothing was installed.";
+            ok = false;
+            break;
+        }
+        std::vector<std::string> entries;
+        for (const auto& file : download.files)
+        {
+            if (!PlainName(file.second))
+            {
+                error = "The plugin names a file outside its own folder (" + file.second + ").";
+                ok = false;
+                break;
+            }
+            if (!file.first.empty())
+                entries.push_back(file.first);
+        }
+        if (!ok)
+            break;
+        const fs::path unpacked = working / ("unpacked" + std::to_string(i));
+        if (!entries.empty())
+        {
+            say("Unpacking...");
+            fs::create_directories(unpacked, ec);
+            if (!tools.unzip(fetched, entries, unpacked, error))
+            {
+                error = "Couldn't unpack the download: " + error;
+                ok = false;
+                break;
+            }
+        }
+        for (const auto& file : download.files)
+        {
+            const fs::path from = file.first.empty() ? fetched : unpacked / fs::path(file.first);
+            if (!fs::is_regular_file(from, ec))
+            {
+                error = "The download doesn't hold " + file.first + ".";
+                ok = false;
+                break;
+            }
+            moves.emplace_back(from, folder / file.second);
+        }
+    }
+    if (ok)
+    {
+        say("Installing...");
+        for (const auto& move : moves)
+        {
+            fs::copy_file(move.first, move.second, fs::copy_options::overwrite_existing, ec);
+            if (ec)
+            {
+                error = "Couldn't write " + move.second.string() + ": " + ec.message();
+                ok = false;
+                break;
+            }
+        }
+        // (A failure part way: what was written is taken back, so the plugin still reads as not installed.)
+        if (!ok)
+            for (const auto& move : moves)
+                fs::remove(move.second, ec);
+    }
+    fs::remove_all(working, ec);
+    return ok;
+}
 
     PluginInstall::~PluginInstall()
     {
@@ -188,32 +195,32 @@ namespace ray
         }
     }
 
-    void PluginInstall::Start(const std::vector<PluginDownload>& downloads, const fs::path& folder, PluginInstallTools tools)
-    {
-        if (m_state->running.load())
-            return;
-        if (m_thread.joinable())
-            m_thread.join();
-        m_state = std::make_shared<State>();
-        m_state->running = true;
-        m_state->status = "Starting...";
-        std::error_code ec;
-        m_state->working = fs::temp_directory_path(ec) / "RayEnginePluginInstall";
-        m_started = true;
-        m_thread = std::thread([state = m_state, downloads, folder, tools = std::move(tools)] {
-            std::string error;
-            const bool ok = InstallPluginFiles(downloads, folder, state->working, tools, [&](const std::string& text) {
-                std::lock_guard lock(state->mutex);
-                state->status = text;
-            }, error);
-            {
-                std::lock_guard lock(state->mutex);
-                state->status = ok ? "Installed." : error;
-            }
-            state->succeeded = ok;
-            state->running = false;
-        });
-    }
+void PluginInstall::Start(const std::vector<PluginDownload>& downloads, const fs::path& folder, PluginInstallTools tools)
+{
+    if (m_state->running.load())
+        return;
+    if (m_thread.joinable())
+        m_thread.join();
+    m_state = std::make_shared<State>();
+    m_state->running = true;
+    m_state->status = "Starting...";
+    std::error_code ec;
+    m_state->working = fs::temp_directory_path(ec) / "RayEnginePluginInstall";
+    m_started = true;
+    m_thread = std::thread([state = m_state, downloads, folder, tools = std::move(tools)] {
+        std::string error;
+        const bool ok = InstallPluginFiles(downloads, folder, state->working, tools, [&](const std::string& text) {
+            std::lock_guard lock(state->mutex);
+            state->status = text;
+        }, error);
+        {
+            std::lock_guard lock(state->mutex);
+            state->status = ok ? "Installed." : error;
+        }
+        state->succeeded = ok;
+        state->running = false;
+    });
+}
 
     std::string PluginInstall::Status() const
     {
@@ -221,13 +228,23 @@ namespace ray
         return m_state->status;
     }
 
-    uint32_t PluginInstall::DownloadedMegabytes() const
+uint32_t PluginInstall::DownloadedMegabytes() const
+{
+    std::error_code ec;
+    uint64_t bytes = 0;
+    for (fs::directory_iterator it(m_state->working, ec), end; !ec && it != end; it.increment(ec))
     {
-        std::error_code ec;
-        uint64_t bytes = 0;
-        for (fs::directory_iterator it(m_state->working, ec), end; !ec && it != end; it.increment(ec))
-            if (it->is_regular_file(ec))
-                bytes += it->file_size(ec);
-        return uint32_t(bytes >> 20);
+        if (ec)
+            return 0;
+        if (it->is_regular_file(ec))
+        {
+            if (ec)
+                return 0;
+            bytes += it->file_size(ec);
+            if (ec)
+                return 0;
+        }
     }
+    return uint32_t(bytes >> 20);
+}
 }
