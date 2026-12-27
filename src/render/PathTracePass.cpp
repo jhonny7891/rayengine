@@ -146,46 +146,46 @@ namespace ray
         return m_pipeline != nullptr;
     }
 
-    PreparedPipeline PathTracePass::PrepareRayTracingPipeline(donut::engine::ShaderFactory& factory, uint32_t surfaceShaders, bool apart) const
-    {
-        // (Touches nothing of the pass's but its layouts and device: safe on another thread.)
-        PreparedPipeline prepared;
-        prepared.surfaceShaders = surfaceShaders;
-        prepared.apart = apart;
-        if (!m_device->queryFeatureSupport(nvrhi::Feature::RayTracingPipeline) || surfaceShaders == 0)
-            return prepared;
-        if (!prepared.libraries.Load(factory, "rayengine/PathTraceDxr", surfaceShaders, apart))
-            return prepared;
-        const PipelineLibraries& libraries = prepared.libraries;
-        nvrhi::rt::PipelineDesc desc;
-        desc.globalBindingLayouts = { m_rtBindingLayout, m_bindlessLayout };
-        // (Cutout surfaces' holes: one any-hit shader for every hit group, run only for geometry not
-        // marked opaque, as RAY_QUERY_PROCEED's check in the compute version.)
-        nvrhi::ShaderHandle anyHit = libraries.Shader("AnyHit", nvrhi::ShaderType::AnyHit);
-        desc.shaders = {
-            { "RayGen", libraries.Shader("RayGen", nvrhi::ShaderType::RayGeneration), nullptr },
-            { "Miss", libraries.Shader("Miss", nvrhi::ShaderType::Miss), nullptr },
-        };
-        for (uint32_t i = 0; i < surfaceShaders; ++i)
-        {
-            nvrhi::rt::PipelineHitGroupDesc group;
-            group.exportName = "Hit" + std::to_string(i);
-            group.closestHitShader = libraries.Hit(i, "ClosestHit", nvrhi::ShaderType::ClosestHit);
-            group.anyHitShader = anyHit;
-            desc.hitGroups.push_back(group);
-        }
-        // SurfacePayload in PathTraceDxr.hlsl: 31 four-byte numbers (the shadow terminator added two,
-        // water's scattering three: R2).
-        desc.maxPayloadSize = 31 * sizeof(float);
-        desc.maxAttributeSize = 2 * sizeof(float);
-        desc.maxRecursionDepth = 1;
-        // (Cutouts' opacity micromaps, where the GPU has them: performance P4.)
-        desc.allowOpacityMicromaps = m_device->queryFeatureSupport(nvrhi::Feature::RayTracingOpacityMicromap);
-        const auto started = std::chrono::steady_clock::now();
-        prepared.pipeline = m_device->createRayTracingPipeline(desc);
-        prepared.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+PreparedPipeline PathTracePass::PrepareRayTracingPipeline(donut::engine::ShaderFactory& factory, uint32_t surfaceShaders, bool apart) const
+{
+    // (Touches nothing of the pass's but its layouts and device: safe on another thread.)
+    PreparedPipeline prepared;
+    prepared.surfaceShaders = surfaceShaders;
+    prepared.apart = apart;
+    if (!m_device->queryFeatureSupport(nvrhi::Feature::RayTracingPipeline) || surfaceShaders == 0)
         return prepared;
+    if (!prepared.libraries.Load(factory, "rayengine/PathTraceDxr", surfaceShaders, apart))
+        return prepared;
+    const auto& libraries = prepared.libraries;
+    nvrhi::rt::PipelineDesc desc;
+    desc.globalBindingLayouts = { m_rtBindingLayout, m_bindlessLayout };
+    // (Cutout surfaces' holes: one any-hit shader for every hit group, run only for geometry not
+    // marked opaque, as RAY_QUERY_PROCEED's check in the compute version.)
+    nvrhi::ShaderHandle anyHit = libraries.Shader("AnyHit", nvrhi::ShaderType::AnyHit);
+    desc.shaders = {
+        { "RayGen", libraries.Shader("RayGen", nvrhi::ShaderType::RayGeneration), nullptr },
+        { "Miss", libraries.Shader("Miss", nvrhi::ShaderType::Miss), nullptr },
+    };
+    for (uint32_t i = 0; i < surfaceShaders; ++i)
+    {
+        nvrhi::rt::PipelineHitGroupDesc group;
+        group.exportName = "Hit" + std::to_string(i);
+        group.closestHitShader = libraries.Hit(i, "ClosestHit", nvrhi::ShaderType::ClosestHit);
+        group.anyHitShader = anyHit;
+        desc.hitGroups.push_back(group);
     }
+    // SurfacePayload in PathTraceDxr.hlsl: 31 four-byte numbers (the shadow terminator added two,
+    // water's scattering three: R2).
+    desc.maxPayloadSize = 31 * sizeof(float);
+    desc.maxAttributeSize = 2 * sizeof(float);
+    desc.maxRecursionDepth = 1;
+    // (Cutouts' opacity micromaps, where the GPU has them: performance P4.)
+    desc.allowOpacityMicromaps = m_device->queryFeatureSupport(nvrhi::Feature::RayTracingOpacityMicromap);
+    const auto started = std::chrono::steady_clock::now();
+    prepared.pipeline = m_device->createRayTracingPipeline(desc);
+    prepared.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    return prepared;
+}
 
     bool PathTracePass::CreateRayTracingPipeline(uint32_t surfaceShaders)
     {
@@ -207,49 +207,55 @@ namespace ray
         return m_rtPipeline != nullptr;
     }
 
-    void PathTracePass::SetGeometryShaders(const std::vector<uint32_t>& shaderOfGeometry)
-    {
-        if (&shaderOfGeometry != &m_geometryShaders)
-            m_geometryShaders = shaderOfGeometry;   // (kept for a pipeline made later)
-        if (!m_rtPipeline)
-            return;
-        m_rtShaderTable = m_rtPipeline->createShaderTable();
-        m_rtShaderTable->setRayGenerationShader("RayGen");
-        m_rtShaderTable->addMissShader("Miss");
-        // One record per geometry, in global geometry order (an empty scene still gets one).
-        for (uint32_t shader : shaderOfGeometry)
-            m_rtShaderTable->addHitGroup(("Hit" + std::to_string(shader < m_rtSurfaceShaders ? shader : 0)).c_str());
-        if (shaderOfGeometry.empty())
-            m_rtShaderTable->addHitGroup("Hit0");
+void PathTracePass::SetGeometryShaders(const std::vector<uint32_t>& shaderOfGeometry)
+{
+    if (&shaderOfGeometry != &m_geometryShaders)
+        m_geometryShaders = shaderOfGeometry;   // (kept for a pipeline made later)
+    if (!m_rtPipeline)
+        return;
+    m_rtShaderTable = m_rtPipeline->createShaderTable();
+    m_rtShaderTable->setRayGenerationShader("RayGen");
+    m_rtShaderTable->addMissShader("Miss");
+
+    if (shaderOfGeometry.empty()) {
+        m_rtShaderTable->addHitGroup("Hit0");
         m_accumulatedFrames = 0;
+        return;
     }
 
-    void PathTracePass::Resize(uint32_t width, uint32_t height)
-    {
-        if (width == m_width && height == m_height && m_output)
-            return;
+    uint32_t rtSurfaceShaders = m_rtSurfaceShaders;
+    for (uint32_t shader : shaderOfGeometry)
+        m_rtShaderTable->addHitGroup(("Hit" + std::to_string(shader < rtSurfaceShaders ? shader : 0)).c_str());
 
-        m_width = width;
-        m_height = height;
+    m_accumulatedFrames = 0;
+}
 
-        nvrhi::TextureDesc desc;
-        desc.width = width;
-        desc.height = height;
-        desc.isUAV = true;
-        desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-        desc.keepInitialState = true;
+void PathTracePass::Resize(uint32_t width, uint32_t height)
+{
+    if (width == m_width && height == m_height && m_output)
+        return;
 
-        desc.format = nvrhi::Format::RGBA32_FLOAT;
-        desc.debugName = "PathTraceAccumulation";
-        m_accumulation = m_device->createTexture(desc);
+    m_width = width;
+    m_height = height;
 
-        desc.format = nvrhi::Format::RGBA8_UNORM;   // holds sRGB-encoded values
-        desc.debugName = "PathTraceOutput";
-        m_output = m_device->createTexture(desc);
+    nvrhi::TextureDesc desc;
+    desc.width = width;
+    desc.height = height;
+    desc.isUAV = true;
+    desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+    desc.keepInitialState = true;
 
-        m_bindingSet = nullptr;
-        m_accumulatedFrames = 0;
-    }
+    desc.format = nvrhi::Format::RGBA32_FLOAT;
+    desc.debugName = "PathTraceAccumulation";
+    m_accumulation = m_device->createTexture(desc);
+
+    desc.format = nvrhi::Format::RGBA8_UNORM;   // holds sRGB-encoded values
+    desc.debugName = "PathTraceOutput";
+    m_output = m_device->createTexture(desc);
+
+    m_bindingSet = nullptr;
+    m_accumulatedFrames = 0;
+}
 
     void PathTracePass::Render(nvrhi::ICommandList* commandList, const engine::Scene& scene,
         const GpuScene& gpuScene, const CameraState& camera, const PathTraceSettings& settings,
