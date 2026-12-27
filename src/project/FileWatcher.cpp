@@ -29,41 +29,43 @@ namespace ray
     {
     }
 
-    FileWatcher::Listing FileWatcher::ScanFolder(const fs::path& folder, bool includeSidecars)
+FileWatcher::Listing FileWatcher::ScanFolder(const fs::path& folder, bool includeSidecars)
+{
+    const fs::path& m_folder = folder;   // (as it read when it was a member)
+    const bool m_includeSidecars = includeSidecars;
+    std::unordered_map<std::string, FileState> files;
+    std::error_code ec;
+    // Files can vanish while we list them (an exporter swapping a temp file into place), so
+    // every filesystem call takes an error code and a failure just skips that entry.
+    fs::recursive_directory_iterator it(m_folder, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
     {
-        const fs::path& m_folder = folder;   // (as it read when it was a member)
-        const bool m_includeSidecars = includeSidecars;
-        std::unordered_map<std::string, FileState> files;
-        std::error_code ec;
-        // Files can vanish while we list them (an exporter swapping a temp file into place), so
-        // every filesystem call takes an error code and a failure just skips that entry.
-        fs::recursive_directory_iterator it(m_folder, fs::directory_options::skip_permission_denied, ec);
-        const fs::recursive_directory_iterator end;
-        for (; !ec && it != end; it.increment(ec))
+        const std::string name = ToUtf8(it->path().filename());
+        std::error_code entryEc;
+        if (it->is_directory(entryEc))
         {
-            const std::string name = ToUtf8(it->path().filename());
-            std::error_code entryEc;
-            if (it->is_directory(entryEc))
-            {
-                if (IsIgnoredName(name))
-                    it.disable_recursion_pending();
-                continue;
-            }
-            const bool sidecar = m_includeSidecars && EndsWith(name, kMetaExtension) && name[0] != '.';
-            if ((IsIgnoredName(name) && !sidecar) || !it->is_regular_file(entryEc))
-                continue;
-
-            FileState state;
-            state.size = it->file_size(entryEc);
-            if (entryEc)
-                continue;
-            state.modified = int64_t(it->last_write_time(entryEc).time_since_epoch().count());
-            if (entryEc)
-                continue;
-            files[ToUtf8(fs::relative(it->path(), m_folder, entryEc))] = state;
+            if (IsIgnoredName(name))
+                it.disable_recursion_pending();
+            continue;
         }
-        return files;
+        const bool sidecar = m_includeSidecars && EndsWith(name, kMetaExtension) && name[0] != '.';
+        if ((IsIgnoredName(name) && !sidecar) || !it->is_regular_file(entryEc))
+            continue;
+
+        FileState state;
+        state.size = it->file_size(entryEc);
+        if (entryEc)
+            continue;
+        state.modified = int64_t(it->last_write_time(entryEc).time_since_epoch().count());
+        if (entryEc)
+            continue;
+
+        const std::string relativePath = ToUtf8(fs::relative(it->path(), m_folder, entryEc));
+        files[relativePath] = state;
     }
+    return files;
+}
 
     // `path` is `trusted`, inside it, or its sidecar.
     static bool IsTrusted(const std::string& path, const std::vector<std::string>& trusted)
