@@ -146,25 +146,34 @@ namespace ray
         return true;
     }
 
-    bool ProjectBox(const float3& position, const float3& forward, const float3& up, float verticalFovDegrees,
-        const float2& viewportSize, const box3& box, float2& lo, float2& hi)
+bool ProjectBox(const float3& position, const float3& forward, const float3& up, float verticalFovDegrees,
+    const float2& viewportSize, const box3& box, float2& lo, float2& hi)
+{
+    lo = float2(INFINITY);
+    hi = float2(-INFINITY);
+    bool any = false;
+
+    // Pre-calculate box dimensions
+    const float boxMaxX = box.m_maxs.x;
+    const float boxMinX = box.m_mins.x;
+    const float boxMaxY = box.m_maxs.y;
+    const float boxMinY = box.m_mins.y;
+    const float boxMaxZ = box.m_maxs.z;
+    const float boxMinZ = box.m_mins.z;
+
+    for (int corner = 0; corner < 8; ++corner)
     {
-        lo = float2(INFINITY);
-        hi = float2(-INFINITY);
-        bool any = false;
-        for (int corner = 0; corner < 8; ++corner)
-        {
-            const float3 p((corner & 1) ? box.m_maxs.x : box.m_mins.x, (corner & 2) ? box.m_maxs.y : box.m_mins.y,
-                (corner & 4) ? box.m_maxs.z : box.m_mins.z);
-            float2 pixel;
-            if (!ProjectToViewport(position, forward, up, verticalFovDegrees, viewportSize, p, pixel))
-                continue;
-            lo = min(lo, pixel);
-            hi = max(hi, pixel);
-            any = true;
-        }
-        return any;
+        const float3 p((corner & 1) ? boxMaxX : boxMinX, (corner & 2) ? boxMaxY : boxMinY,
+            (corner & 4) ? boxMaxZ : boxMinZ);
+        float2 pixel;
+        if (!ProjectToViewport(position, forward, up, verticalFovDegrees, viewportSize, p, pixel))
+            continue;
+        lo = min(lo, pixel);
+        hi = max(hi, pixel);
+        any = true;
     }
+    return any;
+}
 
     bool BoxOverlapsRect(const float3& position, const float3& forward, const float3& up, float verticalFovDegrees,
         const float2& viewportSize, const box3& box, const float2& rectMin, const float2& rectMax)
