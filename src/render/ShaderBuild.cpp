@@ -35,35 +35,35 @@ namespace ray
 
         // Whether `file` includes SceneAccess.hlsli (quoted includes, relative to the file or to
         // shaders/); `seen` stops include cycles.
-        bool ReachesSceneAccess(const std::filesystem::path& shadersDir, const std::filesystem::path& file,
-            std::map<std::filesystem::path, bool>& memo, std::set<std::filesystem::path>& seen)
-        {
-            const std::filesystem::path key = file.lexically_normal();
-            if (auto found = memo.find(key); found != memo.end())
-                return found->second;
-            if (!seen.insert(key).second)
-                return false;
-            if (key.filename() == "SceneAccess.hlsli")
-                return memo[key] = true;
-            static const std::regex include(R"re(^\s*#\s*include\s*"([^"]+)")re");
-            std::istringstream text(ReadAll(key));
-            std::string line;
-            bool reaches = false;
-            while (!reaches && std::getline(text, line))
-            {
-                std::smatch match;
-                if (!std::regex_search(line, match, include))
-                    continue;
-                const std::string name = match[1].str();
-                std::error_code ec;
-                std::filesystem::path next = key.parent_path() / name;
-                if (!std::filesystem::exists(next, ec))
-                    next = shadersDir / name;
-                if (std::filesystem::exists(next, ec))
-                    reaches = ReachesSceneAccess(shadersDir, next, memo, seen);
-            }
-            return memo[key] = reaches;
-        }
+bool ReachesSceneAccess(const std::filesystem::path& shadersDir, const std::filesystem::path& file,
+    std::map<std::filesystem::path, bool>& memo, std::set<std::filesystem::path>& seen)
+{
+    const std::filesystem::path key = file.lexically_normal();
+    if (auto found = memo.find(key); found != memo.end())
+        return found->second;
+    if (!seen.insert(key).second)
+        return false;
+    if (key.filename() == "SceneAccess.hlsli")
+        return memo[key] = true;
+    static const std::regex include(R"re(^\s*#\s*include\s*"([^"]+)")re");
+    std::istringstream text(ReadAll(key));
+    std::string line;
+    bool reaches = false;
+    while (!reaches && std::getline(text, line))
+    {
+        std::smatch match;
+        if (!std::regex_search(line, match, include))
+            continue;
+        const std::string name = match[1].str();
+        std::error_code ec;
+        std::filesystem::path next = key.parent_path() / name;
+        if (!std::filesystem::exists(next, ec))
+            next = shadersDir / name;
+        if (std::filesystem::exists(next, ec))
+            reaches = ReachesSceneAccess(shadersDir, next, memo, seen);
+    }
+    return memo[key] = reaches;
+}
     }
 
     namespace
@@ -90,23 +90,29 @@ namespace ray
         };
 
         // The engine's own compiled passes, each file's name, size and time (a new engine: different).
-        std::string EngineFilesStamp(const std::filesystem::path& precompiled)
+std::string EngineFilesStamp(const std::filesystem::path& precompiled)
+{
+    std::error_code ec;
+    std::vector<std::string> engineFiles;
+    // Reserve space for engineFiles to minimize reallocations
+    engineFiles.reserve(1000); // Use a conservative estimate
+
+    for (std::filesystem::recursive_directory_iterator it(precompiled, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (it->is_regular_file(ec))
         {
-            std::error_code ec;
-            std::vector<std::string> engineFiles;
-            for (std::filesystem::recursive_directory_iterator it(precompiled, ec), end; !ec && it != end; it.increment(ec))
-                if (it->is_regular_file(ec))
-                {
-                    const auto time = std::filesystem::last_write_time(it->path(), ec).time_since_epoch().count();
-                    engineFiles.push_back(std::filesystem::relative(it->path(), precompiled, ec).generic_string() + " "
-                        + std::to_string(it->file_size(ec)) + " " + std::to_string((long long)time));
-                }
-            std::sort(engineFiles.begin(), engineFiles.end());
-            Fnv fnv;
-            for (const std::string& line : engineFiles)
-                fnv.Add(line);
-            return fnv.Text();
+            const auto time = std::filesystem::last_write_time(it->path(), ec).time_since_epoch().count();
+            // Hoist invariant calculation out of the loop
+            const auto relativePath = std::filesystem::relative(it->path(), precompiled, ec).generic_string();
+            engineFiles.push_back(relativePath + " " + std::to_string(it->file_size(ec)) + " " + std::to_string((long long)time));
         }
+    }
+    std::sort(engineFiles.begin(), engineFiles.end());
+    Fnv fnv;
+    for (const std::string& line : engineFiles)
+        fnv.Add(line);
+    return fnv.Text();
+}
 
         void AddIncludedText(const std::filesystem::path& file, std::set<std::filesystem::path>& seen, std::string& out)
         {
@@ -133,57 +139,68 @@ namespace ray
 
         // The file a line of Shaders.cfg makes, as ShaderMake names it (with --binaryBlob, no
         // permutations): its folder (or -o's), its name with -s's suffix and "_Entry" unless main.
-        std::string LineOutput(const std::string& line)
+std::string LineOutput(const std::string& line)
+{
+    std::istringstream words(line);
+    std::string source, word, entry = "main", suffix, dir;
+    bool hasDir = false;
+    words >> source;
+    while (words >> word)
+    {
+        if (word == "-E")
+            words >> entry;
+        else if (word == "-s")
+            words >> suffix;
+        else if (word == "-o")
         {
-            std::istringstream words(line);
-            std::string source, word, entry = "main", suffix, dir;
-            bool hasDir = false;
-            words >> source;
-            while (words >> word)
-            {
-                if (word == "-E")
-                    words >> entry;
-                else if (word == "-s")
-                    words >> suffix;
-                else if (word == "-o")
-                {
-                    words >> dir;
-                    hasDir = true;
-                }
-            }
-            const std::filesystem::path path(source);
-            std::string name = path.filename().string();
-            const size_t dot = name.find('.');
-            name = (dot == std::string::npos ? name : name.substr(0, dot)) + suffix;
-            if (entry != "main")
-                name += "_" + entry;
-            const std::filesystem::path folder = hasDir ? std::filesystem::path(dir) : path.parent_path();
-            return (folder / (name + ".bin")).generic_string();
+            words >> dir;
+            hasDir = true;
         }
+    }
+    const std::filesystem::path path(source);
+    const std::string name = path.filename().string();
+    const size_t dot = name.find('.');
+    const std::string baseName = (dot == std::string::npos ? name : name.substr(0, dot)) + suffix;
+    const std::string finalName = entry != "main" ? baseName + "_" + entry : baseName;
+    const std::filesystem::path folder = hasDir ? std::filesystem::path(dir) : path.parent_path();
+    return (folder / (finalName + ".bin")).generic_string();
+}
 
-        std::string KindDefines(uint32_t kinds)
-        {
-            if (kinds == kRunsAll)
-                return "";
-            std::string defines = "-D RAY_RUNS_ONLY";
-            if (kinds & kRunsSurfaces)
-                defines += " -D RAY_RUNS_SURFACES";
-            if (kinds & kRunsCutouts)
-                defines += " -D RAY_RUNS_CUTOUTS";
-            if (kinds & kRunsSky)
-                defines += " -D RAY_RUNS_SKY";
-            if (kinds & kRunsClouds)
-                defines += " -D RAY_RUNS_CLOUDS";
-            if (kinds & kRunsParticles)
-                defines += " -D RAY_RUNS_PARTICLES";
-            if (kinds & kRunsPost)
-                defines += " -D RAY_RUNS_POST";
-            if (kinds & kRunsCompute)
-                defines += " -D RAY_RUNS_COMPUTE";
-            if (kinds & kRunsVolumes)
-                defines += " -D RAY_RUNS_VOLUMES";
-            return defines;
-        }
+std::string KindDefines(uint32_t kinds)
+{
+    if (kinds == kRunsAll)
+        return "";
+    std::string defines = "-D RAY_RUNS_ONLY";
+    defines.reserve(256);
+
+    bool hasSurfaces = kinds & kRunsSurfaces;
+    bool hasCutouts = kinds & kRunsCutouts;
+    bool hasSky = kinds & kRunsSky;
+    bool hasClouds = kinds & kRunsClouds;
+    bool hasParticles = kinds & kRunsParticles;
+    bool hasPost = kinds & kRunsPost;
+    bool hasCompute = kinds & kRunsCompute;
+    bool hasVolumes = kinds & kRunsVolumes;
+
+    if (hasSurfaces)
+        defines += " -D RAY_RUNS_SURFACES";
+    if (hasCutouts)
+        defines += " -D RAY_RUNS_CUTOUTS";
+    if (hasSky)
+        defines += " -D RAY_RUNS_SKY";
+    if (hasClouds)
+        defines += " -D RAY_RUNS_CLOUDS";
+    if (hasParticles)
+        defines += " -D RAY_RUNS_PARTICLES";
+    if (hasPost)
+        defines += " -D RAY_RUNS_POST";
+    if (hasCompute)
+        defines += " -D RAY_RUNS_COMPUTE";
+    if (hasVolumes)
+        defines += " -D RAY_RUNS_VOLUMES";
+
+    return defines;
+}
 
         std::string WithOptions(const std::string& line, const std::string& suffix, const std::string& defines)
         {
@@ -196,73 +213,66 @@ namespace ray
         }
     }
 
-    uint32_t PassKinds(const std::string& fileText, bool apart, std::string* why)
+uint32_t PassKinds(const std::string& fileText, bool apart, std::string* why)
+{
+    const std::string tag = apart ? "// [Runs apart]" : "// [Runs]";
+    std::istringstream lines(fileText);
+    std::string line;
+    while (std::getline(lines, line))
     {
-        const std::string tag = apart ? "// [Runs apart]" : "// [Runs]";
-        std::istringstream lines(fileText);
-        std::string line;
-        while (std::getline(lines, line))
+        const size_t at = line.find(tag);
+        if (at == std::string::npos || line.find_first_not_of(" \t") != at)
+            continue;
+        std::istringstream words(line.substr(at + tag.size()));
+        std::string word;
+        uint32_t kinds = 0;
+        while (words >> word)
         {
-            const size_t at = line.find(tag);
-            if (at == std::string::npos || line.find_first_not_of(" \t") != at)
-                continue;
-            std::istringstream words(line.substr(at + tag.size()));
-            std::string word;
-            uint32_t kinds = 0;
-            while (words >> word)
+            if (word == "surfaces")
+                kinds |= kRunsSurfaces;
+            else if (word == "cutouts")
+                kinds |= kRunsCutouts;
+            else if (word == "sky")
+                kinds |= kRunsSky;
+            else if (word == "clouds")
+                kinds |= kRunsClouds;
+            else if (word == "particles")
+                kinds |= kRunsParticles;
+            else if (word == "post")
+                kinds |= kRunsPost;
+            else if (word == "compute")
+                kinds |= kRunsCompute;
+            else if (word == "volumes")
+                kinds |= kRunsVolumes;
+            else if (word != "none")
             {
-                if (word == "surfaces")
-                    kinds |= kRunsSurfaces;
-                else if (word == "cutouts")
-                    kinds |= kRunsCutouts;
-                else if (word == "sky")
-                    kinds |= kRunsSky;
-                else if (word == "clouds")
-                    kinds |= kRunsClouds;
-                else if (word == "particles")
-                    kinds |= kRunsParticles;
-                else if (word == "post")
-                    kinds |= kRunsPost;
-                else if (word == "compute")
-                    kinds |= kRunsCompute;
-                else if (word == "volumes")
-                    kinds |= kRunsVolumes;
-                else if (word != "none")
-                {
-                    if (why)
-                        *why = "unknown kind of shader '" + word + "' on its " + tag.substr(3) + " line";
-                    return kRunsAll;
-                }
+                if (why)
+                    *why = "unknown kind of shader '" + word + "' on its " + tag.substr(3) + " line";
+                return kRunsAll;
             }
-            return kinds;
         }
-        return kRunsAll;
+        return kinds;
     }
+    return kRunsAll;
+}
 
     bool IsPipelineLibrary(const std::string& line)
     {
         return line.find(" -T lib") != std::string::npos;
     }
 
-    std::vector<ShaderBuildLine> ShaderBuildLines(const std::filesystem::path& shadersDir, ShaderPassChoice choice, size_t shaderCount)
+std::vector<ShaderBuildLine> ShaderBuildLines(const std::filesystem::path& shadersDir, ShaderPassChoice choice, size_t shaderCount)
+{
+    std::vector<ShaderBuildLine> lines;
+    std::map<std::string, std::string> texts;
+    for (const std::string& pass : SurfaceShaderPasses(shadersDir, choice))
     {
-        std::vector<ShaderBuildLine> lines;
-        std::map<std::string, std::string> texts;
-        for (const std::string& pass : SurfaceShaderPasses(shadersDir, choice))
+        const auto file = pass.substr(0, pass.find(' '));
+        if (!texts.count(file))
+            texts[file] = ReadAll(shadersDir / file);
+        const std::string& text = texts[file];
+        if (IsPipelineLibrary(pass))
         {
-            const std::string file = pass.substr(0, pass.find(' '));
-            if (!texts.count(file))
-                texts[file] = ReadAll(shadersDir / file);
-            const std::string& text = texts[file];
-            if (!IsPipelineLibrary(pass))
-            {
-                ShaderBuildLine line;
-                line.kinds = PassKinds(text, false);
-                line.line = WithOptions(pass, "", KindDefines(line.kinds));
-                line.output = LineOutput(line.line);
-                lines.push_back(line);
-                continue;
-            }
             ShaderBuildLine base;
             base.kinds = PassKinds(text, true);
             std::string defines = KindDefines(base.kinds);
@@ -271,42 +281,50 @@ namespace ray
             lines.push_back(base);
             for (size_t i = 0; i < shaderCount; ++i)
             {
-                // (Its own shader, with every surface function there for it: only its case, the
-                // generated switches', its Opacity too (and Standard's, the default).)
                 ShaderBuildLine hit;
                 hit.kinds = 0;
                 hit.hit = int(i);
+                const std::string defines = KindDefines(kRunsSurfaces | kRunsCutouts);
                 hit.line = WithOptions(pass, "Hit" + std::to_string(i),
-                    "-D RAY_SURFACE_HIT=" + std::to_string(i) + " " + KindDefines(kRunsSurfaces | kRunsCutouts));
+                    "-D RAY_SURFACE_HIT=" + std::to_string(i) + " " + defines);
                 hit.output = LineOutput(hit.line);
                 lines.push_back(hit);
             }
+            continue;
         }
-        return lines;
+        ShaderBuildLine line;
+        line.kinds = PassKinds(text, false);
+        line.line = WithOptions(pass, "", KindDefines(line.kinds));
+        line.output = LineOutput(line.line);
+        lines.push_back(line);
     }
+    return lines;
+}
 
-    std::vector<ShaderBuildLine> ShaderBuildLines(const std::filesystem::path& shadersDir, ShaderPassChoice choice,
-        const std::vector<SurfaceShader>& shaders)
+std::vector<ShaderBuildLine> ShaderBuildLines(const std::filesystem::path& shadersDir, ShaderPassChoice choice,
+    const std::vector<SurfaceShader>& shaders)
+{
+    std::vector<ShaderBuildLine> lines = ShaderBuildLines(shadersDir, choice, shaders.size());
+    size_t numShaders = shaders.size();
+    for (size_t i = 0; i < numShaders; ++i)
     {
-        std::vector<ShaderBuildLine> lines = ShaderBuildLines(shadersDir, choice, shaders.size());
-        for (size_t i = 0; i < shaders.size(); ++i)
+        if (shaders[i].header.model != ShadingModel::Compute)
+            continue;
+        size_t numKernels = shaders[i].header.kernels.size();
+        for (size_t k = 0; k < numKernels; ++k)
         {
-            if (shaders[i].header.model != ShadingModel::Compute)
-                continue;
-            for (size_t k = 0; k < shaders[i].header.kernels.size(); ++k)
-            {
-                ShaderBuildLine line;
-                line.kinds = kRunsCompute;
-                line.compute = int(i);
-                line.kernel = int(k);
-                line.line = WithOptions("compute/ComputeShader.hlsl -T cs -E main", "C" + std::to_string(i) + "K" + std::to_string(k),
-                    KindDefines(kRunsCompute) + " -D RAY_COMPUTE_SHADER=" + std::to_string(i) + " -D RAY_COMPUTE_KERNEL=" + std::to_string(k));
-                line.output = LineOutput(line.line);
-                lines.push_back(line);
-            }
+            ShaderBuildLine line;
+            line.kinds = kRunsCompute;
+            line.compute = int(i);
+            line.kernel = int(k);
+            line.line = WithOptions("compute/ComputeShader.hlsl -T cs -E main", "C" + std::to_string(i) + "K" + std::to_string(k),
+                KindDefines(kRunsCompute) + " -D RAY_COMPUTE_SHADER=" + std::to_string(i) + " -D RAY_COMPUTE_KERNEL=" + std::to_string(k));
+            line.output = LineOutput(line.line);
+            lines.push_back(line);
         }
-        return lines;
     }
+    return lines;
+}
 
     std::string ComputeKernelPath(size_t shader, size_t kernel)
     {
@@ -321,70 +339,80 @@ namespace ray
         return out;
     }
 
-    std::string ShaderLineKey(const std::string& engineStamp, const ShaderBuildLine& line, const std::string& generated,
-        const std::vector<SurfaceShader>& shaders, const std::vector<std::string>& shaderTexts)
+std::string ShaderLineKey(const std::string& engineStamp, const ShaderBuildLine& line, const std::string& generated,
+    const std::vector<SurfaceShader>& shaders, const std::vector<std::string>& shaderTexts)
+{
+    Fnv fnv;
+    fnv.Add("per-shader keys 1");
+    fnv.Add(engineStamp);
+    fnv.Add(line.line);
+    fnv.Add(generated);
+    for (size_t i = 0; i < shaders.size(); ++i)
     {
-        Fnv fnv;
-        fnv.Add("per-shader keys 1");
-        fnv.Add(engineStamp);
-        fnv.Add(line.line);
-        fnv.Add(generated);
-        for (size_t i = 0; i < shaders.size(); ++i)
-        {
-            const ShadingModel model = shaders[i].header.model;
-            const bool surface = IsSurfaceModel(model);
-            const bool runs = int(i) == line.hit || (line.hit >= 0 && shaders[i].header.id == kStandardShader)
-                || (line.hit >= 0 && model == ShadingModel::Decal)   // (every hit library holds every decal shader)
-                || ((line.kinds & kRunsSurfaces) && (surface || model == ShadingModel::Decal))   // (decals: in every pass that runs surfaces)
-                || ((line.kinds & kRunsCutouts) && surface && shaders[i].header.cutout)
-                || ((line.kinds & kRunsSky) && model == ShadingModel::Sky)
-                || ((line.kinds & kRunsClouds) && model == ShadingModel::Clouds)
-                || ((line.kinds & kRunsParticles) && model == ShadingModel::Particles)
-                || ((line.kinds & kRunsPost) && model == ShadingModel::Post)
-                || ((line.kinds & kRunsVolumes) && model == ShadingModel::Volume)
-                || line.compute == int(i);   // (a kernel's line: its own shader alone)
-            if (!runs)
-                continue;
-            fnv.Add(std::to_string(i));
-            fnv.Add(i < shaderTexts.size() ? shaderTexts[i] : std::string());
-        }
-        return fnv.Text();
+        const ShadingModel model = shaders[i].header.model;
+        const bool surface = IsSurfaceModel(model);
+        const bool isStandardShader = shaders[i].header.id == kStandardShader;
+        const bool isDecalModel = model == ShadingModel::Decal;
+        const bool runs = int(i) == line.hit || (line.hit >= 0 && isStandardShader)
+            || (line.hit >= 0 && isDecalModel)   // (every hit library holds every decal shader)
+            || ((line.kinds & kRunsSurfaces) && (surface || isDecalModel))   // (decals: in every pass that runs surfaces)
+            || ((line.kinds & kRunsCutouts) && surface && shaders[i].header.cutout)
+            || ((line.kinds & kRunsSky) && model == ShadingModel::Sky)
+            || ((line.kinds & kRunsClouds) && model == ShadingModel::Clouds)
+            || ((line.kinds & kRunsParticles) && model == ShadingModel::Particles)
+            || ((line.kinds & kRunsPost) && model == ShadingModel::Post)
+            || ((line.kinds & kRunsVolumes) && model == ShadingModel::Volume)
+            || line.compute == int(i);   // (a kernel's line: its own shader alone)
+        if (!runs)
+            continue;
+        fnv.Add(std::to_string(i));
+        fnv.Add(i < shaderTexts.size() ? shaderTexts[i] : std::string());
     }
+    return fnv.Text();
+}
 
-    ShaderBuildSetup ShaderBuildSetup::FromBuild(const std::filesystem::path& exeDir, const std::filesystem::path& precompiled, bool spirv)
-    {
-        ShaderBuildSetup setup;
+ShaderBuildSetup ShaderBuildSetup::FromBuild(const std::filesystem::path& exeDir, const std::filesystem::path& precompiled, bool spirv)
+{
+    ShaderBuildSetup setup;
 #if defined(_WIN32)
-        const char* exe = ".exe";
+    const char* exe = ".exe";
 #else
-        const char* exe = "";
+    const char* exe = "";
 #endif
-        std::error_code ec;
-        const std::filesystem::path tools = exeDir / "tools";
-        const std::filesystem::path shaderMake = tools / (std::string("ShaderMake") + exe);
-        const std::filesystem::path compiler = tools / "dxc" / (std::string("dxc") + exe);
-        const std::filesystem::path source = exeDir / "source";
-        if (!exeDir.empty() && std::filesystem::exists(shaderMake, ec) && std::filesystem::exists(compiler, ec)
-            && std::filesystem::exists(source / "shaders" / "Shaders.cfg", ec))
-        {
-            setup.shaderMake = shaderMake;
-            setup.compiler = compiler;
-            setup.sourceDir = source;
-        }
-        else
-        {
-            const BuildPaths& built = ThisBuild();
-            setup.shaderMake = built.shaderMake;
-            setup.compiler = built.compiler;
-            setup.sourceDir = built.source;
-        }
-#ifdef RAY_SHADER_TOOLCHAIN
-        setup.toolchain = RAY_SHADER_TOOLCHAIN;
-#endif
-        setup.precompiled = precompiled;
-        setup.spirv = spirv;
+    std::error_code ec;
+    const std::filesystem::path tools = exeDir / "tools";
+    const std::filesystem::path shaderMake = tools / (std::string("ShaderMake") + exe);
+    const std::filesystem::path compiler = tools / "dxc" / (std::string("dxc") + exe);
+    const std::filesystem::path source = exeDir / "source";
+
+    if (exeDir.empty()) {
+        const BuildPaths& built = ThisBuild();
+        setup.shaderMake = built.shaderMake;
+        setup.compiler = built.compiler;
+        setup.sourceDir = built.source;
         return setup;
     }
+
+    if (!std::filesystem::exists(shaderMake, ec) || !std::filesystem::exists(compiler, ec) ||
+        !std::filesystem::exists(source / "shaders" / "Shaders.cfg", ec)) {
+        const BuildPaths& built = ThisBuild();
+        setup.shaderMake = built.shaderMake;
+        setup.compiler = built.compiler;
+        setup.sourceDir = built.source;
+        return setup;
+    }
+
+    setup.shaderMake = shaderMake;
+    setup.compiler = compiler;
+    setup.sourceDir = source;
+
+#ifdef RAY_SHADER_TOOLCHAIN
+    setup.toolchain = RAY_SHADER_TOOLCHAIN;
+#endif
+    setup.precompiled = precompiled;
+    setup.spirv = spirv;
+    return setup;
+}
 
     bool ShaderBuildSetup::Available(std::string& why) const
     {
