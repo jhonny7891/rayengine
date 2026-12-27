@@ -21,41 +21,41 @@ namespace ray
         }
     }
 
-    const char* DebugViewName(DebugView view)
+const char* DebugViewName(DebugView view)
+{
+    switch (view)
     {
-        switch (view)
-        {
-        case DebugView::Reflections: return "reflections";
-        case DebugView::ReflectionsNoisy: return "reflections before the denoiser";
-        case DebugView::Diffuse: return "diffuse light";
-        case DebugView::ReflectionDistance: return "reflection distance";
-        case DebugView::Roughness: return "roughness";
-        case DebugView::FogLight: return "fog light only";
-        case DebugView::FogThisFrame: return "fog light, this frame only";
-        case DebugView::FogSpikes: return "fog spikes";
-        case DebugView::DlssMotion: return "Plugin motion";
-        case DebugView::DlssNormals: return "Plugin normals";
-        default: return "final image";
-        }
+    case DebugView::Reflections: return "reflections";
+    case DebugView::ReflectionsNoisy: return "reflections before the denoiser";
+    case DebugView::Diffuse: return "diffuse light";
+    case DebugView::ReflectionDistance: return "reflection distance";
+    case DebugView::Roughness: return "roughness";
+    case DebugView::FogLight: return "fog light only";
+    case DebugView::FogThisFrame: return "fog light, this frame only";
+    case DebugView::FogSpikes: return "fog spikes";
+    case DebugView::DlssMotion: return "Plugin motion";
+    case DebugView::DlssNormals: return "Plugin normals";
+    default: return "final image";
     }
+}
 
-    const char* DebugViewKey(DebugView view)
+const char* DebugViewKey(DebugView view)
+{
+    switch (view)
     {
-        switch (view)
-        {
-        case DebugView::Reflections: return "reflections";
-        case DebugView::ReflectionsNoisy: return "reflections-noisy";
-        case DebugView::Diffuse: return "diffuse";
-        case DebugView::ReflectionDistance: return "reflection-distance";
-        case DebugView::Roughness: return "roughness";
-        case DebugView::FogLight: return "fog";
-        case DebugView::FogThisFrame: return "fog-frame";
-        case DebugView::FogSpikes: return "fog-spikes";
-        case DebugView::DlssMotion: return "dlss-motion";
-        case DebugView::DlssNormals: return "dlss-normals";
-        default: return "final";
-        }
+    case DebugView::Reflections: return "reflections";
+    case DebugView::ReflectionsNoisy: return "reflections-noisy";
+    case DebugView::Diffuse: return "diffuse";
+    case DebugView::ReflectionDistance: return "reflection-distance";
+    case DebugView::Roughness: return "roughness";
+    case DebugView::FogLight: return "fog";
+    case DebugView::FogThisFrame: return "fog-frame";
+    case DebugView::FogSpikes: return "fog-spikes";
+    case DebugView::DlssMotion: return "dlss-motion";
+    case DebugView::DlssNormals: return "dlss-normals";
+    default: return "final";
     }
+}
 
     static void PrintUsage()
     {
@@ -193,15 +193,15 @@ namespace ray
             "                        write them to the file and quit; the scene file isn't changed");
     }
 
-    static bool ParseUint(const char* text, uint32_t& value)
-    {
-        char* end = nullptr;
-        unsigned long v = std::strtoul(text, &end, 10);
-        if (end == text || *end != '\0' || v == 0)
-            return false;
-        value = uint32_t(v);
-        return true;
-    }
+static bool ParseUint(const char* text, uint32_t& value)
+{
+    char* end = nullptr;
+    unsigned long v = std::strtoul(text, &end, 10);
+    if (end == text || *end != '\0' || v == 0)
+        return false;
+    value = uint32_t(v);
+    return true;
+}
 
     // The same, 0 allowed (--capture-level 0: stored as they are; --capture-skip 0: from the first frame).
     static bool ParseUintOrZero(const char* text, uint32_t& value)
@@ -215,27 +215,27 @@ namespace ray
     }
 
     // "x,y,z,tx,ty,tz": six numbers, the camera's place and the point it looks at.
-    static bool ParseCamera(const char* text, float (&eye)[3], float (&target)[3])
+static bool ParseCamera(const char* text, float (&eye)[3], float (&target)[3])
+{
+    float values[6];
+    const char* p = text;
+    for (int i = 0; i < 6; ++i)
     {
-        float values[6];
-        const char* p = text;
-        for (int i = 0; i < 6; ++i)
-        {
-            char* end = nullptr;
-            values[i] = std::strtof(p, &end);
-            if (end == p || (i < 5 && *end != ',') || (i == 5 && *end != '\0'))
-                return false;
-            p = end + 1;
-        }
-        for (int i = 0; i < 3; ++i)
-        {
-            eye[i] = values[i];
-            target[i] = values[i + 3];
-        }
-        if (values[0] == values[3] && values[1] == values[4] && values[2] == values[5])
-            return false;   // (looking at itself: no direction)
-        return true;
+        char* end = nullptr;
+        values[i] = std::strtof(p, &end);
+        if (end == p || (i < 5 && *end != ',') || (i == 5 && *end != '\0'))
+            return false;
+        p = end + 1;
     }
+    for (int i = 0; i < 3; ++i)
+    {
+        eye[i] = values[i];
+        target[i] = values[i + 3];
+    }
+    if (values[0] == values[3] && values[1] == values[4] && values[2] == values[5])
+        return false;   // (looking at itself: no direction)
+    return true;
+}
 
     bool ParseOptions(int argc, const char* const* argv, Options& options)
     {
