@@ -69,20 +69,23 @@ namespace
 {
     // The editor closing because the project couldn't open: its errors in a box (the Console that
     // showed them goes with the window).
-    void ShowWhyItClosed(const ray::ConsoleLog& console, const ray::Options& options)
+void ShowWhyItClosed(const ray::ConsoleLog& console, const ray::Options& options)
+{
+    if (options.headless)
+        return;
+    std::string errors;
+    for (const ray::ConsoleLog::Message& message : console.Snapshot())
     {
-        if (options.headless)
-            return;
-        std::string errors;
-        for (const ray::ConsoleLog::Message& message : console.Snapshot())
-            if (message.level == ray::ConsoleLog::Level::Error)
-                errors += "\n" + message.text;
-        if (errors.size() > 1500)
-            errors = "\n..." + errors.substr(errors.size() - 1500);
-        log::EnableOutputToMessageBox(true);
-        log::error("The editor couldn't open the project:%s", errors.c_str());
-        log::EnableOutputToMessageBox(false);
+        bool isError = message.level == ray::ConsoleLog::Level::Error;
+        if (isError)
+            errors += "\n" + message.text;
     }
+    if (errors.size() > 1500)
+        errors = "\n..." + errors.substr(errors.size() - 1500);
+    log::EnableOutputToMessageBox(true);
+    log::error("The editor couldn't open the project:%s", errors.c_str());
+    log::EnableOutputToMessageBox(false);
+}
 }
 
 int main(int argc, char** argv)
