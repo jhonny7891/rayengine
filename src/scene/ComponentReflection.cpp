@@ -24,110 +24,115 @@ namespace ray
         return groups;
     }
 
-    std::string AddComponentGroupOf(const std::string& type)
-    {
-        static const std::unordered_map<std::string, std::string> groups = {
-            { "StaticMesh", "Rendering" }, { "MaterialSlots", "Rendering" }, { "Camera", "Rendering" },
-            { "DirectionalLight", "Lights" }, { "PointLight", "Lights" }, { "SpotLight", "Lights" },
-            { "Sky", "Atmosphere" }, { "Clouds", "Atmosphere" }, { "HeightFog", "Atmosphere" }, { "Wind", "Atmosphere" },
-            { "Water", "Environment" }, { "Terrain", "Environment" },
-            { "ParticleEmitter", "Effects" }, { "Decal", "Effects" }, { "Volume", "Effects" }, { "MaterialPreview", "Rendering" }, { "Saved", "Gameplay" },
-            { "SoundSource", "Audio" }, { "SoundListener", "Audio" },
-            { "Exposure", "Post Processing" }, { "ToneMapping", "Post Processing" }, { "Bloom", "Post Processing" },
-            { "PostShader", "Post Processing" }, { "ComputePass", "Effects" }, { "SurfaceEffect", "Atmosphere" }, { "WhiteBalance", "Post Processing" }, { "ColourAdjustments", "Post Processing" },
-            { "ChannelMixer", "Post Processing" }, { "LiftGammaGain", "Post Processing" }, { "ShadowsMidtonesHighlights", "Post Processing" },
-            { "SplitToning", "Post Processing" }, { "ColourLookup", "Post Processing" }, { "Vignette", "Post Processing" },
-            { "ChromaticAberration", "Post Processing" }, { "FilmGrain", "Post Processing" }, { "LensDistortion", "Post Processing" },
-            { "DepthOfField", "Post Processing" }, { "AspectRatio", "Post Processing" }, { "HeatHaze", "Post Processing" }, { "LensFlare", "Post Processing" },
-            { "Collider", "Physics" }, { "Rigidbody", "Physics" }, { "Character", "Physics" }, { "NavAgent", "Physics" },
-            { "Animator", "Animation" }, { "Socket", "Animation" },
-            { "Screen", "UI" }, { "UiRect", "UI" }, { "Panel", "UI" }, { "UiImage", "UI" }, { "Label", "UI" }, { "Button", "UI" },
-            { "Toggle", "UI" }, { "Slider", "UI" }, { "ProgressBar", "UI" }, { "ScrollView", "UI" }, { "UiList", "UI" },
-            { "TextField", "UI" }, { "UiFollow", "UI" }, { "GameCredits", "UI" },
-        };
-        const auto found = groups.find(type);
-        if (found != groups.end())
-            return found->second;
-        // The project's own (its code's components: 2026-11-16, "whatever name signifies best
-        // that these are developer-added components").
-        const ValueType* value = FindValueType(type);
-        return value && value->fromProjectCode ? std::string("Project") : std::string();
-    }
+std::string AddComponentGroupOf(const std::string& type)
+{
+    static const std::unordered_map<std::string, std::string> groups = {
+        { "StaticMesh", "Rendering" }, { "MaterialSlots", "Rendering" }, { "Camera", "Rendering" },
+        { "DirectionalLight", "Lights" }, { "PointLight", "Lights" }, { "SpotLight", "Lights" },
+        { "Sky", "Atmosphere" }, { "Clouds", "Atmosphere" }, { "HeightFog", "Atmosphere" }, { "Wind", "Atmosphere" },
+        { "Water", "Environment" }, { "Terrain", "Environment" },
+        { "ParticleEmitter", "Effects" }, { "Decal", "Effects" }, { "Volume", "Effects" }, { "MaterialPreview", "Rendering" }, { "Saved", "Gameplay" },
+        { "SoundSource", "Audio" }, { "SoundListener", "Audio" },
+        { "Exposure", "Post Processing" }, { "ToneMapping", "Post Processing" }, { "Bloom", "Post Processing" },
+        { "PostShader", "Post Processing" }, { "ComputePass", "Effects" }, { "SurfaceEffect", "Atmosphere" }, { "WhiteBalance", "Post Processing" }, { "ColourAdjustments", "Post Processing" },
+        { "ChannelMixer", "Post Processing" }, { "LiftGammaGain", "Post Processing" }, { "ShadowsMidtonesHighlights", "Post Processing" },
+        { "SplitToning", "Post Processing" }, { "ColourLookup", "Post Processing" }, { "Vignette", "Post Processing" },
+        { "ChromaticAberration", "Post Processing" }, { "FilmGrain", "Post Processing" }, { "LensDistortion", "Post Processing" },
+        { "DepthOfField", "Post Processing" }, { "AspectRatio", "Post Processing" }, { "HeatHaze", "Post Processing" }, { "LensFlare", "Post Processing" },
+        { "Collider", "Physics" }, { "Rigidbody", "Physics" }, { "Character", "Physics" }, { "NavAgent", "Physics" },
+        { "Animator", "Animation" }, { "Socket", "Animation" },
+        { "Screen", "UI" }, { "UiRect", "UI" }, { "Panel", "UI" }, { "UiImage", "UI" }, { "Label", "UI" }, { "Button", "UI" },
+        { "Toggle", "UI" }, { "Slider", "UI" }, { "ProgressBar", "UI" }, { "ScrollView", "UI" }, { "UiList", "UI" },
+        { "TextField", "UI" }, { "UiFollow", "UI" }, { "GameCredits", "UI" },
+    };
+    const auto found = groups.find(type);
+    if (found != groups.end())
+        return found->second;
+    // The project's own (its code's components: 2026-11-16, "whatever name signifies best
+    // that these are developer-added components").
+    const ValueType* value = FindValueType(type);
+    return value && value->fromProjectCode ? "Project" : "";
+}
 
-    std::vector<std::pair<std::string, std::string>> AddableComponents()
-    {
-        std::vector<std::pair<std::string, std::string>> types = {
-            { "StaticMesh", "Static Mesh" },
-            { "MaterialSlots", "Materials" },
-            { "HeightFog", "Fog" },   // ("HeightFog" in files, so older ones still read; 2026-10-14: "Fog")
-            { "DirectionalLight", "Directional Light" },   // the sun (lights and sky L1)
-            { "PointLight", "Point Light" },               // lamps and torches (L2)
-            { "SpotLight", "Spot Light" },
-            { "Sky", "Sky" },                              // the procedural sky (K2)
-            { "Clouds", "Clouds" },                        // a cloud layer (K4a, 2026-10-21)
-            { "Exposure", "Exposure" },                    // post effects (2026-10-15)
-            { "ToneMapping", "Tone Mapping" },
-            { "Bloom", "Bloom" },
-            { "PostShader", "Post Shader" },                // a full-screen effect of the project's own (2026-11-16)
-            { "ComputePass", "Compute Pass" },              // GPU work of the project's own (decision 0024, 2026-12-21)
-            { "SurfaceEffect", "Surface Effect" },            // a step of the project's own after every surface's shader (2026-11-26)
-            { "WhiteBalance", "White Balance" },           // colour grading and lens effects (2026-10-27)
-            { "ColourAdjustments", "Colour Adjustments" },
-            { "ChannelMixer", "Channel Mixer" },
-            { "LiftGammaGain", "Lift Gamma Gain" },
-            { "ShadowsMidtonesHighlights", "Shadows Midtones Highlights" },
-            { "SplitToning", "Split Toning" },
-            { "ColourLookup", "Colour Lookup" },
-            { "Vignette", "Vignette" },
-            { "ChromaticAberration", "Chromatic Aberration" },
-            { "FilmGrain", "Film Grain" },
-            { "LensDistortion", "Lens Distortion" },
-            { "DepthOfField", "Depth of Field" },
-            { "AspectRatio", "Aspect Ratio" },             // the film look (2026-10-27)
-            { "HeatHaze", "Heat Haze" },
-            { "LensFlare", "Lens Flare" },
-            { "Wind", "Wind" },
-            { "Water", "Water" },                          // water plan W3 (2026-10-16)
-            { "ParticleEmitter", "Particle Emitter" },     // particles P1 (2026-10-30)
-            { "Terrain", "Terrain" },                      // terrain T1 (2026-10-17)
-            { "Volume", "Volume" },                        // a box a volume shader fills (decision 0025, 2026-12-23)
-            { "Decal", "Decal" },                          // decals D1 (2026-11-14)
-            { "MaterialPreview", "Material Preview" },     // the import preview's spheres (2026-11-22)
-            { "Saved", "Saved" },                          // saving (2026-11-22)
-            { "Collider", "Collider" },                    // physics PH1 (2026-10-20)
-            { "Rigidbody", "Rigidbody" },
-            { "Character", "Character" },                  // physics PH5
-            { "NavAgent", "Nav Agent" },                   // navigation N3 (2026-11-24)
-            { "Camera", "Camera" },
-            { "Animator", "Animator" },                    // animation A2 (2026-10-28)
-            { "Socket", "Socket" },                        // animation A4
-            { "Screen", "Screen" },                        // game UI U1 (docs/plans/ui.md)
-            { "UiRect", "Rect" },
-            { "Panel", "Panel" },
-            { "UiImage", "Image" },
-            // The game UI's text and controls (U2 to U6a: until 2026-11-16 only Create > UI made them,
-            // which left Follow in World, made no other way, with no way to add it; "I dont see
-            // a follow in world component selectable in the add component list").
-            { "Label", "Text" },
-            { "Button", "Button" },
-            { "Toggle", "Toggle" },
-            { "Slider", "Slider" },
-            { "ProgressBar", "Progress Bar" },
-            { "ScrollView", "Scroll View" },
-            { "UiList", "List" },
-            { "UiFollow", "Follow in World" },
-            { "TextField", "Text Field" },
-            { "GameCredits", "Credits" },   // (on a Text: the game's credits; 2026-11-20)
-            // Sound S2.
-            { "SoundSource", "Sound Source" },
-            { "SoundListener", "Sound Listener" },
-        };
-        // The project's own components (gameplay G2), after the engine's.
-        for (const ValueType& value : ValueTypes())
-            if (value.fromProjectCode && !value.retired)
-                types.emplace_back(value.type, value.label);
-        return types;
-    }
+std::vector<std::pair<std::string, std::string>> AddableComponents()
+{
+    std::vector<std::pair<std::string, std::string>> types = {
+        { "StaticMesh", "Static Mesh" },
+        { "MaterialSlots", "Materials" },
+        { "HeightFog", "Fog" },   // ("HeightFog" in files, so older ones still read; 2026-10-14: "Fog")
+        { "DirectionalLight", "Directional Light" },   // the sun (lights and sky L1)
+        { "PointLight", "Point Light" },               // lamps and torches (L2)
+        { "SpotLight", "Spot Light" },
+        { "Sky", "Sky" },                              // the procedural sky (K2)
+        { "Clouds", "Clouds" },                        // a cloud layer (K4a, 2026-10-21)
+        { "Exposure", "Exposure" },                    // post effects (2026-10-15)
+        { "ToneMapping", "Tone Mapping" },
+        { "Bloom", "Bloom" },
+        { "PostShader", "Post Shader" },                // a full-screen effect of the project's own (2026-11-16)
+        { "ComputePass", "Compute Pass" },              // GPU work of the project's own (decision 0024, 2026-12-21)
+        { "SurfaceEffect", "Surface Effect" },            // a step of the project's own after every surface's shader (2026-11-26)
+        { "WhiteBalance", "White Balance" },           // colour grading and lens effects (2026-10-27)
+        { "ColourAdjustments", "Colour Adjustments" },
+        { "ChannelMixer", "Channel Mixer" },
+        { "LiftGammaGain", "Lift Gamma Gain" },
+        { "ShadowsMidtonesHighlights", "Shadows Midtones Highlights" },
+        { "SplitToning", "Split Toning" },
+        { "ColourLookup", "Colour Lookup" },
+        { "Vignette", "Vignette" },
+        { "ChromaticAberration", "Chromatic Aberration" },
+        { "FilmGrain", "Film Grain" },
+        { "LensDistortion", "Lens Distortion" },
+        { "DepthOfField", "Depth of Field" },
+        { "AspectRatio", "Aspect Ratio" },             // the film look (2026-10-27)
+        { "HeatHaze", "Heat Haze" },
+        { "LensFlare", "Lens Flare" },
+        { "Wind", "Wind" },
+        { "Water", "Water" },                          // water plan W3 (2026-10-16)
+        { "ParticleEmitter", "Particle Emitter" },     // particles P1 (2026-10-30)
+        { "Terrain", "Terrain" },                      // terrain T1 (2026-10-17)
+        { "Volume", "Volume" },                        // a box a volume shader fills (decision 0025, 2026-12-23)
+        { "Decal", "Decal" },                          // decals D1 (2026-11-14)
+        { "MaterialPreview", "Material Preview" },     // the import preview's spheres (2026-11-22)
+        { "Saved", "Saved" },                          // saving (2026-11-22)
+        { "Collider", "Collider" },                    // physics PH1 (2026-10-20)
+        { "Rigidbody", "Rigidbody" },
+        { "Character", "Character" },                  // physics PH5
+        { "NavAgent", "Nav Agent" },                   // navigation N3 (2026-11-24)
+        { "Camera", "Camera" },
+        { "Animator", "Animator" },                    // animation A2 (2026-10-28)
+        { "Socket", "Socket" },                        // animation A4
+        { "Screen", "Screen" },                        // game UI U1 (docs/plans/ui.md)
+        { "UiRect", "Rect" },
+        { "Panel", "Panel" },
+        { "UiImage", "Image" },
+        // The game UI's text and controls (U2 to U6a: until 2026-11-16 only Create > UI made them,
+        // which left Follow in World, made no other way, with no way to add it; "I dont see
+        // a follow in world component selectable in the add component list").
+        { "Label", "Text" },
+        { "Button", "Button" },
+        { "Toggle", "Toggle" },
+        { "Slider", "Slider" },
+        { "ProgressBar", "Progress Bar" },
+        { "ScrollView", "Scroll View" },
+        { "UiList", "List" },
+        { "UiFollow", "Follow in World" },
+        { "TextField", "Text Field" },
+        { "GameCredits", "Credits" },   // (on a Text: the game's credits; 2026-11-20)
+        // Sound S2.
+        { "SoundSource", "Sound Source" },
+        { "SoundListener", "Sound Listener" },
+    };
+
+    // Pre-allocate the vector to avoid multiple reallocations
+    types.reserve(types.size() + ValueTypes().size());
+
+    // The project's own components (gameplay G2), after the engine's.
+    for (const ValueType& value : ValueTypes())
+        if (value.fromProjectCode && !value.retired)
+            types.emplace_back(value.type, value.label);
+
+    return types;
+}
 
     std::string ComponentLabel(const std::string& type)
     {
@@ -137,15 +142,20 @@ namespace ray
         return type;
     }
 
-    std::string FieldOrigin(flecs::entity instance, const std::string& componentId, const std::string& field)
-    {
-        const flecs::entity prefab = instance.target(flecs::IsA);
-        const PrefabInfo* info = prefab ? prefab.try_get<PrefabInfo>() : nullptr;
-        if (!info)
-            return {};
-        const auto it = info->origins.find(componentId + "/" + field);
-        return it != info->origins.end() ? it->second : std::string();
-    }
+std::string FieldOrigin(flecs::entity instance, const std::string& componentId, const std::string& field)
+{
+    const flecs::entity prefab = instance.target(flecs::IsA);
+    if (!prefab)
+        return {};
+    
+    const PrefabInfo* info = prefab.try_get<PrefabInfo>();
+    if (!info)
+        return {};
+    
+    const std::string key = componentId + "/" + field;
+    const auto it = info->origins.find(key);
+    return it != info->origins.end() ? it->second : std::string();
+}
 
     static std::string GuidText(const Guid& guid)
     {
@@ -161,49 +171,71 @@ namespace ray
         return spec;
     }
 
-    void MarkMeshFields(std::vector<ComponentView>& components, const std::function<bool(const Guid& mesh)>& skinned)
+void MarkMeshFields(std::vector<ComponentView>& components, const std::function<bool(const Guid& mesh)>& skinned)
+{
+    for (ComponentView& component : components)
     {
-        for (ComponentView& component : components)
+        if (component.type != "StaticMesh")
+            continue;
+        
+        const FieldView* mesh = nullptr;
+        for (const FieldView& field : component.fields)
         {
-            if (component.type != "StaticMesh")
-                continue;
-            const FieldView* mesh = nullptr;
-            for (const FieldView& field : component.fields)
-                if (field.name == "mesh")
-                    mesh = &field;
-            const std::optional<Guid> guid = mesh && !mesh->mixed && mesh->value.isString() ? Guid::Parse(mesh->value.asString()) : std::nullopt;
-            const bool shown = guid && skinned && skinned(*guid);
-            for (FieldView& field : component.fields)
-                if (field.name == "animated")
-                    field.hidden = !shown;
+            if (field.name == "mesh")
+            {
+                mesh = &field;
+                break;
+            }
+        }
+        
+        if (!mesh || mesh->mixed || !mesh->value.isString())
+            continue;
+        
+        const std::optional<Guid> guid = Guid::Parse(mesh->value.asString());
+        if (!guid)
+            continue;
+        
+        const bool shown = skinned && skinned(*guid);
+        
+        for (FieldView& field : component.fields)
+        {
+            if (field.name == "animated")
+                field.hidden = !shown;
         }
     }
+}
 
     // The prefab's value of a field ("" when the prefab doesn't set it).
-    static Json::Value PrefabValue(flecs::entity prefab, const std::string& type, const std::string& field)
+static Json::Value PrefabValue(flecs::entity prefab, const std::string& type, const std::string& field)
+{
+    if (type == "StaticMesh")
     {
-        if (type == "StaticMesh")
+        const MeshAsset* mesh = prefab.try_get<MeshAsset>();
+        if (field == "animated")
+            return mesh ? mesh->animated : true;
+        return GuidText(mesh ? mesh->mesh : Guid());
+    }
+    if (type == "MaterialSlots")
+    {
+        if (const MaterialSlots* slots = prefab.try_get<MaterialSlots>())
         {
-            const MeshAsset* mesh = prefab.try_get<MeshAsset>();
-            if (field == "animated")
-                return mesh ? mesh->animated : true;
-            return GuidText(mesh ? mesh->mesh : Guid());
-        }
-        if (type == "MaterialSlots")
-            if (const MaterialSlots* slots = prefab.try_get<MaterialSlots>())
-                if (const auto it = slots->slots.find(field); it != slots->slots.end())
-                    return GuidText(it->second);
-        if (const ValueType* value = FindValueType(type))
-        {
-            const PrefabInfo* info = prefab.try_get<PrefabInfo>();
-            const auto it = info ? info->values.find(type) : std::map<std::string, Json::Value>::const_iterator();
-            if (info && it != info->values.end() && it->second.isMember(field))
-                return it->second[field];
-            if (const ValueField* f = FindValueField(*value, field))
-                return DefaultValue(*f);
+            if (const auto it = slots->slots.find(field); it != slots->slots.end())
+                return GuidText(it->second);
         }
         return "";
     }
+    const ValueType* value = FindValueType(type);
+    if (value)
+    {
+        const PrefabInfo* info = prefab.try_get<PrefabInfo>();
+        const auto it = info ? info->values.find(type) : std::map<std::string, Json::Value>::const_iterator();
+        if (info && it != info->values.end() && it->second.isMember(field))
+            return it->second[field];
+        if (const ValueField* f = FindValueField(*value, field))
+            return DefaultValue(*f);
+    }
+    return "";
+}
 
     bool FindField(flecs::entity instance, const std::string& type, const std::string& field, std::string& componentId,
         Json::Value& prefabValue)
@@ -526,105 +558,111 @@ namespace ray
         return components;
     }
 
-    SelectionView InspectInstances(const std::vector<flecs::entity>& instances, const MeshSlotNames& meshSlots, const ShaderFieldSpecs& shaderFields)
+SelectionView InspectInstances(const std::vector<flecs::entity>& instances, const MeshSlotNames& meshSlots, const ShaderFieldSpecs& shaderFields)
+{
+    SelectionView result;
+    if (instances.empty())
+        return result;
+
+    // One view per distinct look: per prefab for plain instances, per instance for those with
+    // overrides (or a missing prefab). 100,000 selected rocks are one view.
+    std::vector<std::vector<ComponentView>> views;
+    views.reserve(instances.size());
+    std::unordered_set<flecs::entity_t> prefabsSeen;
+    for (flecs::entity instance : instances)
     {
-        SelectionView result;
-        if (instances.empty())
-            return result;
-
-        // One view per distinct look: per prefab for plain instances, per instance for those with
-        // overrides (or a missing prefab). 100,000 selected rocks are one view.
-        std::vector<std::vector<ComponentView>> views;
-        std::unordered_set<flecs::entity_t> prefabsSeen;
-        for (flecs::entity instance : instances)
-        {
-            const flecs::entity prefab = instance.target(flecs::IsA);
-            if (prefab && !SceneDocument::OwnerOf(instance).has<InstanceDetails>() && !prefabsSeen.insert(prefab.id()).second)
-                continue;
-            views.push_back(InspectInstance(instance, meshSlots, shaderFields));
-        }
-        if (views.size() == 1)
-        {
-            result.components = std::move(views[0]);
-            return result;
-        }
-
-        // A component type is shown if every view has it; any left out means something is hidden.
-        auto find = [](std::vector<ComponentView>& view, const std::string& type) -> ComponentView* {
-            for (ComponentView& component : view)
-                if (component.type == type)
-                    return &component;
-            return nullptr;
-        };
-        std::unordered_set<std::string> allTypes;
-        for (const std::vector<ComponentView>& view : views)
-            for (const ComponentView& component : view)
-                allTypes.insert(component.type);
-
-        for (const ComponentView& first : views[0])
-        {
-            std::vector<ComponentView*> same;
-            for (size_t v = 1; v < views.size(); ++v)
-                if (ComponentView* other = find(views[v], first.type); other && other->removed == first.removed)
-                    same.push_back(other);   // (removed on some and not others: hidden, as Unity does)
-            if (same.size() != views.size() - 1)
-                continue;
-            ComponentView merged = first;
-            merged.fields.clear();
-            for (const ComponentView* other : same)
-            {
-                merged.overridden = merged.overridden || other->overridden;
-                merged.added = merged.added && other->added;
-                if (other->componentId != merged.componentId)
-                    merged.componentId.clear();   // differs per prefab: edits find it by type
-            }
-            for (const FieldView& field : first.fields)
-            {
-                FieldView mergedField = field;
-                bool everywhere = true;
-                for (const ComponentView* other : same)
-                {
-                    const auto it = std::find_if(other->fields.begin(), other->fields.end(),
-                        [&](const FieldView& f) { return f.name == field.name; });
-                    if (it == other->fields.end())
-                    {
-                        everywhere = false;
-                        break;
-                    }
-                    mergedField.overridden = mergedField.overridden || it->overridden;
-                    mergedField.mixed = mergedField.mixed || it->value != field.value;
-                    mergedField.prefabMixed = mergedField.prefabMixed || it->prefabValue != field.prefabValue;
-                    mergedField.hidden = mergedField.hidden && it->hidden;   // shown if any instance shows it
-                }
-                if (!everywhere)
-                    continue;   // a slot only some of the meshes have
-                if (mergedField.mixed)
-                    mergedField.value = Json::Value();
-                if (mergedField.prefabMixed)
-                    mergedField.prefabValue = Json::Value();
-                merged.fields.push_back(std::move(mergedField));
-            }
-            allTypes.erase(first.type);
-            result.components.push_back(std::move(merged));
-        }
-        result.someHidden = !allTypes.empty();
+        const flecs::entity prefab = instance.target(flecs::IsA);
+        if (prefab && !SceneDocument::OwnerOf(instance).has<InstanceDetails>() && !prefabsSeen.insert(prefab.id()).second)
+            continue;
+        views.push_back(InspectInstance(instance, meshSlots, shaderFields));
+    }
+    if (views.size() == 1)
+    {
+        result.components = std::move(views[0]);
         return result;
     }
 
-    bool FieldValuesInterchange(FieldKind fromKind, const std::string& fromName, FieldKind toKind, const std::string& toName)
+    // A component type is shown if every view has it; any left out means something is hidden.
+    auto find = [](std::vector<ComponentView>& view, const std::string& type) -> ComponentView* {
+        for (ComponentView& component : view)
+            if (component.type == type)
+                return &component;
+        return nullptr;
+    };
+    std::unordered_set<std::string> allTypes;
+    for (const std::vector<ComponentView>& view : views)
+        for (const ComponentView& component : view)
+            allTypes.insert(component.type);
+
+    for (const ComponentView& first : views[0])
     {
-        if (fromKind != toKind)
-            return false;
-        switch (fromKind)
+        std::vector<ComponentView*> same;
+        for (size_t v = 1; v < views.size(); ++v)
         {
-        case FieldKind::Choice:
-        case FieldKind::Shader:
-        case FieldKind::List:
-        case FieldKind::Bone:
-        case FieldKind::ObjectRef:
-            return fromName == toName;
-        default:
-            return true;
+            ComponentView* other = find(views[v], first.type);
+            if (other && other->removed == first.removed)
+                same.push_back(other);   // (removed on some and not others: hidden, as Unity does)
         }
+        if (same.size() != views.size() - 1)
+            continue;
+        ComponentView merged = first;
+        merged.fields.clear();
+        for (const ComponentView* other : same)
+        {
+            merged.overridden = merged.overridden || other->overridden;
+            merged.added = merged.added && other->added;
+            if (other->componentId != merged.componentId)
+                merged.componentId.clear();   // differs per prefab: edits find it by type
+        }
+        for (const FieldView& field : first.fields)
+        {
+            FieldView mergedField = field;
+            bool everywhere = true;
+            for (const ComponentView* other : same)
+            {
+                const auto it = std::find_if(other->fields.begin(), other->fields.end(),
+                    [&](const FieldView& f) { return f.name == field.name; });
+                if (it == other->fields.end())
+                {
+                    everywhere = false;
+                    break;
+                }
+                mergedField.overridden = mergedField.overridden || it->overridden;
+                mergedField.mixed = mergedField.mixed || it->value != field.value;
+                mergedField.prefabMixed = mergedField.prefabMixed || it->prefabValue != field.prefabValue;
+                mergedField.hidden = mergedField.hidden && it->hidden;   // shown if any instance shows it
+            }
+            if (!everywhere)
+                continue;   // a slot only some of the meshes have
+            if (mergedField.mixed)
+                mergedField.value = Json::Value();
+            if (mergedField.prefabMixed)
+                mergedField.prefabValue = Json::Value();
+            merged.fields.push_back(std::move(mergedField));
+        }
+        allTypes.erase(first.type);
+        result.components.push_back(std::move(merged));
     }
+    result.someHidden = !allTypes.empty();
+    return result;
+}
+
+bool FieldValuesInterchange(FieldKind fromKind, const std::string& fromName, FieldKind toKind, const std::string& toName)
+{
+    if (fromKind != toKind)
+        return false;
+    switch (fromKind)
+    {
+    case FieldKind::Choice:
+    case FieldKind::Shader:
+    case FieldKind::List:
+    case FieldKind::Bone:
+    case FieldKind::ObjectRef:
+        if (fromName == toName)
+            return true;
+        return false;
+    default:
+        return true;
+    }
+}
 }
