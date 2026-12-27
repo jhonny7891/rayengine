@@ -13,30 +13,30 @@ using namespace donut::math;
 
 namespace ray
 {
-    bool FindGameView(SceneWorld& world, GameView& view)
-    {
-        view = {};
-        bool found = false;
-        world.World().query_builder<const GameCamera, const WorldTransform>().without<Stage>().build().each(
-            [&](flecs::entity entity, const GameCamera& camera, const WorldTransform& transform) {
-                if (!camera.present || !SceneWorld::ActiveInHierarchy(entity))
+bool FindGameView(SceneWorld& world, GameView& view)
+{
+    view = {};
+    bool found = false;
+    world.World().query_builder<const GameCamera, const WorldTransform>().without<Stage>().build().each(
+        [&](flecs::entity entity, const GameCamera& camera, const WorldTransform& transform) {
+            if (!camera.present || !SceneWorld::ActiveInHierarchy(entity))
+                return;
+            if (found)
+            {
+                view.several = true;
+                if (entity.id() > view.camera)
                     return;
-                if (found)
-                {
-                    view.several = true;
-                    if (entity.id() > view.camera)
-                        return;
-                }
-                found = true;
-                view.camera = entity.id();
-                // (Scaled or not, only the directions count; its +Z forward: decision 0017.)
-                const bool several = view.several;
-                view = ViewFrom(transform.value, camera.fieldOfView);
-                view.camera = entity.id();
-                view.several = several;
-            });
-        return found;
-    }
+            }
+            found = true;
+            view.camera = entity.id();
+            // (Scaled or not, only the directions count; its +Z forward: decision 0017.)
+            const bool several = view.several;
+            view = ViewFrom(transform.value, camera.fieldOfView);
+            view.camera = entity.id();
+            view.several = several;
+        });
+    return found;
+}
 
     GameView ViewFrom(const affine3& m, float fieldOfView)
     {
