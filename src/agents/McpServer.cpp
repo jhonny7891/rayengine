@@ -67,156 +67,159 @@ namespace ray
             m_tools.push_back(std::move(tool));
     }
 
-    Json::Value McpServer::Handle(const Json::Value& message)
-    {
-        if (message.isArray())
-        {
-            // A batch: each answered, notifications not.
-            Json::Value replies(Json::arrayValue);
-            m_noWaiting = true;   // (answered in one go: a call left unfinished would run the others again)
-            for (const Json::Value& one : message)
-            {
-                const Json::Value reply = HandleOne(one);
-                if (!reply.isNull())
-                    replies.append(reply);
-            }
-            m_noWaiting = false;
-            if (message.empty())
-                return Failure(Json::Value(), kInvalidRequest, "an empty batch");
-            return replies.empty() ? Json::Value() : replies;
-        }
-        return HandleOne(message);
-    }
+Json::Value McpServer::Handle(const Json::Value& message)
+{
+    if (message.empty())
+        return Failure(Json::Value(), kInvalidRequest, "an empty batch");
 
-    Json::Value McpServer::HandleOne(const Json::Value& message)
+    if (message.isArray())
     {
-        if (!message.isObject() || !message["method"].isString())
+        // A batch: each answered, notifications not.
+        Json::Value replies(Json::arrayValue);
+        m_noWaiting = true;   // (answered in one go: a call left unfinished would run the others again)
+        for (const Json::Value& one : message)
         {
-            // A reply to something we never asked (we ask nothing) is ignored; anything else is wrong.
-            if (message.isObject() && (message.isMember("result") || message.isMember("error")))
-                return Json::Value();
-            return Failure(message.isObject() ? message["id"] : Json::Value(), kInvalidRequest, "not a JSON-RPC request");
+            const Json::Value reply = HandleOne(one);
+            if (!reply.isNull())
+                replies.append(reply);
         }
-        const std::string method = message["method"].asString();
-        const bool notification = !message.isMember("id");
-        const Json::Value& id = message["id"];
-        const Json::Value& params = message["params"];
-        if (notification)
-            return Json::Value();   // (notifications/initialized, cancelled, ...: nothing to answer)
-        if (method == "initialize")
-            return Reply(id, Initialize(params));
-        if (method == "ping")
-            return Reply(id, Json::Value(Json::objectValue));
-        if (method == "tools/list")
-            return Reply(id, ListTools());
-        if (method == "tools/call")
-        {
-            bool invalid = false;
-            std::string error;
-            const Json::Value result = CallTool(params, invalid, error);
-            return invalid ? Failure(id, kInvalidParams, error) : Reply(id, result);
-        }
-        return Failure(id, kMethodNotFound, "this server doesn't offer " + method);
+        m_noWaiting = false;
+        return replies.empty() ? Json::Value() : replies;
     }
+    return HandleOne(message);
+}
 
-    Json::Value McpServer::Initialize(const Json::Value& params)
+Json::Value McpServer::HandleOne(const Json::Value& message)
+{
+    if (!message.isObject() || !message["method"].isString())
     {
-        // The client's protocol version if we know it, else ours (the client then decides).
-        static const char* const kKnown[] = { "2025-06-18", "2025-03-26", "2024-11-05" };
-        std::string version = kLatestProtocol;
-        if (params["protocolVersion"].isString())
-            for (const char* known : kKnown)
-                if (params["protocolVersion"].asString() == known)
-                    version = known;
-        ++m_connections;
-        const Json::Value& info = params["clientInfo"];
-        m_lastClient = info["name"].isString() ? info["name"].asString() : std::string("an agent");
-        if (info["version"].isString())
-            m_lastClient += " " + info["version"].asString();
-
-        Json::Value result(Json::objectValue);
-        result["protocolVersion"] = version;
-        result["capabilities"]["tools"]["listChanged"] = false;
-        result["serverInfo"]["name"] = "RayEngine";
-        result["serverInfo"]["version"] = "1";
-        if (!m_instructions.empty())
-            result["instructions"] = m_instructions;
-        return result;
+        // A reply to something we never asked (we ask nothing) is ignored; anything else is wrong.
+        if (message.isObject() && (message.isMember("result") || message.isMember("error")))
+            return Json::Value();
+        return Failure(message.isObject() ? message["id"] : Json::Value(), kInvalidRequest, "not a JSON-RPC request");
     }
-
-    Json::Value McpServer::ListTools() const
+    const std::string& method = message["method"].asString();
+    const bool notification = !message.isMember("id");
+    const Json::Value& id = message["id"];
+    const Json::Value& params = message["params"];
+    if (notification)
+        return Json::Value();   // (notifications/initialized, cancelled, ...: nothing to answer)
+    if (method == "initialize")
+        return Reply(id, Initialize(params));
+    if (method == "ping")
+        return Reply(id, Json::Value(Json::objectValue));
+    if (method == "tools/list")
+        return Reply(id, ListTools());
+    if (method == "tools/call")
     {
-        Json::Value list(Json::arrayValue);
-        for (const McpTool& tool : m_tools)
-        {
-            Json::Value t(Json::objectValue);
-            t["name"] = tool.name;
-            t["description"] = tool.description;
-            t["inputSchema"] = tool.inputSchema.isObject() ? tool.inputSchema : Json::Value(Json::objectValue);
-            if (!t["inputSchema"].isMember("type"))
-                t["inputSchema"]["type"] = "object";
-            t["annotations"]["readOnlyHint"] = tool.readOnly;
-            list.append(t);
-        }
-        Json::Value result(Json::objectValue);
-        result["tools"] = list;
-        return result;
+        bool invalid = false;
+        std::string error;
+        const Json::Value result = CallTool(params, invalid, error);
+        return invalid ? Failure(id, kInvalidParams, error) : Reply(id, result);
     }
+    return Failure(id, kMethodNotFound, "this server doesn't offer " + method);
+}
+
+Json::Value McpServer::Initialize(const Json::Value& params)
+{
+    // The client's protocol version if we know it, else ours (the client then decides).
+    static const char* const kKnown[] = { "2025-06-18", "2025-03-26", "2024-11-05" };
+    std::string version = kLatestProtocol;
+    const std::string protocolVersion = params["protocolVersion"].asString();
+    for (const char* known : kKnown)
+        if (protocolVersion == known) {
+            version = known;
+            break;
+        }
+    ++m_connections;
+    const Json::Value& info = params["clientInfo"];
+    m_lastClient = info["name"].isString() ? info["name"].asString() : std::string("an agent");
+    if (info["version"].isString())
+        m_lastClient += " " + info["version"].asString();
+
+    Json::Value result(Json::objectValue);
+    result["protocolVersion"] = version;
+    result["capabilities"]["tools"]["listChanged"] = false;
+    result["serverInfo"]["name"] = "RayEngine";
+    result["serverInfo"]["version"] = "1";
+    if (!m_instructions.empty())
+        result["instructions"] = m_instructions;
+    return result;
+}
+
+Json::Value McpServer::ListTools() const
+{
+    Json::Value list(Json::arrayValue);
+    Json::Value t(Json::objectValue); // Hoist invariant calculation
+    for (const McpTool& tool : m_tools)
+    {
+        t["name"] = tool.name;
+        t["description"] = tool.description;
+        t["inputSchema"] = tool.inputSchema.isObject() ? tool.inputSchema : Json::Value(Json::objectValue);
+        if (!t["inputSchema"].isMember("type"))
+            t["inputSchema"]["type"] = "object";
+        t["annotations"]["readOnlyHint"] = tool.readOnly;
+        list.append(t);
+    }
+    Json::Value result(Json::objectValue);
+    result["tools"] = list;
+    return result;
+}
 
     double McpServer::Now()
     {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
-    bool McpServer::RunTool(const std::string& name, const Json::Value& arguments, McpResult& result)
+bool McpServer::RunTool(const std::string& name, const Json::Value& arguments, McpResult& result)
+{
+    const auto tool = std::find_if(m_tools.begin(), m_tools.end(), [&](const McpTool& t) { return t.name == name; });
+    if (tool == m_tools.end())
+        return false;
+    // A tool that waits (a picture: for frames drawn since it was reached): not run until it's ready.
+    if (name == m_waitTool && m_waitReady && !m_noWaiting)
     {
-        const auto tool = std::find_if(m_tools.begin(), m_tools.end(), [&](const McpTool& t) { return t.name == name; });
-        if (tool == m_tools.end())
-            return false;
-        // A tool that waits (a picture: for frames drawn since it was reached): not run until it's ready.
-        if (name == m_waitTool && m_waitReady && !m_noWaiting)
+        const bool first = !m_waitAsked;
+        m_waitAsked = true;
+        if (!m_waitReady(first))
         {
-            const bool first = !m_waitAsked;
-            m_waitAsked = true;
-            if (!m_waitReady(first))
-            {
-                m_pending = true;
-                return true;
-            }
-            m_waitAsked = false;
+            m_pending = true;
+            return true;
         }
-        ++m_calls;
-        if (!tool->readOnly && !m_changesAllowed && name != kStepsTool)   // (do_steps: each of its steps is asked)
-            result = McpResult::Error(m_refusal.empty() ? std::string("The user lets agents only look for now.") : m_refusal);
-        else
-            try
-            {
-                result = tool->run(arguments);
-            }
-            catch (const std::exception& e)
-            {
-                result = McpResult::Error(std::string("the tool failed: ") + e.what());
-            }
-        if (name == kStepsTool)
-            return true;   // (its steps are in the activity, each by its own name)
-
-        McpActivity activity;
-        activity.tool = name;
-        Json::StreamWriterBuilder compact;
-        compact["indentation"] = "";
-        activity.arguments = arguments.empty() ? std::string() : Json::writeString(compact, arguments);
-        if (activity.arguments.size() > 120)
-            activity.arguments = activity.arguments.substr(0, 117) + "...";
-        activity.changes = !tool->readOnly;
-        activity.ok = !result.isError;
-        if (result.isError && !result.content.empty())
-            activity.error = result.content.front().text;
-        activity.seconds = Now();
-        m_activity.push_back(std::move(activity));
-        while (m_activity.size() > kActivityKept)
-            m_activity.pop_front();
-        return true;
+        m_waitAsked = false;
     }
+    ++m_calls;
+    if (!tool->readOnly && !m_changesAllowed && name != kStepsTool)   // (do_steps: each of its steps is asked)
+        result = McpResult::Error(m_refusal.empty() ? std::string("The user lets agents only look for now.") : m_refusal);
+    else
+        try
+        {
+            result = tool->run(arguments);
+        }
+        catch (const std::exception& e)
+        {
+            result = McpResult::Error(std::string("the tool failed: ") + e.what());
+        }
+    if (name == kStepsTool)
+        return true;   // (its steps are in the activity, each by its own name)
+
+    McpActivity activity;
+    activity.tool = name;
+    Json::StreamWriterBuilder compact;
+    compact["indentation"] = "";
+    activity.arguments = arguments.empty() ? std::string() : Json::writeString(compact, arguments);
+    if (activity.arguments.size() > 120)
+        activity.arguments = activity.arguments.substr(0, 117) + "...";
+    activity.changes = !tool->readOnly;
+    activity.ok = !result.isError;
+    if (result.isError && !result.content.empty())
+        activity.error = result.content.front().text;
+    activity.seconds = Now();
+    m_activity.push_back(std::move(activity));
+    while (m_activity.size() > kActivityKept)
+        m_activity.pop_front();
+    return true;
+}
 
     void McpServer::AddStepsTool()
     {
@@ -345,58 +348,59 @@ namespace ray
             } });
     }
 
-    Json::Value McpServer::CallTool(const Json::Value& params, bool& invalid, std::string& error)
+Json::Value McpServer::CallTool(const Json::Value& params, bool& invalid, std::string& error)
+{
+    const std::string name = params["name"].isString() ? params["name"].asString() : std::string();
+    const Json::Value& arguments = params["arguments"].isObject() ? params["arguments"] : Json::Value(Json::objectValue);
+    McpResult result;
+    if (!RunTool(name, arguments, result))
     {
-        const std::string name = params["name"].isString() ? params["name"].asString() : std::string();
-        const Json::Value arguments = params["arguments"].isObject() ? params["arguments"] : Json::Value(Json::objectValue);
-        McpResult result;
-        if (!RunTool(name, arguments, result))
+        invalid = true;
+        error = "no tool named \"" + name + "\" (tools/list has them)";
+        return Json::Value();
+    }
+    Json::Value out(Json::objectValue);
+    out["content"] = Json::Value(Json::arrayValue);
+    Json::Value item(Json::objectValue); // Hoist invariant calculation
+    for (const McpResult::Content& c : result.content)
+    {
+        item["type"] = c.type;
+        if (c.type == "image")
         {
-            invalid = true;
-            error = "no tool named \"" + name + "\" (tools/list has them)";
-            return Json::Value();
-        }
-        Json::Value out(Json::objectValue);
-        out["content"] = Json::Value(Json::arrayValue);
-        for (const McpResult::Content& c : result.content)
-        {
-            Json::Value item(Json::objectValue);
-            item["type"] = c.type;
-            if (c.type == "image")
-            {
-                item["data"] = c.data;
-                item["mimeType"] = c.mimeType;
-            }
-            else
-                item["text"] = c.text;
+            item["data"] = c.data;
+            item["mimeType"] = c.mimeType;
             out["content"].append(item);
+            continue; // Early return for image type
         }
-        out["isError"] = result.isError;
-        return out;
+        item["text"] = c.text;
+        out["content"].append(item);
     }
+    out["isError"] = result.isError;
+    return out;
+}
 
-    std::string Base64(const std::vector<unsigned char>& bytes)
+std::string Base64(const std::vector<unsigned char>& bytes)
+{
+    static const char* kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 2 < bytes.size(); i += 3)
     {
-        static const char* kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::string out;
-        out.reserve((bytes.size() + 2) / 3 * 4);
-        size_t i = 0;
-        for (; i + 2 < bytes.size(); i += 3)
-        {
-            const uint32_t v = (uint32_t(bytes[i]) << 16) | (uint32_t(bytes[i + 1]) << 8) | bytes[i + 2];
-            out += kAlphabet[(v >> 18) & 63];
-            out += kAlphabet[(v >> 12) & 63];
-            out += kAlphabet[(v >> 6) & 63];
-            out += kAlphabet[v & 63];
-        }
-        if (i < bytes.size())
-        {
-            const uint32_t v = (uint32_t(bytes[i]) << 16) | (i + 1 < bytes.size() ? uint32_t(bytes[i + 1]) << 8 : 0u);
-            out += kAlphabet[(v >> 18) & 63];
-            out += kAlphabet[(v >> 12) & 63];
-            out += i + 1 < bytes.size() ? kAlphabet[(v >> 6) & 63] : '=';
-            out += '=';
-        }
-        return out;
+        const uint32_t v = (uint32_t(bytes[i]) << 16) | (uint32_t(bytes[i + 1]) << 8) | bytes[i + 2];
+        out += kAlphabet[(v >> 18) & 63];
+        out += kAlphabet[(v >> 12) & 63];
+        out += kAlphabet[(v >> 6) & 63];
+        out += kAlphabet[v & 63];
     }
+    if (i < bytes.size())
+    {
+        const uint32_t v = (uint32_t(bytes[i]) << 16) | (i + 1 < bytes.size() ? uint32_t(bytes[i + 1]) << 8 : 0u);
+        out += kAlphabet[(v >> 18) & 63];
+        out += kAlphabet[(v >> 12) & 63];
+        out += i + 1 < bytes.size() ? kAlphabet[(v >> 6) & 63] : '=';
+        out += '=';
+    }
+    return out;
+}
 }
