@@ -99,70 +99,70 @@ namespace ray
         }
     }
 
-    void Editor::DrawVolumes(const ImVec2& origin, const ImVec2& size)
-    {
-        const EditorCamera& camera = m_viewer.Camera();
-        Painter paint{ ImGui::GetWindowDrawList(), origin, float2(size.x, size.y), camera.Position(), camera.Forward(), camera.Up(),
-            camera.verticalFovDegrees, float3(0.f), quat::identity(), kVolumeFaint, 1.5f * m_scale };
-        paint.drawList->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-        m_viewer.World().World().each([&](flecs::entity entity, const Volume& volume) {
-            if (!volume.present || !m_viewer.World().InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity) || !entity.has<WorldTransform>())
-                return;
-            // Selected: it, or the object it's part of or hangs under.
-            bool selected = false;
-            if (m_scene)
-                for (flecs::entity e = entity; e && e.is_alive() && !selected; e = SceneWorld::ParentOf(e))
-                {
-                    const std::string address = m_scene->Document().AddressOf(e);
-                    selected = !address.empty() && std::find(m_scene->Selection().begin(), m_scene->Selection().end(), address) != m_scene->Selection().end();
-                }
-            const affine3& toWorld = entity.get<WorldTransform>().value;
-            float3 corners[8];
-            BoxCorners(toWorld, float3(0.f), corners);
-            paint.colour = selected ? kVolumeColour : kVolumeFaint;
-            BoxEdges([&](int a, int b) { paint.Line(corners[a], corners[b]); });
-            if (!selected || !(volume.edgeFade > 0.f))
-                return;
-            // Where it's at full strength: inside its Edge Fade (nowhere when that takes up the whole box).
-            const float3 metres = max(float3(length(toWorld.m_linear.row0), length(toWorld.m_linear.row1), length(toWorld.m_linear.row2)), float3(1e-4f));
-            const float3 in = float3(volume.edgeFade) / metres;
-            if (in.x >= 0.5f || in.y >= 0.5f || in.z >= 0.5f)
-                return;
-            BoxCorners(toWorld, in, corners);
-            paint.colour = kVolumeFaint;
-            BoxEdges([&](int a, int b) { paint.Dashed(corners[a], corners[b]); });
-        });
-        paint.drawList->PopClipRect();
-    }
+void Editor::DrawVolumes(const ImVec2& origin, const ImVec2& size)
+{
+    const EditorCamera& camera = m_viewer.Camera();
+    Painter paint{ ImGui::GetWindowDrawList(), origin, float2(size.x, size.y), camera.Position(), camera.Forward(), camera.Up(),
+        camera.verticalFovDegrees, float3(0.f), quat::identity(), kVolumeFaint, 1.5f * m_scale };
+    paint.drawList->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    m_viewer.World().World().each([&](flecs::entity entity, const Volume& volume) {
+        if (!volume.present || !m_viewer.World().InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity) || !entity.has<WorldTransform>())
+            return;
+        // Selected: it, or the object it's part of or hangs under.
+        bool selected = false;
+        if (m_scene)
+            for (flecs::entity e = entity; e && e.is_alive() && !selected; e = SceneWorld::ParentOf(e))
+            {
+                const std::string address = m_scene->Document().AddressOf(e);
+                selected = !address.empty() && std::find(m_scene->Selection().begin(), m_scene->Selection().end(), address) != m_scene->Selection().end();
+            }
+        const affine3& toWorld = entity.get<WorldTransform>().value;
+        float3 corners[8];
+        BoxCorners(toWorld, float3(0.f), corners);
+        paint.colour = selected ? kVolumeColour : kVolumeFaint;
+        BoxEdges([&](int a, int b) { paint.Line(corners[a], corners[b]); });
+        if (!selected || !(volume.edgeFade > 0.f))
+            return;
+        // Where it's at full strength: inside its Edge Fade (nowhere when that takes up the whole box).
+        const float3 metres = max(float3(length(toWorld.m_linear.row0), length(toWorld.m_linear.row1), length(toWorld.m_linear.row2)), float3(1e-4f));
+        const float3 in = float3(volume.edgeFade) / metres;
+        if (in.x >= 0.5f || in.y >= 0.5f || in.z >= 0.5f)
+            return;
+        BoxCorners(toWorld, in, corners);
+        paint.colour = kVolumeFaint;
+        BoxEdges([&](int a, int b) { paint.Dashed(corners[a], corners[b]); });
+    });
+    paint.drawList->PopClipRect();
+}
 
-    flecs::entity Editor::VolumeEdgeAt(const ImVec2& origin, const ImVec2& size, const ImVec2& mouse)
-    {
-        const EditorCamera& camera = m_viewer.Camera();
-        const float2 viewport(size.x, size.y), at(mouse.x - origin.x, mouse.y - origin.y);
-        flecs::entity found;
-        float nearest = 6.f * m_scale;   // (pixels: about the line's own width either side)
-        m_viewer.World().World().each([&](flecs::entity entity, const Volume& volume) {
-            if (!volume.present || !m_viewer.World().InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity) || !entity.has<WorldTransform>())
+flecs::entity Editor::VolumeEdgeAt(const ImVec2& origin, const ImVec2& size, const ImVec2& mouse)
+{
+    const auto& camera = m_viewer.Camera();
+    const float2 viewport(size.x, size.y), at(mouse.x - origin.x, mouse.y - origin.y);
+    flecs::entity found;
+    float nearest = 6.f * m_scale;   // (pixels: about the line's own width either side)
+    m_viewer.World().World().each([&](flecs::entity entity, const Volume& volume) {
+        if (!volume.present || !m_viewer.World().InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity) || !entity.has<WorldTransform>())
+            return;
+        float3 corners[8];
+        BoxCorners(entity.get<WorldTransform>().value, float3(0.f), corners);
+        BoxEdges([&](int a, int b) {
+            float2 pa, pb;
+            if (!ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees, viewport, corners[a], pa)
+                || !ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees, viewport, corners[b], pb))
                 return;
-            float3 corners[8];
-            BoxCorners(entity.get<WorldTransform>().value, float3(0.f), corners);
-            BoxEdges([&](int a, int b) {
-                float2 pa, pb;
-                if (!ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees, viewport, corners[a], pa)
-                    || !ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees, viewport, corners[b], pb))
-                    return;
-                const float2 along = pb - pa;
-                const float t = std::clamp(dot(at - pa, along) / std::max(dot(along, along), 1e-6f), 0.f, 1.f);
-                const float distance = length(at - (pa + along * t));
-                if (distance < nearest)
-                {
-                    nearest = distance;
-                    found = entity;
-                }
-            });
+            const float2 along = pb - pa;
+            const float t = std::clamp(dot(at - pa, along) / std::max(dot(along, along), 1e-6f), 0.f, 1.f);
+            const float distance = length(at - (pa + along * t));
+            if (distance < nearest)
+            {
+                nearest = distance;
+                found = entity;
+            }
         });
-        return found;
-    }
+    });
+    return found;
+}
 
     void Editor::DrawColliders(const ImVec2& origin, const ImVec2& size)
     {
@@ -400,61 +400,68 @@ namespace ray
         paint.drawList->PopClipRect();
     }
 
-    void Editor::DrawGameDebug(const ImVec2& origin, const ImVec2& size)
+void Editor::DrawGameDebug(const ImVec2& origin, const ImVec2& size)
+{
+    // What the game's code drew (ray::Debug, gameplay G8): over everything, through the Scene panel's camera
+    // (the game's while playing; wherever the panel flies to otherwise).
+    const GameRuntime* runtime = m_viewer.Runtime();
+    if (!runtime || (runtime->DebugLines().empty() && runtime->DebugTexts().empty()) || size.x < 1.f || size.y < 1.f)
+        return;
+    const EditorCamera& camera = m_viewer.Camera();
+    const float3 eye = camera.Position();
+    const float3 f = normalize(camera.Forward());
+    const float3 r = normalize(cross(f, camera.Up()));
+    const float3 u = cross(r, f);
+    const float tanHalf = std::tan(radians(camera.verticalFovDegrees) * 0.5f);
+    const float aspect = size.x / size.y;
+    const float tanHalfAspect = tanHalf * aspect;
+    auto colourOf = [](const float3& linear) {
+        // (Linear, as ray::Color is: shown as the picture shows it.)
+        auto c = [](float v) { return int(std::clamp(std::pow(std::max(v, 0.f), 1.f / 2.2f), 0.f, 1.f) * 255.f + 0.5f); };
+        return IM_COL32(c(linear.x), c(linear.y), c(linear.z), 255);
+    };
+    // A point in camera space (x right, y up, z ahead) to the panel, once it's in front.
+    auto toPanel = [&](const float3& v) {
+        return ImVec2(origin.x + (0.5f + 0.5f * v.x / (v.z * tanHalfAspect)) * size.x,
+            origin.y + (0.5f - 0.5f * v.y / (v.z * tanHalf)) * size.y);
+    };
+    auto cameraSpace = [&](const float3& p) {
+        const float3 d = p - eye;
+        return float3(dot(d, r), dot(d, u), dot(d, f));
+    };
+    constexpr float kNear = 0.01f;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    const float thickness = 1.5f * m_scale;
+    for (const GameRuntime::DebugLine& line : runtime->DebugLines())
     {
-        // What the game's code drew (ray::Debug, gameplay G8): over everything, through the Scene panel's camera
-        // (the game's while playing; wherever the panel flies to otherwise).
-        const GameRuntime* runtime = m_viewer.Runtime();
-        if (!runtime || (runtime->DebugLines().empty() && runtime->DebugTexts().empty()) || size.x < 1.f || size.y < 1.f)
-            return;
-        const EditorCamera& camera = m_viewer.Camera();
-        const float3 eye = camera.Position();
-        const float3 f = normalize(camera.Forward());
-        const float3 r = normalize(cross(f, camera.Up()));
-        const float3 u = cross(r, f);
-        const float tanHalf = std::tan(radians(camera.verticalFovDegrees) * 0.5f);
-        const float aspect = size.x / size.y;
-        auto colourOf = [](const float3& linear) {
-            // (Linear, as ray::Color is: shown as the picture shows it.)
-            auto c = [](float v) { return int(std::clamp(std::pow(std::max(v, 0.f), 1.f / 2.2f), 0.f, 1.f) * 255.f + 0.5f); };
-            return IM_COL32(c(linear.x), c(linear.y), c(linear.z), 255);
-        };
-        // A point in camera space (x right, y up, z ahead) to the panel, once it's in front.
-        auto toPanel = [&](const float3& v) {
-            return ImVec2(origin.x + (0.5f + 0.5f * v.x / (v.z * tanHalf * aspect)) * size.x,
-                origin.y + (0.5f - 0.5f * v.y / (v.z * tanHalf)) * size.y);
-        };
-        auto cameraSpace = [&](const float3& p) {
-            const float3 d = p - eye;
-            return float3(dot(d, r), dot(d, u), dot(d, f));
-        };
-        constexpr float kNear = 0.01f;
-        ImDrawList* draw = ImGui::GetWindowDrawList();
-        draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-        const float thickness = 1.5f * m_scale;
-        for (const GameRuntime::DebugLine& line : runtime->DebugLines())
+        float3 a = cameraSpace(line.from), b = cameraSpace(line.to);
+        if (a.z < kNear && b.z < kNear)
+            continue;
+        // (Partly behind the camera: cut where it crosses in front, rather than left out.)
+        if (a.z < kNear)
         {
-            float3 a = cameraSpace(line.from), b = cameraSpace(line.to);
-            if (a.z < kNear && b.z < kNear)
-                continue;
-            // (Partly behind the camera: cut where it crosses in front, rather than left out.)
-            if (a.z < kNear)
-                a = a + (b - a) * ((kNear - a.z) / (b.z - a.z));
-            else if (b.z < kNear)
-                b = b + (a - b) * ((kNear - b.z) / (a.z - b.z));
-            draw->AddLine(toPanel(a), toPanel(b), colourOf(line.colour), thickness);
+            float t = (kNear - a.z) / (b.z - a.z);
+            a = a + (b - a) * t;
         }
-        for (const GameRuntime::DebugText& text : runtime->DebugTexts())
+        else if (b.z < kNear)
         {
-            const float3 at = cameraSpace(text.at);
-            if (at.z < kNear)
-                continue;
-            const ImVec2 p = toPanel(at);
-            const ImVec2 extent = ImGui::CalcTextSize(text.text.c_str());
-            const ImVec2 corner(p.x - 0.5f * extent.x, p.y - 0.5f * extent.y);
-            draw->AddText(ImVec2(corner.x + 1.f, corner.y + 1.f), IM_COL32(0, 0, 0, 200), text.text.c_str());   // (readable on anything)
-            draw->AddText(corner, colourOf(text.colour), text.text.c_str());
+            float t = (kNear - b.z) / (a.z - b.z);
+            b = b + (a - b) * t;
         }
-        draw->PopClipRect();
+        draw->AddLine(toPanel(a), toPanel(b), colourOf(line.colour), thickness);
     }
+    for (const GameRuntime::DebugText& text : runtime->DebugTexts())
+    {
+        const float3 at = cameraSpace(text.at);
+        if (at.z < kNear)
+            continue;
+        const ImVec2 p = toPanel(at);
+        const ImVec2 extent = ImGui::CalcTextSize(text.text.c_str());
+        const ImVec2 corner(p.x - 0.5f * extent.x, p.y - 0.5f * extent.y);
+        draw->AddText(ImVec2(corner.x + 1.f, corner.y + 1.f), IM_COL32(0, 0, 0, 200), text.text.c_str());   // (readable on anything)
+        draw->AddText(corner, colourOf(text.colour), text.text.c_str());
+    }
+    draw->PopClipRect();
+}
 }
