@@ -21,16 +21,26 @@ namespace ray
         }
 
         // The entity and everything parented under it, parents first.
-        std::vector<std::string> Subtree(const PrefabFileData& prefab, const std::string& id)
+std::vector<std::string> Subtree(const PrefabFileData& prefab, const std::string& id)
+{
+    std::vector<std::string> ids = { id };
+    size_t size = ids.size();
+    for (size_t i = 0; i < size; ++i)
+    {
+        const std::string& parentId = ids[i];
+        for (const PrefabEntityData& entity : prefab.entities)
         {
-            std::vector<std::string> ids = { id };
-            for (size_t i = 0; i < ids.size(); ++i)
-                for (const PrefabEntityData& entity : prefab.entities)
-                    if (!entity.parent.empty() && FirstPart(entity.parent) == ids[i]
-                        && std::find(ids.begin(), ids.end(), entity.id) == ids.end())
-                        ids.push_back(entity.id);
-            return ids;
+            if (entity.parent.empty() || FirstPart(entity.parent) != parentId)
+                continue;
+            if (std::find(ids.begin(), ids.end(), entity.id) == ids.end())
+            {
+                ids.push_back(entity.id);
+                ++size; // Update size after adding a new element
+            }
         }
+    }
+    return ids;
+}
 
         std::set<std::string> AllIds(const PrefabFileData& prefab)
         {
@@ -97,103 +107,104 @@ namespace ray
         return true;
     }
 
-    bool ReparentPrefabEntity(PrefabFileData& prefab, const std::string& id, const std::string& parent, const float3& position,
-        const float3& rotation, const float3& scale, std::string& error)
+bool ReparentPrefabEntity(PrefabFileData& prefab, const std::string& id, const std::string& parent, const float3& position,
+    const float3& rotation, const float3& scale, std::string& error)
+{
+    const int index = FindPrefabEntity(prefab, id);
+    if (index < 0)
     {
-        const int index = FindPrefabEntity(prefab, id);
-        if (index < 0)
-        {
-            error = "the prefab has no entity " + id;
-            return false;
-        }
-        const PrefabEntityData* root = prefab.Root();
-        if (&prefab.entities[size_t(index)] == root)
-        {
-            error = "the root can't move inside the prefab";
-            return false;
-        }
-        const std::string target = parent.empty() ? root->id : parent;
-        const std::vector<std::string> under = Subtree(prefab, id);
-        if (std::find(under.begin(), under.end(), FirstPart(target)) != under.end())
-        {
-            error = "it can't go inside itself";
-            return false;
-        }
-        if (FindPrefabEntity(prefab, FirstPart(target)) < 0)
-        {
-            error = "the prefab has no entity " + FirstPart(target);
-            return false;
-        }
-        PrefabEntityData& entity = prefab.entities[size_t(index)];
-        entity.parent = target;
-        entity.position = position;
-        entity.rotation = rotation;
-        entity.scale = scale;
-        // Kept after its new parent in the file (parents before children reads naturally).
-        PrefabEntityData moved = std::move(entity);
-        prefab.entities.erase(prefab.entities.begin() + index);
-        const int parentIndex = FindPrefabEntity(prefab, FirstPart(target));
-        size_t at = size_t(parentIndex) + 1;
-        const std::vector<std::string> siblingsAndBelow = Subtree(prefab, FirstPart(target));
-        while (at < prefab.entities.size()
-            && std::find(siblingsAndBelow.begin(), siblingsAndBelow.end(), prefab.entities[at].id) != siblingsAndBelow.end())
-            ++at;
-        prefab.entities.insert(prefab.entities.begin() + at, std::move(moved));
-        return true;
+        error = "the prefab has no entity " + id;
+        return false;
     }
-
-    std::string DuplicatePrefabEntity(PrefabFileData& prefab, const std::string& id, std::string& error)
+    const PrefabEntityData* root = prefab.Root();
+    if (&prefab.entities[size_t(index)] == root)
     {
-        const int index = FindPrefabEntity(prefab, id);
-        if (index < 0)
-        {
-            error = "the prefab has no entity " + id;
-            return {};
-        }
-        if (&prefab.entities[size_t(index)] == prefab.Root())
-        {
-            error = "the root can't be duplicated inside its own prefab";
-            return {};
-        }
-        std::set<std::string> taken = AllIds(prefab);
-        std::map<std::string, std::string> renamed;
-        const std::vector<std::string> copied = Subtree(prefab, id);
-        for (const std::string& old : copied)
+        error = "the root can't move inside the prefab";
+        return false;
+    }
+    const std::string& target = parent.empty() ? root->id : parent;
+    const auto& under = Subtree(prefab, id);
+    if (std::find(under.begin(), under.end(), FirstPart(target)) != under.end())
+    {
+        error = "it can't go inside itself";
+        return false;
+    }
+    if (FindPrefabEntity(prefab, FirstPart(target)) < 0)
+    {
+        error = "the prefab has no entity " + FirstPart(target);
+        return false;
+    }
+    PrefabEntityData& entity = prefab.entities[size_t(index)];
+    entity.parent = target;
+    entity.position = position;
+    entity.rotation = rotation;
+    entity.scale = scale;
+    // Kept after its new parent in the file (parents before children reads naturally).
+    PrefabEntityData moved = std::move(entity);
+    prefab.entities.erase(prefab.entities.begin() + index);
+    const int parentIndex = FindPrefabEntity(prefab, FirstPart(target));
+    size_t at = size_t(parentIndex) + 1;
+    const std::vector<std::string> siblingsAndBelow = Subtree(prefab, FirstPart(target));
+    while (at < prefab.entities.size()
+        && std::find(siblingsAndBelow.begin(), siblingsAndBelow.end(), prefab.entities[at].id) != siblingsAndBelow.end())
+        ++at;
+    prefab.entities.insert(prefab.entities.begin() + at, std::move(moved));
+    return true;
+}
+
+std::string DuplicatePrefabEntity(PrefabFileData& prefab, const std::string& id, std::string& error)
+{
+    const int index = FindPrefabEntity(prefab, id);
+    if (index < 0)
+    {
+        error = "the prefab has no entity " + id;
+        return {};
+    }
+    if (&prefab.entities[size_t(index)] == prefab.Root())
+    {
+        error = "the root can't be duplicated inside its own prefab";
+        return {};
+    }
+    std::set<std::string> taken = AllIds(prefab);
+    std::map<std::string, std::string> renamed;
+    const auto& copied = Subtree(prefab, id);
+    for (const std::string& old : copied)
+    {
+        std::string fresh;
+        do
+            fresh = NewEntityId();
+        while (taken.count(fresh));
+        taken.insert(fresh);
+        renamed[old] = fresh;
+    }
+    // The copies, in the same order, right after the last of the originals.
+    std::vector<PrefabEntityData> copies;
+    copies.reserve(copied.size());
+    for (const std::string& old : copied)
+    {
+        PrefabEntityData copy = prefab.entities[size_t(FindPrefabEntity(prefab, old))];
+        copy.id = renamed[old];
+        const std::string first = FirstPart(copy.parent);
+        if (renamed.count(first) && old != id)
+            copy.parent = renamed[first] + copy.parent.substr(first.size());
+        for (ComponentData& component : copy.components)
         {
             std::string fresh;
             do
-                fresh = NewEntityId();
+                fresh = NewComponentId(component.Type());
             while (taken.count(fresh));
             taken.insert(fresh);
-            renamed[old] = fresh;
+            component.id = fresh;
         }
-        // The copies, in the same order, right after the last of the originals.
-        std::vector<PrefabEntityData> copies;
-        for (const std::string& old : copied)
-        {
-            PrefabEntityData copy = prefab.entities[size_t(FindPrefabEntity(prefab, old))];
-            copy.id = renamed[old];
-            const std::string first = FirstPart(copy.parent);
-            if (renamed.count(first) && old != id)
-                copy.parent = renamed[first] + copy.parent.substr(first.size());
-            for (ComponentData& component : copy.components)
-            {
-                std::string fresh;
-                do
-                    fresh = NewComponentId(component.Type());
-                while (taken.count(fresh));
-                taken.insert(fresh);
-                component.id = fresh;
-            }
-            copies.push_back(std::move(copy));
-        }
-        size_t at = 0;
-        for (size_t i = 0; i < prefab.entities.size(); ++i)
-            if (std::find(copied.begin(), copied.end(), prefab.entities[i].id) != copied.end())
-                at = i + 1;
-        prefab.entities.insert(prefab.entities.begin() + at, copies.begin(), copies.end());
-        return renamed[id];
+        copies.push_back(std::move(copy));
     }
+    size_t at = 0;
+    for (size_t i = 0; i < prefab.entities.size(); ++i)
+        if (std::find(copied.begin(), copied.end(), prefab.entities[i].id) != copied.end())
+            at = i + 1;
+    prefab.entities.insert(prefab.entities.begin() + at, copies.begin(), copies.end());
+    return renamed[id];
+}
 
     bool OrderPrefabComponents(PrefabFileData& prefab, const std::string& id, const std::vector<std::string>& order, std::string& error)
     {
