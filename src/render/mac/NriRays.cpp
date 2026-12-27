@@ -52,18 +52,25 @@ static nri::BottomLevelGeometryDesc ToNri(const nvrhi::rt::GeometryDesc& geometr
 {
     if (geometry.geometryType != nvrhi::rt::GeometryType::Triangles || geometry.useTransform || geometry.geometryData.triangles.opacityMicromap)
         Missing("a mesh of anything but plain triangles");
+
     const nvrhi::rt::GeometryTriangles& from = geometry.geometryData.triangles;
     nri::BottomLevelGeometryDesc result = {};
     result.type = nri::BottomLevelGeometryType::TRIANGLES;
-    if ((geometry.flags & nvrhi::rt::GeometryFlags::Opaque) != 0)
-        result.flags = result.flags | nri::BottomLevelGeometryBits::OPAQUE_GEOMETRY;
-    if ((geometry.flags & nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation) != 0)
-        result.flags = result.flags | nri::BottomLevelGeometryBits::NO_DUPLICATE_ANY_HIT_INVOCATION;
+
+    if ((geometry.flags & (nvrhi::rt::GeometryFlags::Opaque | nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation)) != 0)
+    {
+        if ((geometry.flags & nvrhi::rt::GeometryFlags::Opaque) != 0)
+            result.flags |= nri::BottomLevelGeometryBits::OPAQUE_GEOMETRY;
+        if ((geometry.flags & nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation) != 0)
+            result.flags |= nri::BottomLevelGeometryBits::NO_DUPLICATE_ANY_HIT_INVOCATION;
+    }
+
     result.triangles.vertexBuffer = from.vertexBuffer ? checked_cast<Buffer*>(from.vertexBuffer)->buffer : nullptr;
     result.triangles.vertexOffset = from.vertexOffset;
     result.triangles.vertexNum = from.vertexCount;
     result.triangles.vertexStride = uint16_t(from.vertexStride);
     result.triangles.vertexFormat = ToNri(from.vertexFormat);
+
     if (from.indexFormat != nvrhi::Format::UNKNOWN)
     {
         result.triangles.indexBuffer = from.indexBuffer ? checked_cast<Buffer*>(from.indexBuffer)->buffer : nullptr;
@@ -71,6 +78,7 @@ static nri::BottomLevelGeometryDesc ToNri(const nvrhi::rt::GeometryDesc& geometr
         result.triangles.indexNum = from.indexCount;
         result.triangles.indexType = from.indexFormat == nvrhi::Format::R16_UINT ? nri::IndexType::UINT16 : nri::IndexType::UINT32;
     }
+
     return result;
 }
 
@@ -79,13 +87,15 @@ nvrhi::rt::AccelStructHandle Device::createAccelStruct(const nvrhi::rt::AccelStr
     if (desc.isVirtual)
         Missing("createAccelStruct without memory");
     std::vector<nri::BottomLevelGeometryDesc> geometries;
+    geometries.reserve(desc.bottomLevelGeometries.size());
     for (const nvrhi::rt::GeometryDesc& geometry : desc.bottomLevelGeometries)
         geometries.push_back(ToNri(geometry));
     nri::AccelerationStructureDesc nriDesc = {};
     nriDesc.type = desc.isTopLevel ? nri::AccelerationStructureType::TOP_LEVEL : nri::AccelerationStructureType::BOTTOM_LEVEL;
     nriDesc.flags = ToNri(desc.buildFlags);
     nriDesc.geometries = desc.isTopLevel ? nullptr : geometries.data();
-    nriDesc.geometryOrInstanceNum = uint32_t(desc.isTopLevel ? desc.topLevelMaxInstances : geometries.size());
+    uint32_t geometryOrInstanceNum = desc.isTopLevel ? desc.topLevelMaxInstances : geometries.size();
+    nriDesc.geometryOrInstanceNum = geometryOrInstanceNum;
 
     AccelStruct* result = new AccelStruct(*this, desc);
     nvrhi::rt::AccelStructHandle handle = nvrhi::rt::AccelStructHandle::Create(result);
@@ -115,6 +125,7 @@ void CommandList::buildBottomLevelAccelStruct(nvrhi::rt::IAccelStruct* as, const
     AccelStruct* mesh = checked_cast<AccelStruct*>(as);
     const bool update = (flags & nvrhi::rt::AccelStructBuildFlags::PerformUpdate) != 0;
     std::vector<nri::BottomLevelGeometryDesc> nriGeometries;
+    nriGeometries.reserve(count); // Pre-allocate memory for the vector
     for (size_t i = 0; i < count; i++)
     {
         nriGeometries.push_back(ToNri(geometries[i]));
@@ -145,17 +156,20 @@ void CommandList::buildBottomLevelAccelStruct(nvrhi::rt::IAccelStruct* as, const
         m_device.rays.CmdBuildBottomLevelAccelerationStructures(Work(), &desc, 1);
 }
 
-void CommandList::buildTopLevelAccelStruct(nvrhi::rt::IAccelStruct* as, const nvrhi::rt::InstanceDesc* instances, size_t count,
+void CommandList::buildTopLevelAccelStruct(nvrhi::rt::IAccelStruct* as, const nvrhi::rt::InstanceDesc*& instances, size_t count,
     nvrhi::rt::AccelStructBuildFlags flags)
 {
     static_assert(sizeof(nri::TopLevelInstance) == sizeof(nvrhi::rt::InstanceDesc));
     AccelStruct* scene = checked_cast<AccelStruct*>(as);
-    std::vector<nri::TopLevelInstance> nriInstances(count);
+    std::vector<nri::TopLevelInstance> nriInstances;
+    nriInstances.reserve(count);
     scene->meshes.clear();
+    size_t instanceSize = sizeof(nri::TopLevelInstance);
+    size_t totalSize = count * instanceSize;
     for (size_t i = 0; i < count; i++)
     {
         // The two are the same bits (D3D12's), but for the last field: NVRHI has our object there, NRI an address.
-        std::memcpy(static_cast<void*>(&nriInstances[i]), &instances[i], sizeof(nri::TopLevelInstance));
+        std::memcpy(static_cast<void*>(&nriInstances[i]), &instances[i], instanceSize);
         nriInstances[i].accelerationStructureHandle = 0;
         if (!instances[i].bottomLevelAS)
         {
@@ -167,7 +181,7 @@ void CommandList::buildTopLevelAccelStruct(nvrhi::rt::IAccelStruct* as, const nv
         if (m_automaticBarriers)
             setAccelStructState(instances[i].bottomLevelAS, nvrhi::ResourceStates::AccelStructBuildBlas);
     }
-    BuildTopLevel(scene, Upload(nriInstances.data(), count * sizeof(nri::TopLevelInstance), nri::BufferUsageBits::ACCELERATION_STRUCTURE_BUILD_INPUT),
+    BuildTopLevel(scene, Upload(nriInstances.data(), totalSize, nri::BufferUsageBits::ACCELERATION_STRUCTURE_BUILD_INPUT),
         0, count, flags);
 }
 
@@ -246,6 +260,8 @@ nvrhi::rt::PipelineHandle Device::createRayTracingPipeline(const nvrhi::rt::Pipe
     nvrhi::rt::PipelineHandle handle = nvrhi::rt::PipelineHandle::Create(result);
     std::vector<nri::ShaderDesc> shaders;
     std::vector<nri::ShaderGroupDesc> groups;
+    shaders.reserve(desc.shaders.size() + desc.hitGroups.size() * 2);
+    groups.reserve(desc.shaders.size() + desc.hitGroups.size());
     auto add = [&](nvrhi::IShader* handleToAdd) -> uint32_t { // its number in the library, from 1; 0 for none
         if (!handleToAdd)
             return 0;
@@ -314,7 +330,8 @@ void CommandList::setRayTracingState(const nvrhi::rt::State& state)
         return;
     if (m_device.pretend)
         layout = { 256, { 0, 64, 64 }, { 64, 64, 64 }, { 128, 64, 64 }, {} }; // the do-nothing device gives no sizes
-    std::vector<uint8_t> data(layout.size);
+    std::vector<uint8_t> data;
+    data.reserve(layout.size);
     if (!m_device.Ok(m_device.rays.WriteShaderBindingTable(*pipeline->pipeline, desc, data.size(), data.data()), "write a shader table"))
         return;
     nri::Buffer* buffer = Upload(data.data(), data.size(), nri::BufferUsageBits::SHADER_BINDING_TABLE);
