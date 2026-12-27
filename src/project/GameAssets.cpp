@@ -42,27 +42,29 @@ namespace ray
         }
     }
 
-    std::vector<Guid> GuidsInText(std::string_view text)
+std::vector<Guid> GuidsInText(const std::string_view text)
+{
+    std::vector<Guid> found;
+    found.reserve(text.size() / 32);
+    size_t i = 0;
+    const size_t text_size = text.size();
+    while (i < text_size)
     {
-        std::vector<Guid> found;
-        size_t i = 0;
-        while (i < text.size())
+        if (!IsHex(text[i]))
         {
-            if (!IsHex(text[i]))
-            {
-                ++i;
-                continue;
-            }
-            size_t end = i;
-            while (end < text.size() && IsHex(text[end]))
-                ++end;
-            if (end - i == 32)
-                if (const std::optional<Guid> guid = Guid::Parse(text.substr(i, 32)))
-                    found.push_back(*guid);
-            i = end;
+            ++i;
+            continue;
         }
-        return found;
+        size_t end = i;
+        while (end < text_size && IsHex(text[end]))
+            ++end;
+        if (end - i == 32)
+            if (const std::optional<Guid> guid = Guid::Parse(text.substr(i, 32)))
+                found.push_back(*guid);
+        i = end;
     }
+    return found;
+}
 
     namespace
     {
