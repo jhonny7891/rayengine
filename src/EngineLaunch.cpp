@@ -88,45 +88,46 @@ namespace ray
         return LaunchProgram(exe, arguments, error);
     }
 
-    bool LaunchProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, std::string& error)
-    {
+bool LaunchProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, std::string& error)
+{
 #ifdef _WIN32
-        const std::wstring exe = program.wstring();
-        std::wstring command = L"\"" + exe + L"\"";
-        for (std::string argument : arguments)
-        {
-            // A trailing backslash would escape the closing quote.
-            while (argument.size() > 1 && (argument.back() == '\\' || argument.back() == '/'))
-                argument.pop_back();
-            command += L" \"" + FromUtf8(argument).wstring() + L"\"";
-        }
-        const std::wstring folder = program.parent_path().wstring();
-        STARTUPINFOW startup = {};
-        startup.cb = sizeof(startup);
-        PROCESS_INFORMATION process = {};
-        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(),
-                &startup, &process))
-        {
-            error = "Windows couldn't start it (error " + std::to_string(GetLastError()) + ")";
-            return false;
-        }
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        return true;
-#else
-        std::vector<std::string> owned = { program.string() };
-        owned.insert(owned.end(), arguments.begin(), arguments.end());
-        std::vector<char*> argv;
-        for (std::string& argument : owned)
-            argv.push_back(argument.data());
-        argv.push_back(nullptr);
-        pid_t pid = 0;
-        if (posix_spawn(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
-        {
-            error = "couldn't start it";
-            return false;
-        }
-        return true;
-#endif
+    const std::wstring exe = program.wstring();
+    std::wstring command = L"\"" + exe + L"\"";
+    const std::wstring folder = program.parent_path().wstring();
+    for (const std::string& argument : arguments)
+    {
+        // A trailing backslash would escape the closing quote.
+        std::string arg = argument;
+        while (arg.size() > 1 && (arg.back() == '\\' || arg.back() == '/'))
+            arg.pop_back();
+        command += L" \"" + FromUtf8(arg).wstring() + L"\"";
     }
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(),
+                        &startup, &process))
+    {
+        error = "Windows couldn't start it (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+#else
+    std::vector<std::string> owned = { program.string() };
+    owned.insert(owned.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argv;
+    for (std::string& argument : owned)
+        argv.push_back(argument.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    if (posix_spawn(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
+    {
+        error = "couldn't start it";
+        return false;
+    }
+    return true;
+#endif
+}
 }
