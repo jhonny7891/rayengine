@@ -85,54 +85,54 @@ namespace ray
         return m_pipeline != nullptr;
     }
 
-    int RipplePass::Update(nvrhi::ICommandList* commandList, const donut::math::float2& origin, const std::vector<shader::RippleBody>& bodies, float dt,
-        Profiler* profiler)
+int RipplePass::Update(nvrhi::ICommandList* commandList, const donut::math::float2& origin, const std::vector<shader::RippleBody>& bodies, float dt,
+    Profiler* profiler)
+{
+    if (!m_pipeline)
+        return -1;
+    const uint32_t count = uint32_t(std::min(bodies.size(), size_t(RIPPLE_MAX_BODIES)));
+    m_quiet = count > 0 ? 0.f : m_quiet + std::max(dt, 0.f);
+    if (m_quiet >= kWakeSettle)
     {
-        if (!m_pipeline)
-            return -1;
-        const uint32_t count = uint32_t(std::min(bodies.size(), size_t(RIPPLE_MAX_BODIES)));
-        m_quiet = count > 0 ? 0.f : m_quiet + std::max(dt, 0.f);
-        if (m_quiet >= kWakeSettle)
-        {
-            // Flat again: no map, nothing run, and the next thing in the water starts afresh.
-            m_fresh = true;
-            m_readable = -1;
-            return -1;
-        }
-        float each = 0.f;
-        const int steps = WakeStepsFor(dt, each);
-        if (steps == 0)
-            return m_readable;   // (time stands still: what there is, as it is)
-        GpuScope timing(profiler, commandList, "Wakes");
-        if (count > 0)
-            commandList->writeBuffer(m_bodies, bodies.data(), sizeof(shader::RippleBody) * count);
-        const float step = RIPPLE_CELL;
-        donut::math::int2 moved(int(std::lround((origin.x - m_origin.x) / step)), int(std::lround((origin.y - m_origin.y) / step)));
-        for (int i = 0; i < steps; ++i)
-        {
-            const int write = m_next;
-            PassConstants constants = {};
-            constants.moved = i == 0 ? moved : donut::math::int2(0, 0);
-            constants.dt = each;
-            constants.bodies = count;
-            constants.fresh = m_fresh ? 1u : 0u;
-            constants.origin = origin;
-            nvrhi::ComputeState state;
-            state.pipeline = m_pipeline;
-            state.bindings = { m_sets[size_t(write)] };
-            commandList->setComputeState(state);
-            commandList->setPushConstants(&constants, sizeof(constants));
-            commandList->dispatch((RIPPLE_N + 7) / 8, (RIPPLE_N + 7) / 8);
-            // (Read by the next step, and through the bindless table by the passes after, which nvrhi doesn't track.)
-            commandList->setTextureState(m_maps[size_t(write)], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-            commandList->commitBarriers();
-            m_fresh = false;
-            m_next = 1 - write;
-            m_readable = write;
-        }
-        m_origin = origin;
-        return m_readable;
+        // Flat again: no map, nothing run, and the next thing in the water starts afresh.
+        m_fresh = true;
+        m_readable = -1;
+        return -1;
     }
+    float each = 0.f;
+    const int steps = WakeStepsFor(dt, each);
+    if (steps == 0)
+        return m_readable;   // (time stands still: what there is, as it is)
+    GpuScope timing(profiler, commandList, "Wakes");
+    if (count > 0)
+        commandList->writeBuffer(m_bodies, bodies.data(), sizeof(shader::RippleBody) * count);
+    const float step = RIPPLE_CELL;
+    donut::math::int2 moved(int(std::lround((origin.x - m_origin.x) / step)), int(std::lround((origin.y - m_origin.y) / step)));
+    for (int i = 0; i < steps; ++i)
+    {
+        const int write = m_next;
+        PassConstants constants = {};
+        constants.moved = i == 0 ? moved : donut::math::int2(0, 0);
+        constants.dt = each;
+        constants.bodies = count;
+        constants.fresh = m_fresh ? 1u : 0u;
+        constants.origin = origin;
+        nvrhi::ComputeState state;
+        state.pipeline = m_pipeline;
+        state.bindings = { m_sets[size_t(write)] };
+        commandList->setComputeState(state);
+        commandList->setPushConstants(&constants, sizeof(constants));
+        commandList->dispatch((RIPPLE_N + 7) / 8, (RIPPLE_N + 7) / 8);
+        // (Read by the next step, and through the bindless table by the passes after, which nvrhi doesn't track.)
+        commandList->setTextureState(m_maps[size_t(write)], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+        commandList->commitBarriers();
+        m_fresh = false;
+        m_next = 1 - write;
+        m_readable = write;
+    }
+    m_origin = origin;
+    return m_readable;
+}
 
     void RipplePass::TallyMemory(GpuMemoryTally& tally) const
     {
