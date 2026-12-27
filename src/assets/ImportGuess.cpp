@@ -55,22 +55,28 @@ namespace ray
             { TextureMap::Translucency, { "translucency", "transmission", "subsurface", "sss", "thickness" } },
         };
         // The last word alone: short names that mean a map only at the end ("T_Rock_N", "Wall_D").
-        TextureMap MapFromLastLetter(const std::string& word)
-        {
-            if (word == "d" || word == "a" || word == "c")
-                return TextureMap::BaseColor;
-            if (word == "n")
-                return TextureMap::Normal;
-            if (word == "r")
-                return TextureMap::Roughness;
-            if (word == "m")
-                return TextureMap::Metallic;
-            if (word == "h")
-                return TextureMap::Height;
-            if (word == "e")
-                return TextureMap::Emission;
+TextureMap MapFromLastLetter(const std::string& word)
+{
+    char lastChar = word.back();
+    switch (lastChar) {
+        case 'd':
+        case 'a':
+        case 'c':
+            return TextureMap::BaseColor;
+        case 'n':
+            return TextureMap::Normal;
+        case 'r':
+            return TextureMap::Roughness;
+        case 'm':
+            return TextureMap::Metallic;
+        case 'h':
+            return TextureMap::Height;
+        case 'e':
+            return TextureMap::Emission;
+        default:
             return TextureMap::Unknown;
-        }
+    }
+}
         bool IsSizeWord(const std::string& w)
         {
             static const std::set<std::string> sizes = { "512", "1k", "1024", "2k", "2048", "4k", "4096", "8k", "8192", "16k", "hd", "lowres", "highres" };
@@ -97,67 +103,70 @@ namespace ray
         }
         // A material slot's or mesh's name, loosely, its usual prefix gone ("M_Column_01" and
         // "MI_Column_01" are both column01; "SM_Column_01" too).
-        std::string LooseWithoutPrefix(const std::string& name)
+std::string LooseWithoutPrefix(const std::string& name)
+{
+    static const char* prefixes[] = { "material_", "mat_", "mi_", "m_", "sm_", "mesh_", "t_" };
+    std::string lower;
+    for (unsigned char c : name)
+        lower.push_back(char(std::tolower(c)));
+    for (const char* p : prefixes)
+    {
+        size_t prefix_size = std::string(p).size();
+        if (lower.rfind(p, 0) == 0)
         {
-            static const char* prefixes[] = { "material_", "mat_", "mi_", "m_", "sm_", "mesh_", "t_" };
-            std::string lower;
-            for (unsigned char c : name)
-                lower.push_back(char(std::tolower(c)));
-            for (const char* p : prefixes)
-                if (lower.rfind(p, 0) == 0)
-                {
-                    lower = lower.substr(std::string(p).size());
-                    break;
-                }
+            lower = lower.substr(prefix_size);
             return Loose(lower);
         }
+    }
+    return Loose(lower);
+}
 
-        std::string FileStem(const std::string& path)
-        {
-            std::string stem = path;
-            if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos)
-                stem = stem.substr(slash + 1);
-            if (const size_t dot = stem.find_last_of('.'); dot != std::string::npos && dot > 0)
-                stem = stem.substr(0, dot);
-            return stem;
-        }
+std::string FileStem(const std::string& path)
+{
+    std::string stem = path;
+    if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos)
+        stem = stem.substr(slash + 1);
+    if (const size_t dot = stem.find_last_of('.'); dot != std::string::npos && dot > 0)
+        stem = stem.substr(0, dot);
+    return stem;
+}
 
         // A picture's look agrees with a map (true), disagrees (false), or can't say (nullopt-ish: -1).
-        int LookAgrees(TextureMap map, const ImageLook& look)
-        {
-            if (!look.known)
-                return -1;
-            switch (map)
-            {
-            case TextureMap::Normal:
-                return look.normalLike ? 1 : 0;
-            case TextureMap::BaseColor:
-            case TextureMap::Emission:
-            case TextureMap::Translucency:
-                return look.normalLike ? 0 : 1;
-            case TextureMap::Roughness:
-            case TextureMap::Smoothness:
-            case TextureMap::Metallic:
-            case TextureMap::Occlusion:
-            case TextureMap::Height:
-            case TextureMap::Opacity:
-                return look.grey ? 1 : 0;
-            case TextureMap::Packed:
-                return look.channelsDiffer ? 1 : (look.grey ? -1 : 0);
-            default:
-                return -1;
-            }
-        }
-        const char* LookWords(const ImageLook& look)
-        {
-            if (look.normalLike)
-                return "bluish";
-            if (look.grey)
-                return "grey";
-            if (look.channelsDiffer)
-                return "channels differ";
-            return "coloured";
-        }
+int LookAgrees(TextureMap map, const ImageLook& look)
+{
+    if (!look.known)
+        return -1;
+    switch (map)
+    {
+    case TextureMap::Normal:
+        return look.normalLike ? 1 : 0;
+    case TextureMap::BaseColor:
+    case TextureMap::Emission:
+    case TextureMap::Translucency:
+        return look.normalLike ? 0 : 1;
+    case TextureMap::Roughness:
+    case TextureMap::Smoothness:
+    case TextureMap::Metallic:
+    case TextureMap::Occlusion:
+    case TextureMap::Height:
+    case TextureMap::Opacity:
+        return look.grey ? 1 : 0;
+    case TextureMap::Packed:
+        return look.channelsDiffer ? 1 : (look.grey ? -1 : 0);
+    default:
+        return -1;
+    }
+}
+const char* LookWords(const ImageLook& look)
+{
+    if (look.normalLike)
+        return "bluish";
+    if (look.grey)
+        return "grey";
+    if (look.channelsDiffer)
+        return "channels differ";
+    return "coloured";
+}
     }
 
     const char* ImportConfidenceName(ImportConfidence confidence)
@@ -170,292 +179,328 @@ namespace ray
         }
     }
 
-    const char* TextureMapName(TextureMap map)
+const char* TextureMapName(TextureMap map)
+{
+    switch (map)
     {
-        switch (map)
-        {
-        case TextureMap::BaseColor: return "Base colour";
-        case TextureMap::Normal: return "Normal";
-        case TextureMap::Roughness: return "Roughness";
-        case TextureMap::Smoothness: return "Smoothness";
-        case TextureMap::Metallic: return "Metallic";
-        case TextureMap::Occlusion: return "Occlusion";
-        case TextureMap::Height: return "Height";
-        case TextureMap::Emission: return "Emission";
-        case TextureMap::Opacity: return "Opacity";
-        case TextureMap::Packed: return "Packed";
-        case TextureMap::Specular: return "Specular";
-        case TextureMap::Translucency: return "Translucency";
-        default: return "Unknown";
-        }
+    case TextureMap::BaseColor: return "Base colour";
+    case TextureMap::Normal: return "Normal";
+    case TextureMap::Roughness: return "Roughness";
+    case TextureMap::Smoothness: return "Smoothness";
+    case TextureMap::Metallic: return "Metallic";
+    case TextureMap::Occlusion: return "Occlusion";
+    case TextureMap::Height: return "Height";
+    case TextureMap::Emission: return "Emission";
+    case TextureMap::Opacity: return "Opacity";
+    case TextureMap::Packed: return "Packed";
+    case TextureMap::Specular: return "Specular";
+    case TextureMap::Translucency: return "Translucency";
+    default: return "Unknown";
     }
+}
 
-    ImageLook LookAtImage(const TextureImage& image)
-    {
-        ImageLook look;
-        if (image.width <= 0 || image.height <= 0 || image.rgba.size() < size_t(image.width) * size_t(image.height) * 4)
-            return look;
-        look.known = true;
-        // A grid of up to 64 x 64 samples: enough to tell a normal map from a grey one.
-        const int stepsX = std::min(image.width, 64), stepsY = std::min(image.height, 64);
-        double sum[4] = {}, sumSq[4] = {}, sumRG = 0.0, sumGB = 0.0, sumRB = 0.0, greyness = 0.0;
-        size_t n = 0, seeThrough = 0;
-        for (int sy = 0; sy < stepsY; ++sy)
-            for (int sx = 0; sx < stepsX; ++sx)
-            {
-                const int x = sx * image.width / stepsX, y = sy * image.height / stepsY;
-                const uint8_t* p = &image.rgba[(size_t(y) * size_t(image.width) + size_t(x)) * 4];
-                double c[4];
-                for (int k = 0; k < 4; ++k)
-                {
-                    c[k] = p[k] / 255.0;
-                    sum[k] += c[k];
-                    sumSq[k] += c[k] * c[k];
-                }
-                sumRG += c[0] * c[1];
-                sumGB += c[1] * c[2];
-                sumRB += c[0] * c[2];
-                greyness += std::abs(c[0] - c[1]) + std::abs(c[1] - c[2]);
-                seeThrough += p[3] < 250 ? 1 : 0;
-                ++n;
-            }
-        double mean[4], spread[4];
-        for (int k = 0; k < 4; ++k)
-        {
-            mean[k] = sum[k] / double(n);
-            spread[k] = std::sqrt(std::max(0.0, sumSq[k] / double(n) - mean[k] * mean[k]));
-        }
-        const double grey = greyness / double(n);
-        look.grey = grey < 0.03;
-        look.normalLike = !look.grey && mean[2] > 0.7 && mean[0] > 0.3 && mean[0] < 0.7 && mean[1] > 0.3 && mean[1] < 0.7;
-        // Packed: unrelated pictures in its channels. A colour picture's channels rise and fall
-        // together (light and shade move them all); a packed map's don't, or one channel is flat
-        // while another varies a lot (an ORM's occlusion near white, its metallic black).
-        auto correlation = [&](double sumXY, int a, int b) {
-            const double cov = sumXY / double(n) - mean[a] * mean[b];
-            return spread[a] > 0.03 && spread[b] > 0.03 ? cov / (spread[a] * spread[b]) : 1.0;
-        };
-        const double lowest = std::min({ correlation(sumRG, 0, 1), correlation(sumGB, 1, 2), correlation(sumRB, 0, 2) });
-        const double most = std::max({ spread[0], spread[1], spread[2] });
-        const double least = std::min({ spread[0], spread[1], spread[2] });
-        const bool lopsided = most > 0.08 && least < most / 6.0;
-        look.channelsDiffer = !look.grey && !look.normalLike && (lowest < 0.5 || lopsided);
-        look.flat = most < 0.01;
-        look.most = float(most);
-        for (int k = 0; k < 3; ++k)
-            look.mean[k] = float(mean[k]);
-        look.usesAlpha = seeThrough > n / 50;
-        // (Every pixel: a cutout's few holes can fall between the samples.)
-        for (size_t i = 3; i < image.rgba.size(); i += 4)
-            look.lowestAlpha = std::min(look.lowestAlpha, image.rgba[i]);
+ImageLook LookAtImage(const TextureImage& image)
+{
+    ImageLook look;
+    if (image.width <= 0 || image.height <= 0 || image.rgba.size() < size_t(image.width) * size_t(image.height) * 4)
         return look;
-    }
-
-    bool SpecularLooksPacked(const ImageLook& look)
+    look.known = true;
+    // A grid of up to 64 x 64 samples: enough to tell a normal map from a grey one.
+    const int stepsX = std::min(image.width, 64), stepsY = std::min(image.height, 64);
+    double sum[4] = {}, sumSq[4] = {}, sumRG = 0.0, sumGB = 0.0, sumRB = 0.0, greyness = 0.0;
+    size_t n = 0, seeThrough = 0;
+    const size_t width = image.width;
+    const size_t height = image.height;
+    for (int sy = 0; sy < stepsY; ++sy)
     {
-        if (!look.known || look.grey || look.normalLike)
-            return false;
-        if (look.channelsDiffer)
-            return true;
-        // Nearly one colour (a swatch, or a floor of one roughness with a little variation).
-        const bool allOrNothing = look.mean[2] < 0.1f || look.mean[2] > 0.9f;
-        return look.flat || (look.most < 0.05f && look.mean[0] > 0.5f && allOrNothing);
+        const int y = sy * height / stepsY;
+        for (int sx = 0; sx < stepsX; ++sx)
+        {
+            const int x = sx * width / stepsX;
+            const uint8_t* p = &image.rgba[(size_t(y) * width + size_t(x)) * 4];
+            double c[4];
+            for (int k = 0; k < 4; ++k)
+            {
+                c[k] = p[k] / 255.0;
+                sum[k] += c[k];
+                sumSq[k] += c[k] * c[k];
+            }
+            sumRG += c[0] * c[1];
+            sumGB += c[1] * c[2];
+            sumRB += c[0] * c[2];
+            greyness += std::abs(c[0] - c[1]) + std::abs(c[1] - c[2]);
+            seeThrough += p[3] < 250 ? 1 : 0;
+            ++n;
+        }
     }
-
-    TextureMap MapFromName(const std::string& fileName)
+    double mean[4], spread[4];
+    for (int k = 0; k < 4; ++k)
     {
-        const std::vector<std::string> words = TextureNameWords(fileName);
-        if (words.empty())
-            return TextureMap::Unknown;
-        // Packed names first (a Mask Map has "mask", Metallic Smoothness two map words).
-        if (HasPair(words, "mask", "map") || (Has(words, { "metallic" }) && Has(words, { "smoothness" }))
-            || (HasPair(words, "occlusion", "roughness") && HasPair(words, "roughness", "metallic")))
-            return TextureMap::Packed;
-        if (HasPair(words, "base", "color") || HasPair(words, "base", "colour"))
-            return TextureMap::BaseColor;
-        if (HasPair(words, "ambient", "occlusion"))
-            return TextureMap::Occlusion;
-        // The last map word wins ("Rock_Color_Normal" is a normal map named after its colour's).
-        for (auto w = words.rbegin(); w != words.rend(); ++w)
-            for (const MapWords& m : kMapWords)
-                for (const char* x : m.words)
-                    if (*w == x)
-                        return m.map;
-        return MapFromLastLetter(words.back());
+        mean[k] = sum[k] / double(n);
+        spread[k] = std::sqrt(std::max(0.0, sumSq[k] / double(n) - mean[k] * mean[k]));
     }
-
-    std::string MaterialKey(const std::string& fileName)
+    const double grey = greyness / double(n);
+    look.grey = grey < 0.03;
+    look.normalLike = !look.grey && mean[2] > 0.7 && mean[0] > 0.3 && mean[0] < 0.7 && mean[1] > 0.3 && mean[1] < 0.7;
+    // Packed: unrelated pictures in its channels. A colour picture's channels rise and fall
+    // together (light and shade move them all); a packed map's don't, or one channel is flat
+    // while another varies a lot (an ORM's occlusion near white, its metallic black).
+    auto correlation = [&](double sumXY, int a, int b) {
+        const double cov = sumXY / double(n) - mean[a] * mean[b];
+        return spread[a] > 0.03 && spread[b] > 0.03 ? cov / (spread[a] * spread[b]) : 1.0;
+    };
+    const double lowest = std::min({ correlation(sumRG, 0, 1), correlation(sumGB, 1, 2), correlation(sumRB, 0, 2) });
+    const double most = std::max({ spread[0], spread[1], spread[2] });
+    const double least = std::min({ spread[0], spread[1], spread[2] });
+    const bool lopsided = most > 0.08 && least < most / 6.0;
+    look.channelsDiffer = !look.grey && !look.normalLike && (lowest < 0.5 || lopsided);
+    look.flat = most < 0.01;
+    look.most = float(most);
+    for (int k = 0; k < 3; ++k)
+        look.mean[k] = float(mean[k]);
+    look.usesAlpha = seeThrough > n / 50;
+    // (Every pixel: a cutout's few holes can fall between the samples.)
+    look.lowestAlpha = 255;
+    for (size_t i = 3; i < image.rgba.size(); i += 4)
     {
-        // The stem's own pieces (keeping their case and digits), dropping prefix, map and size words.
-        const std::string stem = FileStem(fileName);
-        std::vector<std::string> pieces;
-        std::string piece;
-        for (char c : stem)
+        if (image.rgba[i] < look.lowestAlpha)
         {
-            if (c == '_' || c == '-' || c == ' ' || c == '.')
-            {
-                if (!piece.empty())
-                    pieces.push_back(piece);
-                piece.clear();
-            }
-            else
-                piece.push_back(c);
+            look.lowestAlpha = image.rgba[i];
         }
-        if (!piece.empty())
-            pieces.push_back(piece);
-        std::vector<std::string> kept;
-        for (size_t i = 0; i < pieces.size(); ++i)
-        {
-            const std::vector<std::string> words = TextureNameWords(pieces[i]);
-            bool drop = !words.empty();
-            for (const std::string& w : words)
-                drop = drop && (IsMapWord(w) || IsSizeWord(w) || (i == 0 && IsPrefixWord(w)));
-            // A single letter at the end names a map ("T_Rock_N").
-            if (i + 1 == pieces.size() && i > 0 && words.size() == 1 && MapFromLastLetter(words[0]) != TextureMap::Unknown)
-                drop = true;
-            // A copy's number after the map's name ("Alambic02_MaskMap 1": a file copied and renumbered),
-            // not a variant's ("Rock_01", whose number comes before any map word).
-            if (i + 1 == pieces.size() && i > 0 && pieces[i].size() <= 2
-                && std::all_of(pieces[i].begin(), pieces[i].end(), [](unsigned char c) { return std::isdigit(c); }))
-            {
-                const std::vector<std::string> before = TextureNameWords(pieces[i - 1]);
-                if (!before.empty() && std::all_of(before.begin(), before.end(), [](const std::string& w) { return IsMapWord(w); }))
-                    drop = true;
-            }
-            if (!drop)
-                kept.push_back(pieces[i]);
-        }
-        std::string key;
-        for (const std::string& k : kept)
-            key += (key.empty() ? "" : "_") + k;
-        return key;
     }
+    return look;
+}
 
-    TextureGuess GuessTexture(const TextureInput& texture)
+bool SpecularLooksPacked(const ImageLook& look)
+{
+    if (!look.known || look.grey || look.normalLike)
+        return false;
+    if (look.channelsDiffer)
+        return true;
+    // Nearly one colour (a swatch, or a floor of one roughness with a little variation).
+    const bool allOrNothing = look.mean[2] < 0.1f || look.mean[2] > 0.9f;
+    return look.flat || (look.most < 0.05f && look.mean[0] > 0.5f && allOrNothing);
+}
+
+TextureMap MapFromName(const std::string& fileName)
+{
+    const auto& words = TextureNameWords(fileName);
+    if (words.empty())
+        return TextureMap::Unknown;
+    // Packed names first (a Mask Map has "mask", Metallic Smoothness two map words).
+    if (HasPair(words, "mask", "map") || (Has(words, { "metallic" }) && Has(words, { "smoothness" }))
+        || (HasPair(words, "occlusion", "roughness") && HasPair(words, "roughness", "metallic")))
+        return TextureMap::Packed;
+    if (HasPair(words, "base", "color") || HasPair(words, "base", "colour"))
+        return TextureMap::BaseColor;
+    if (HasPair(words, "ambient", "occlusion"))
+        return TextureMap::Occlusion;
+    // The last map word wins ("Rock_Color_Normal" is a normal map named after its colour's).
+    auto rbegin = words.rbegin();
+    auto rend = words.rend();
+    for (auto w = rbegin; w != rend; ++w)
+        for (const MapWords& m : kMapWords)
+            for (const char* x : m.words)
+                if (*w == x)
+                    return m.map;
+    return MapFromLastLetter(words.back());
+}
+
+std::string MaterialKey(const std::string& fileName)
+{
+    // The stem's own pieces (keeping their case and digits), dropping prefix, map and size words.
+    const std::string stem = FileStem(fileName);
+    std::vector<std::string> pieces;
+    std::string piece;
+    for (char c : stem)
     {
-        TextureGuess guess;
-        guess.path = texture.path;
-        guess.width = texture.width;
-        guess.height = texture.height;
-        guess.material = MaterialKey(texture.path);
-        const TextureMap byName = MapFromName(texture.path);
-        const ImageLook& look = texture.look;
-        // A "Specular" map whose channels hold unrelated pictures isn't the old specular colour but the
-        // metal-rough packed map under that name: occlusion red, roughness green, metalness blue
-        // (Lumberyard's layout, and the Open Research Content Archive's scenes, Amazon Lumberyard Bistro
-        // and Zero-Day, whose READMEs say so; 2026-11-29: Bistro came in without roughness).
-        // (Or one flat colour whose channels aren't equal: many of Bistro's are 16 x 16 swatches, 0 188 255
-        // say, a metal of roughness 0.74; an old specular colour is grey or tinted, its channels together.)
-        if (byName == TextureMap::Specular && SpecularLooksPacked(look))
+        if (c == '_' || c == '-' || c == ' ' || c == '.')
         {
-            guess.map = TextureMap::Packed;
-            guess.confidence = ImportConfidence::Guess;
-            guess.why = "named Specular, but its channels differ: occlusion, roughness and metalness (the metal-rough "
-                        "layout some packs name Specular)";
-            return guess;
-        }
-        if (byName != TextureMap::Unknown)
-        {
-            guess.map = byName;
-            const int agrees = LookAgrees(byName, look);
-            if (agrees == 1)
-            {
-                guess.confidence = ImportConfidence::Sure;
-                guess.why = std::string("by name, ") + LookWords(look);
-            }
-            else if (agrees == -1)
-            {
-                guess.confidence = ImportConfidence::Guess;
-                guess.why = "by name";
-            }
-            else
-            {
-                guess.confidence = ImportConfidence::None;
-                guess.why = std::string("its name says ") + TextureMapName(byName) + ", but it looks " + LookWords(look);
-            }
-            return guess;
-        }
-        // Nothing in the name: the picture alone, where it can tell.
-        if (look.known && look.normalLike)
-        {
-            guess.map = TextureMap::Normal;
-            guess.confidence = ImportConfidence::Guess;
-            guess.why = "bluish, like a normal map";
-        }
-        else if (look.known && !look.grey && !look.channelsDiffer)
-        {
-            guess.map = TextureMap::BaseColor;
-            guess.confidence = ImportConfidence::Guess;
-            guess.why = "coloured";
+            if (!piece.empty())
+                pieces.push_back(piece);
+            piece.clear();
         }
         else
-            guess.why = look.known ? std::string("its name doesn't say, and it looks ") + LookWords(look) : "its name doesn't say";
+            piece.push_back(c);
+    }
+    if (!piece.empty())
+        pieces.push_back(piece);
+    std::vector<std::string> kept;
+    for (size_t i = 0; i < pieces.size(); ++i)
+    {
+        const auto& words = TextureNameWords(pieces[i]);
+        bool drop = !words.empty();
+        for (const std::string& w : words)
+            drop = drop && (IsMapWord(w) || IsSizeWord(w) || (i == 0 && IsPrefixWord(w)));
+        // A single letter at the end names a map ("T_Rock_N").
+        if (i + 1 == pieces.size() && i > 0 && words.size() == 1 && MapFromLastLetter(words[0]) != TextureMap::Unknown)
+            drop = true;
+        // A copy's number after the map's name ("Alambic02_MaskMap 1": a file copied and renumbered),
+        // not a variant's ("Rock_01", whose number comes before any map word).
+        if (i + 1 == pieces.size() && i > 0 && pieces[i].size() <= 2
+            && std::all_of(pieces[i].begin(), pieces[i].end(), [](unsigned char c) { return std::isdigit(c); }))
+        {
+            const auto& before = TextureNameWords(pieces[i - 1]);
+            if (!before.empty() && std::all_of(before.begin(), before.end(), [](const std::string& w) { return IsMapWord(w); }))
+                drop = true;
+        }
+        if (!drop)
+            kept.push_back(pieces[i]);
+    }
+    std::string key;
+    for (const std::string& k : kept)
+        key += (key.empty() ? "" : "_") + k;
+    return key;
+}
+
+TextureGuess GuessTexture(const TextureInput& texture)
+{
+    TextureGuess guess;
+    guess.path = texture.path;
+    guess.width = texture.width;
+    guess.height = texture.height;
+    guess.material = MaterialKey(texture.path);
+    const TextureMap byName = MapFromName(texture.path);
+    const ImageLook& look = texture.look;
+    // A "Specular" map whose channels hold unrelated pictures isn't the old specular colour but the
+    // metal-rough packed map under that name: occlusion red, roughness green, metalness blue
+    // (Lumberyard's layout, and the Open Research Content Archive's scenes, Amazon Lumberyard Bistro
+    // and Zero-Day, whose READMEs say so; 2026-11-29: Bistro came in without roughness).
+    // (Or one flat colour whose channels aren't equal: many of Bistro's are 16 x 16 swatches, 0 188 255
+    // say, a metal of roughness 0.74; an old specular colour is grey or tinted, its channels together.)
+    if (byName == TextureMap::Specular && SpecularLooksPacked(look))
+    {
+        guess.map = TextureMap::Packed;
+        guess.confidence = ImportConfidence::Guess;
+        guess.why = "named Specular, but its channels differ: occlusion, roughness and metalness (the metal-rough "
+                    "layout some packs name Specular)";
         return guess;
     }
-
-    MeshFacts MeasureMesh(const std::string& path, const MeshData& mesh)
+    if (byName != TextureMap::Unknown)
     {
-        MeshFacts facts;
-        facts.path = path;
-        facts.bounds = mesh.bounds;
-        facts.triangles = mesh.TriangleCount();
-        facts.vertices = mesh.VertexCount();
-        for (const SlotMaterial& slot : mesh.slots)
-            facts.slots.push_back(slot.name);
-        // Enclosed volume: the signed volumes of the tetrahedra from the origin to each triangle.
-        double volume = 0.0;
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+        guess.map = byName;
+        const int agrees = LookAgrees(byName, look);
+        if (agrees == 1)
         {
-            const float3 a = mesh.positions[mesh.indices[i]], b = mesh.positions[mesh.indices[i + 1]], c = mesh.positions[mesh.indices[i + 2]];
-            volume += double(dot(a, cross(b, c))) / 6.0;
+            guess.confidence = ImportConfidence::Sure;
+            guess.why = std::string("by name, ") + LookWords(look);
         }
-        facts.volume = std::abs(volume);
-        if (mesh.objects.size() > 1)
-            for (const MeshData::Object& object : mesh.objects)
-                facts.objects.push_back(object.name);
-        facts.surfaces.resize(mesh.slots.size());
-        if (!mesh.uvs.empty())
-            for (const MeshPart& part : mesh.parts)
-            {
-                if (part.slot >= facts.surfaces.size())
-                    continue;
-                MeshFacts::Surface& surface = facts.surfaces[part.slot];
-                for (uint32_t i = part.firstIndex; i + 2 < part.firstIndex + part.indexCount && i + 2 < mesh.indices.size(); i += 3)
-                {
-                    const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-                    surface.worldArea += 0.5 * double(length(cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a])));
-                    const float2 u = mesh.uvs[b] - mesh.uvs[a], v = mesh.uvs[c] - mesh.uvs[a];
-                    surface.uvArea += 0.5 * std::abs(double(u.x) * double(v.y) - double(u.y) * double(v.x));
-                }
-            }
-        return facts;
+        else if (agrees == -1)
+        {
+            guess.confidence = ImportConfidence::Guess;
+            guess.why = "by name";
+        }
+        else
+        {
+            guess.confidence = ImportConfidence::None;
+            guess.why = std::string("its name says ") + TextureMapName(byName) + ", but it looks " + LookWords(look);
+        }
+        return guess;
+    }
+    // Nothing in the name: the picture alone, where it can tell.
+    if (look.known && look.normalLike)
+    {
+        guess.map = TextureMap::Normal;
+        guess.confidence = ImportConfidence::Guess;
+        guess.why = "bluish, like a normal map";
+    }
+    else if (look.known && !look.grey && !look.channelsDiffer)
+    {
+        guess.map = TextureMap::BaseColor;
+        guess.confidence = ImportConfidence::Guess;
+        guess.why = "coloured";
+    }
+    else
+        guess.why = look.known ? std::string("its name doesn't say, and it looks ") + LookWords(look) : "its name doesn't say";
+    return guess;
+}
+
+MeshFacts MeasureMesh(const std::string& path, const MeshData& mesh)
+{
+    MeshFacts facts;
+    facts.path = path;
+    facts.bounds = mesh.bounds;
+    facts.triangles = mesh.TriangleCount();
+    facts.vertices = mesh.VertexCount();
+
+    // Pre-allocate slots vector
+    facts.slots.reserve(mesh.slots.size());
+    for (const SlotMaterial& slot : mesh.slots)
+        facts.slots.push_back(slot.name);
+
+    // Enclosed volume: the signed volumes of the tetrahedra from the origin to each triangle.
+    double volume = 0.0;
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+    {
+        const float3 a = mesh.positions[mesh.indices[i]];
+        const float3 b = mesh.positions[mesh.indices[i + 1]];
+        const float3 c = mesh.positions[mesh.indices[i + 2]];
+        volume += double(dot(a, cross(b, c))) / 6.0;
+    }
+    facts.volume = std::abs(volume);
+
+    // Pre-allocate objects vector
+    if (mesh.objects.size() > 1)
+    {
+        facts.objects.reserve(mesh.objects.size());
+        for (const MeshData::Object& object : mesh.objects)
+            facts.objects.push_back(object.name);
     }
 
-    bool LooksLikeSeparateObjects(const MeshData& mesh)
+    facts.surfaces.resize(mesh.slots.size());
+    if (!mesh.uvs.empty())
     {
-        if (mesh.objects.size() < 2 || mesh.triangleObjects.size() != mesh.TriangleCount() || !mesh.boneWeights.empty())
-            return false;
-        std::vector<box3> boxes(mesh.objects.size(), box3::empty());
-        for (size_t t = 0; t < mesh.triangleObjects.size(); ++t)
-            for (uint32_t k = 0; k < 3; ++k)
-                boxes[mesh.triangleObjects[t]] = boxes[mesh.triangleObjects[t]] | mesh.positions[mesh.indices[t * 3 + k]];
-        size_t pairs = 0, overlapping = 0;
-        for (size_t a = 0; a < boxes.size(); ++a)
-            for (size_t b = a + 1; b < boxes.size(); ++b)
+        for (const MeshPart& part : mesh.parts)
+        {
+            if (part.slot >= facts.surfaces.size())
+                continue;
+            MeshFacts::Surface& surface = facts.surfaces[part.slot];
+            const size_t endIndex = part.firstIndex + part.indexCount;
+            for (uint32_t i = part.firstIndex; i + 2 < endIndex && i + 2 < mesh.indices.size(); i += 3)
             {
-                ++pairs;
-                // (Touching or a sliver of overlap doesn't count: a shelf's items may graze each other.)
-                const box3 both = boxes[a] & boxes[b];
-                if (!both.isempty())
-                {
-                    const float3 d = both.diagonal(), da = boxes[a].diagonal(), db = boxes[b].diagonal();
-                    const float shared = d.x * d.y * d.z, smaller = std::min(da.x * da.y * da.z, db.x * db.y * db.z);
-                    if (smaller > 0.f && shared > 0.1f * smaller)
-                        ++overlapping;
-                }
+                const uint32_t a = mesh.indices[i];
+                const uint32_t b = mesh.indices[i + 1];
+                const uint32_t c = mesh.indices[i + 2];
+                const float3 ab = mesh.positions[b] - mesh.positions[a];
+                const float3 ac = mesh.positions[c] - mesh.positions[a];
+                surface.worldArea += 0.5 * double(length(cross(ab, ac)));
+                const float2 u = mesh.uvs[b] - mesh.uvs[a];
+                const float2 v = mesh.uvs[c] - mesh.uvs[a];
+                surface.uvArea += 0.5 * std::abs(double(u.x) * double(v.y) - double(u.y) * double(v.x));
             }
-        return overlapping * 5 < pairs;   // (fewer than one pair in five overlapping)
+        }
     }
+    return facts;
+}
+
+bool LooksLikeSeparateObjects(const MeshData& mesh)
+{
+    if (mesh.objects.size() < 2 || mesh.triangleObjects.size() != mesh.TriangleCount() || !mesh.boneWeights.empty())
+        return false;
+    std::vector<box3> boxes(mesh.objects.size(), box3::empty());
+    for (size_t t = 0; t < mesh.triangleObjects.size(); ++t)
+        for (uint32_t k = 0; k < 3; ++k)
+            boxes[mesh.triangleObjects[t]] = boxes[mesh.triangleObjects[t]] | mesh.positions[mesh.indices[t * 3 + k]];
+    size_t pairs = 0, overlapping = 0;
+    for (size_t a = 0; a < boxes.size(); ++a)
+    {
+        const float3 da = boxes[a].diagonal();
+        for (size_t b = a + 1; b < boxes.size(); ++b)
+        {
+            ++pairs;
+            // (Touching or a sliver of overlap doesn't count: a shelf's items may graze each other.)
+            const box3 both = boxes[a] & boxes[b];
+            if (!both.isempty())
+            {
+                const float3 d = both.diagonal(), db = boxes[b].diagonal();
+                const float shared = d.x * d.y * d.z, smaller = std::min(da.x * da.y * da.z, db.x * db.y * db.z);
+                if (smaller > 0.f && shared > 0.1f * smaller)
+                    ++overlapping;
+            }
+        }
+    }
+    return overlapping * 5 < pairs;   // (fewer than one pair in five overlapping)
+}
 
     bool PackSplitsMesh(const PackFiles& pack, const std::string& mesh)
     {
@@ -466,30 +511,33 @@ namespace ray
         return drawn.size() >= 2;
     }
 
-    std::vector<MeshFacts> MeasureObjects(const std::string& path, const MeshData& mesh)
+std::vector<MeshFacts> MeasureObjects(const std::string& path, const MeshData& mesh)
+{
+    std::vector<MeshFacts> out;
+    out.reserve(mesh.objects.size());
+    for (uint32_t o = 0; o < mesh.objects.size(); ++o)
     {
-        std::vector<MeshFacts> out;
-        for (uint32_t o = 0; o < mesh.objects.size(); ++o)
-        {
-            const MeshData object = ExtractObject(mesh, o);
-            if (object.TriangleCount() == 0)
-                continue;
-            MeshFacts facts = MeasureMesh(path + ">" + mesh.objects[o].name, object);
-            facts.origin = mesh.objects[o].origin;
-            // (Only the slots it uses: the file's others aren't its.)
-            MeshFacts used = facts;
-            used.slots.clear();
-            used.surfaces.clear();
-            for (const MeshPart& part : object.parts)
-                if (part.slot < facts.slots.size() && std::find(used.slots.begin(), used.slots.end(), facts.slots[part.slot]) == used.slots.end())
-                {
-                    used.slots.push_back(facts.slots[part.slot]);
-                    used.surfaces.push_back(part.slot < facts.surfaces.size() ? facts.surfaces[part.slot] : MeshFacts::Surface{});
-                }
-            out.push_back(std::move(used));
-        }
-        return out;
+        const MeshData& object = ExtractObject(mesh, o);
+        if (object.TriangleCount() == 0)
+            continue;
+        MeshFacts facts = MeasureMesh(path + ">" + mesh.objects[o].name, object);
+        facts.origin = mesh.objects[o].origin;
+        // (Only the slots it uses: the file's others aren't its.)
+        MeshFacts used = facts;
+        used.slots.clear();
+        used.surfaces.clear();
+        const size_t slotSize = facts.slots.size();
+        const size_t surfaceSize = facts.surfaces.size();
+        for (const MeshPart& part : object.parts)
+            if (part.slot < slotSize && std::find(used.slots.begin(), used.slots.end(), facts.slots[part.slot]) == used.slots.end())
+            {
+                used.slots.push_back(facts.slots[part.slot]);
+                used.surfaces.push_back(part.slot < surfaceSize ? facts.surfaces[part.slot] : MeshFacts::Surface{});
+            }
+        out.push_back(std::move(used));
     }
+    return out;
+}
 
     uint64_t MeshMemoryEstimate(const MeshFacts& mesh)
     {
@@ -503,59 +551,59 @@ namespace ray
         return mesh.triangles > 1000000u || MeshMemoryEstimate(mesh) > 100ull * 1024ull * 1024ull;
     }
 
-    const char* ColliderGuessName(ColliderGuess collider)
+const char* ColliderGuessName(ColliderGuess collider)
+{
+    switch (collider)
     {
-        switch (collider)
-        {
-        case ColliderGuess::Box: return "Box";
-        case ColliderGuess::Convex: return "Convex";
-        case ColliderGuess::Mesh: return "Mesh";
-        default: return "None";
-        }
+    case ColliderGuess::Box: return "Box";
+    case ColliderGuess::Convex: return "Convex";
+    case ColliderGuess::Mesh: return "Mesh";
+    default: return "None";
     }
+}
 
-    ColliderGuess GuessCollider(const MeshFacts& mesh, ImportConfidence& confidence, std::string& why)
+ColliderGuess GuessCollider(const MeshFacts& mesh, ImportConfidence& confidence, std::string& why)
+{
+    if (mesh.bounds.isempty())
     {
-        if (mesh.bounds.isempty())
-        {
-            confidence = ImportConfidence::None;
-            why = "no triangles";
-            return ColliderGuess::None;
-        }
-        const float3 size = mesh.bounds.diagonal();
-        const double boxVolume = double(size.x) * double(size.y) * double(size.z);
-        const float largest = std::max({ size.x, size.y, size.z });
-        const double fill = boxVolume > 1e-9 ? mesh.volume / boxVolume : 0.0;
-        confidence = ImportConfidence::Guess;
-        if (mesh.triangles <= 12 && fill > 0.95)
-        {
-            confidence = ImportConfidence::Sure;
-            why = "a box";
-            return ColliderGuess::Box;
-        }
-        if (largest > 4.f)
-        {
-            why = "big: over 4 m";
-            return ColliderGuess::Mesh;
-        }
-        if (fill <= 0.0 || fill > 1.05)
-        {
-            why = "open shape: its volume can't be told";
-            return ColliderGuess::Convex;
-        }
-        if (fill >= 0.8)
-        {
-            why = "fills its box";
-            return ColliderGuess::Box;
-        }
-        if (fill < 0.4)
-        {
-            why = "hollow: fills under half its box";
-            return ColliderGuess::Mesh;
-        }
-        why = "rounded";
+        confidence = ImportConfidence::None;
+        why = "no triangles";
+        return ColliderGuess::None;
+    }
+    const float3 size = mesh.bounds.diagonal();
+    const double boxVolume = double(size.x) * double(size.y) * double(size.z);
+    const float largest = std::max({ size.x, size.y, size.z });
+    const double fill = boxVolume > 1e-9 ? mesh.volume / boxVolume : 0.0;
+    confidence = ImportConfidence::Guess;
+    if (mesh.triangles <= 12 && fill > 0.95)
+    {
+        confidence = ImportConfidence::Sure;
+        why = "a box";
+        return ColliderGuess::Box;
+    }
+    if (largest > 4.f)
+    {
+        why = "big: over 4 m";
+        return ColliderGuess::Mesh;
+    }
+    if (fill <= 0.0 || fill > 1.05)
+    {
+        why = "open shape: its volume can't be told";
         return ColliderGuess::Convex;
     }
+    if (fill >= 0.8)
+    {
+        why = "fills its box";
+        return ColliderGuess::Box;
+    }
+    if (fill < 0.4)
+    {
+        why = "hollow: fills under half its box";
+        return ColliderGuess::Mesh;
+    }
+    why = "rounded";
+    return ColliderGuess::Convex;
+}
 
     namespace
     {
@@ -753,94 +801,99 @@ namespace ray
         // A pack material whose file names a texture the pack no longer has (deleted, or saved again
         // under a new id, "Door_MaskMap 1.png"): the missing maps taken from textures named for the same
         // material, as a guess. Only maps the material has none of.
-        void FillMissingByName(MaterialGuess& m, const PackMaterial& pm, const std::vector<TextureGuess>& textures, std::set<std::string>& used)
+void FillMissingByName(MaterialGuess& m, const PackMaterial& pm, const std::vector<TextureGuess>& textures, std::set<std::string>& used)
+{
+    auto has = [&](const char* property) {
+        return std::any_of(m.slots.begin(), m.slots.end(), [&](const SlotGuess& s) { return s.property == property; });
+    };
+    // Named for the material, or like its base colour texture (packs misspell one or the other).
+    std::set<std::string> keys = { Loose(MaterialKey(pm.name)) };
+    for (const SlotGuess& s : m.slots)
+        if (s.property == "BaseColorMap")
+            keys.insert(Loose(MaterialKey(s.texture)));
+    const std::string why = "the pack's material names a texture that's missing; this one has its name";
+    auto add = [&](const char* property, const TextureGuess& t, uint8_t channel, bool invert) {
+        if (has(property))
+            return;
+        m.slots.push_back({ property, t.path, channel, invert, ImportConfidence::Guess, why });
+        used.insert(t.path);
+    };
+    for (const TextureGuess& t : textures)
+    {
+        if (t.duplicate || !keys.count(Loose(t.material)))
+            continue;
+        const std::string materialKey = Loose(t.material);
+        switch (t.map)
         {
-            auto has = [&](const char* property) {
-                return std::any_of(m.slots.begin(), m.slots.end(), [&](const SlotGuess& s) { return s.property == property; });
-            };
-            // Named for the material, or like its base colour texture (packs misspell one or the other).
-            std::set<std::string> keys = { Loose(MaterialKey(pm.name)) };
-            for (const SlotGuess& s : m.slots)
-                if (s.property == "BaseColorMap")
-                    keys.insert(Loose(MaterialKey(s.texture)));
-            const std::string why = "the pack's material names a texture that's missing; this one has its name";
-            auto add = [&](const char* property, const TextureGuess& t, uint8_t channel, bool invert) {
-                if (has(property))
-                    return;
-                m.slots.push_back({ property, t.path, channel, invert, ImportConfidence::Guess, why });
-                used.insert(t.path);
-            };
-            for (const TextureGuess& t : textures)
+        case TextureMap::BaseColor: add("BaseColorMap", t, 0, false); break;
+        case TextureMap::Normal: add("NormalMap", t, 0, false); break;
+        case TextureMap::Roughness: add("RoughnessMap", t, 0, false); break;
+        case TextureMap::Smoothness: add("RoughnessMap", t, 0, true); break;
+        case TextureMap::Metallic: add("MetallicMap", t, 0, false); break;
+        case TextureMap::Height: add("HeightMap", t, 0, false); break;
+        case TextureMap::Emission:
+            if (!has("EmissionMap"))
+                m.emission = true;
+            add("EmissionMap", t, 0, false);
+            break;
+        case TextureMap::Packed:
+        {
+            const std::vector<std::string> words = TextureNameWords(t.path);
+            if (Has(words, { "specular", "spec" }))
             {
-                if (t.duplicate || !keys.count(Loose(t.material)))
-                    continue;
-                switch (t.map)
-                {
-                case TextureMap::BaseColor: add("BaseColorMap", t, 0, false); break;
-                case TextureMap::Normal: add("NormalMap", t, 0, false); break;
-                case TextureMap::Roughness: add("RoughnessMap", t, 0, false); break;
-                case TextureMap::Smoothness: add("RoughnessMap", t, 0, true); break;
-                case TextureMap::Metallic: add("MetallicMap", t, 0, false); break;
-                case TextureMap::Height: add("HeightMap", t, 0, false); break;
-                case TextureMap::Emission:
-                    if (!has("EmissionMap"))
-                        m.emission = true;
-                    add("EmissionMap", t, 0, false);
-                    break;
-                case TextureMap::Packed:
-                {
-                    const std::vector<std::string> words = TextureNameWords(t.path);
-                    if (Has(words, { "specular", "spec" }))
-                    {
-                        // (A packed map named Specular: GuessTexture. Roughness green, metalness blue.)
-                        add("RoughnessMap", t, 1, false);
-                        add("MetallicMap", t, 2, false);
-                    }
-                    else if (Has(words, { "orm", "arm" }))
-                        for (const ChannelPick& pick : ChannelPicksForTexture(t.path, kRoughnessMapProperty))
-                            add(pick.property.c_str(), t, pick.channel, pick.invert);
-                    else
-                    {
-                        // A Mask Map or a metallic-smoothness map: metallic red, smoothness alpha.
-                        add("MetallicMap", t, 0, false);
-                        add("RoughnessMap", t, 3, true);
-                    }
-                    break;
-                }
-                default: break;
-                }
+                // (A packed map named Specular: GuessTexture. Roughness green, metalness blue.)
+                add("RoughnessMap", t, 1, false);
+                add("MetallicMap", t, 2, false);
             }
-            // A map found stands in for the number the material had.
-            if (has("MetallicMap"))
-                m.values.erase("Metallic");
-            if (has("RoughnessMap"))
-                m.values.erase("Roughness");
+            else if (Has(words, { "orm", "arm" }))
+                for (const ChannelPick& pick : ChannelPicksForTexture(t.path, kRoughnessMapProperty))
+                    add(pick.property.c_str(), t, pick.channel, pick.invert);
+            else
+            {
+                // A Mask Map or a metallic-smoothness map: metallic red, smoothness alpha.
+                add("MetallicMap", t, 0, false);
+                add("RoughnessMap", t, 3, true);
+            }
+            break;
         }
+        default: break;
+        }
+    }
+    // A map found stands in for the number the material had.
+    if (has("MetallicMap"))
+        m.values.erase("Metallic");
+    if (has("RoughnessMap"))
+        m.values.erase("Roughness");
+}
     }
 
     namespace
     {
         // A material's Opacity Map, once its shader is known: which channel holds it, and Cutout, which it does nothing without. Left
         // out where it's solid all over (exporters write one for every material), and for glass, whose alpha is how clear it is.
-        void SettleOpacity(MaterialGuess& m, const std::vector<TextureInput>& textures, std::vector<UnusedTexture>& unused)
-        {
-            const auto slot = std::find_if(m.slots.begin(), m.slots.end(), [](const SlotGuess& s) { return s.property == "OpacityMap"; });
-            if (slot == m.slots.end())
-                return;
-            ImageLook look;
-            for (const TextureInput& t : textures)
-                if (t.path == slot->texture)
-                    look = t.look;
-            const bool solid = look.known && !look.usesAlpha && look.flat && look.mean[0] > 0.98f;
-            if (solid || m.shader == kTransparentShader)
-            {
-                unused.push_back({ slot->texture, solid ? "opacity of " + m.name + ": solid all over" : "opacity of " + m.name + ": glass has none; kept", !solid });
-                m.slots.erase(slot);
-                return;
-            }
-            slot->channel = look.usesAlpha ? 3 : 0;   // (a picture with a shape in its own alpha is read there)
-            m.cutout = true;
-        }
+void SettleOpacity(MaterialGuess& m, const std::vector<TextureInput>& textures, std::vector<UnusedTexture>& unused)
+{
+    const auto slot = std::find_if(m.slots.begin(), m.slots.end(), [](const SlotGuess& s) { return s.property == "OpacityMap"; });
+    if (slot == m.slots.end())
+        return;
+    
+    const std::string& texturePath = slot->texture;
+    ImageLook look;
+    for (const TextureInput& t : textures)
+        if (t.path == texturePath)
+            look = t.look;
+    
+    const bool solid = look.known && !look.usesAlpha && look.flat && look.mean[0] > 0.98f;
+    if (solid || m.shader == kTransparentShader)
+    {
+        unused.push_back({ slot->texture, solid ? "opacity of " + m.name + ": solid all over" : "opacity of " + m.name + ": glass has none; kept", !solid });
+        m.slots.erase(slot);
+        return;
+    }
+    
+    slot->channel = look.usesAlpha ? 3 : 0;   // (a picture with a shape in its own alpha is read there)
+    m.cutout = true;
+}
     }
 
     ImportGuesses GuessImport(const std::vector<TextureInput>& textures, const std::vector<MeshFacts>& meshes, const PackFiles& pack)
