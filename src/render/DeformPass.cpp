@@ -40,31 +40,38 @@ namespace ray
         m_skinLayout = m_device->createBindingLayout(skin);
     }
 
-    bool DeformPass::CreatePipeline()
+bool DeformPass::CreatePipeline()
+{
+    // Animation A2: the skinning pass's (an engine shader: made once).
+    if (!m_skinPipeline)
     {
-        // Animation A2: the skinning pass's (an engine shader: made once).
-        if (!m_skinPipeline)
-            if (nvrhi::ShaderHandle skin = m_shaderFactory->CreateShader("rayengine/deform/Skin.hlsl", "main", nullptr, nvrhi::ShaderType::Compute))
-            {
-                nvrhi::ComputePipelineDesc desc;
-                desc.CS = skin;
-                desc.bindingLayouts = { m_skinLayout };
-                m_skinPipeline = m_device->createComputePipeline(desc);
-            }
-        m_pipeline = nullptr;
-        m_sets.clear();
-        m_active = 0;
-        m_held = 0;
-        m_activeVertices = 0;
-        nvrhi::ShaderHandle shader = m_shaderFactory->CreateShader("rayengine/deform/Deform.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
-        if (!shader)
+        nvrhi::ShaderHandle skin = m_shaderFactory->CreateShader("rayengine/deform/Skin.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (!skin)
             return false;
+
         nvrhi::ComputePipelineDesc desc;
-        desc.CS = shader;
-        desc.bindingLayouts = { m_layout, m_bindlessLayout };
-        m_pipeline = m_device->createComputePipeline(desc);
-        return m_pipeline != nullptr;
+        desc.CS = skin;
+        desc.bindingLayouts = { m_skinLayout };
+        m_skinPipeline = m_device->createComputePipeline(desc);
     }
+
+    m_pipeline = nullptr;
+    m_sets.clear();
+    m_active = 0;
+    m_held = 0;
+    m_activeVertices = 0;
+
+    nvrhi::ShaderHandle shader = m_shaderFactory->CreateShader("rayengine/deform/Deform.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+    if (!shader)
+        return false;
+
+    nvrhi::ComputePipelineDesc desc;
+    desc.CS = shader;
+    desc.bindingLayouts = { m_layout, m_bindlessLayout };
+    m_pipeline = m_device->createComputePipeline(desc);
+
+    return m_pipeline != nullptr;
+}
 
     void DeformPass::SetJobs(std::vector<Job> jobs)
     {
@@ -256,156 +263,156 @@ namespace ray
         commandList->commitBarriers();
     }
 
-    void DeformPass::RunSkinning(nvrhi::ICommandList* commandList, const Owners& owners, Profiler* profiler)
+void DeformPass::RunSkinning(nvrhi::ICommandList* commandList, const Owners& owners, Profiler* profiler)
+{
+    if (!m_skinPipeline)
+        return;
+    if (m_skinState.size() != m_jobs.size())
+        m_skinState.assign(m_jobs.size(), SkinState());
+    // A copy's BLAS is built afresh the first time it's posed (it was built in the bind pose, often
+    // arms out: refitted to arms down its boxes would stay wide and slow to trace), then every so
+    // often; refitted between.
+    constexpr uint32_t kRebuildEvery = 120;
+    struct Run
     {
-        if (!m_skinPipeline)
-            return;
-        if (m_skinState.size() != m_jobs.size())
-            m_skinState.assign(m_jobs.size(), SkinState());
-        // A copy's BLAS is built afresh the first time it's posed (it was built in the bind pose, often
-        // arms out: refitted to arms down its boxes would stay wide and slow to trace), then every so
-        // often; refitted between.
-        constexpr uint32_t kRebuildEvery = 120;
-        struct Run
+        size_t job = 0;
+        uint32_t paletteOffset = 0;
+        bool rebuild = false;
+    };
+    std::vector<Run> runs;
+    m_paletteRows.clear();
+    for (size_t i = 0; i < m_jobs.size(); ++i)
+    {
+        const auto& job = m_jobs[i];
+        if (!job.skinned || job.inverseBind.empty())
+            continue;
+        if (owners.meshUsed && (job.mesh >= owners.meshUsed->size() || !(*owners.meshUsed)[job.mesh]))
+            continue;
+        const uint32_t instance = owners.instanceOfMesh && job.mesh < owners.instanceOfMesh->size()
+            ? (*owners.instanceOfMesh)[job.mesh] : UINT32_MAX;
+        uint64_t version = 0;
+        const std::vector<donut::math::affine3>* pose = instance != UINT32_MAX && owners.poseOf ? owners.poseOf(instance, version) : nullptr;
+        if (!pose)
+            version = 0;
+        SkinState& state = m_skinState[i];
+        if (version == state.pose && state.settled)
+            continue;   // (holding still: nothing to do)
+        state.settled = version == state.pose;
+        state.pose = version;
+        Run run;
+        run.job = i;
+        run.paletteOffset = uint32_t(m_paletteRows.size());
+        run.rebuild = state.runs % kRebuildEvery == 0;
+        ++state.runs;
+        for (size_t b = 0; b < job.inverseBind.size(); ++b)
         {
-            size_t job = 0;
-            uint32_t paletteOffset = 0;
-            bool rebuild = false;
-        };
-        std::vector<Run> runs;
-        m_paletteRows.clear();
+            const donut::math::affine3 skin = pose && b < pose->size() ? job.inverseBind[b] * (*pose)[b] : donut::math::affine3::identity();
+            float rows[12];
+            donut::math::affineToColumnMajor(skin, rows);
+            m_paletteRows.push_back(donut::math::float4(rows[0], rows[1], rows[2], rows[3]));
+            m_paletteRows.push_back(donut::math::float4(rows[4], rows[5], rows[6], rows[7]));
+            m_paletteRows.push_back(donut::math::float4(rows[8], rows[9], rows[10], rows[11]));
+        }
+        runs.push_back(run);
+        m_skinnedVertices += job.constants.vertexCount;
+    }
+    m_skinnedActive = runs.size();
+    if (runs.empty())
+        return;
+
+    // The palette: every posed copy's bones, uploaded once (it grows, never shrinks).
+    const size_t bytes = m_paletteRows.size() * sizeof(donut::math::float4);
+    if (!m_palette || m_palette->getDesc().byteSize < bytes)
+    {
+        nvrhi::BufferDesc desc;
+        desc.byteSize = std::max<size_t>(bytes * 2, 4096);
+        desc.structStride = sizeof(donut::math::float4);
+        desc.debugName = "SkinPalette";
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        m_palette = m_device->createBuffer(desc);
+        m_skinSets.clear();
+    }
+    commandList->writeBuffer(m_palette, m_paletteRows.data(), bytes);
+    if (m_skinSets.size() != m_jobs.size())
+    {
+        m_skinSets.assign(m_jobs.size(), nullptr);
         for (size_t i = 0; i < m_jobs.size(); ++i)
         {
-            const Job& job = m_jobs[i];
-            if (!job.skinned || job.inverseBind.empty())
+            if (!m_jobs[i].skinned)
                 continue;
-            if (owners.meshUsed && (job.mesh >= owners.meshUsed->size() || !(*owners.meshUsed)[job.mesh]))
-                continue;
-            const uint32_t instance = owners.instanceOfMesh && job.mesh < owners.instanceOfMesh->size()
-                ? (*owners.instanceOfMesh)[job.mesh] : UINT32_MAX;
-            uint64_t version = 0;
-            const std::vector<donut::math::affine3>* pose = instance != UINT32_MAX && owners.poseOf ? owners.poseOf(instance, version) : nullptr;
-            if (!pose)
-                version = 0;
-            SkinState& state = m_skinState[i];
-            if (version == state.pose && state.settled)
-                continue;   // (holding still: nothing to do)
-            state.settled = version == state.pose;
-            state.pose = version;
-            Run run;
-            run.job = i;
-            run.paletteOffset = uint32_t(m_paletteRows.size());
-            run.rebuild = state.runs % kRebuildEvery == 0;
-            ++state.runs;
-            for (size_t b = 0; b < job.inverseBind.size(); ++b)
-            {
-                const donut::math::affine3 skin = pose && b < pose->size() ? job.inverseBind[b] * (*pose)[b] : donut::math::affine3::identity();
-                float rows[12];
-                donut::math::affineToColumnMajor(skin, rows);
-                m_paletteRows.push_back(donut::math::float4(rows[0], rows[1], rows[2], rows[3]));
-                m_paletteRows.push_back(donut::math::float4(rows[4], rows[5], rows[6], rows[7]));
-                m_paletteRows.push_back(donut::math::float4(rows[8], rows[9], rows[10], rows[11]));
-            }
-            runs.push_back(run);
-            m_skinnedVertices += job.constants.vertexCount;
+            nvrhi::BindingSetDesc set;
+            set.bindings = {
+                nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::SkinConstants)),
+                nvrhi::BindingSetItem::RawBuffer_SRV(3, m_jobs[i].rest),
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(4, m_palette),
+                nvrhi::BindingSetItem::RawBuffer_UAV(0, m_jobs[i].vertices),
+            };
+            m_skinSets[i] = m_device->createBindingSet(set, m_skinLayout);
         }
-        m_skinnedActive = runs.size();
-        if (runs.empty())
-            return;
+    }
 
-        // The palette: every posed copy's bones, uploaded once (it grows, never shrinks).
-        const size_t bytes = m_paletteRows.size() * sizeof(donut::math::float4);
-        if (!m_palette || m_palette->getDesc().byteSize < bytes)
-        {
-            nvrhi::BufferDesc desc;
-            desc.byteSize = std::max<size_t>(bytes * 2, 4096);
-            desc.structStride = sizeof(donut::math::float4);
-            desc.debugName = "SkinPalette";
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            m_palette = m_device->createBuffer(desc);
-            m_skinSets.clear();
-        }
-        commandList->writeBuffer(m_palette, m_paletteRows.data(), bytes);
-        if (m_skinSets.size() != m_jobs.size())
-        {
-            m_skinSets.assign(m_jobs.size(), nullptr);
-            for (size_t i = 0; i < m_jobs.size(); ++i)
-            {
-                if (!m_jobs[i].skinned)
-                    continue;
-                nvrhi::BindingSetDesc set;
-                set.bindings = {
-                    nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::SkinConstants)),
-                    nvrhi::BindingSetItem::RawBuffer_SRV(3, m_jobs[i].rest),
-                    nvrhi::BindingSetItem::StructuredBuffer_SRV(4, m_palette),
-                    nvrhi::BindingSetItem::RawBuffer_UAV(0, m_jobs[i].vertices),
-                };
-                m_skinSets[i] = m_device->createBindingSet(set, m_skinLayout);
-            }
-        }
-
-        {
-            GpuScope timing(profiler, commandList, "Skinning");
-            // (As Deform's: every skinned copy's vertices writable in one step, then no barriers
-            // between them; the palette brought to readable by the first one's bindings.)
-            for (const Run& run : runs)
-                commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::UnorderedAccess);
-            {
-                nvrhi::ComputeState state;
-                state.pipeline = m_skinPipeline;
-                state.bindings = { m_skinSets[runs.front().job] };
-                commandList->setComputeState(state);
-            }
-            commandList->commitBarriers();
-            commandList->setEnableAutomaticBarriers(false);
-            for (const Run& run : runs)
-            {
-                const Job& job = m_jobs[run.job];
-                nvrhi::ComputeState state;
-                state.pipeline = m_skinPipeline;
-                state.bindings = { m_skinSets[run.job] };
-                commandList->setComputeState(state);
-                shader::SkinConstants constants{};
-                constants.vertexCount = job.constants.vertexCount;
-                constants.positionOffset = job.constants.positionOffset;
-                constants.prevPositionOffset = job.constants.prevPositionOffset;
-                constants.normalOffset = job.constants.normalOffset;
-                constants.tangentOffset = job.constants.tangentOffset;
-                constants.skinOffset = job.skinOffset;
-                constants.paletteOffset = run.paletteOffset;
-                constants.boneCount = uint32_t(job.inverseBind.size());
-                commandList->setPushConstants(&constants, sizeof(constants));
-                commandList->dispatch((constants.vertexCount + SKIN_GROUP_SIZE - 1) / SKIN_GROUP_SIZE);
-            }
-            commandList->setEnableAutomaticBarriers(true);
-        }
-
-        // Their BLASes, in one batch as Run's refits (no barriers between them).
-        GpuScope timing(profiler, commandList, "Skinning refit");
+    {
+        GpuScope timing(profiler, commandList, "Skinning");
+        // (As Deform's: every skinned copy's vertices writable in one step, then no barriers
+        // between them; the palette brought to readable by the first one's bindings.)
         for (const Run& run : runs)
+            commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::UnorderedAccess);
         {
-            commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::AccelStructBuildInput);
-            commandList->setAccelStructState(m_jobs[run.job].blas, nvrhi::ResourceStates::AccelStructWrite);
+            nvrhi::ComputeState state;
+            state.pipeline = m_skinPipeline;
+            state.bindings = { m_skinSets[runs.front().job] };
+            commandList->setComputeState(state);
         }
         commandList->commitBarriers();
         commandList->setEnableAutomaticBarriers(false);
         for (const Run& run : runs)
         {
-            const Job& job = m_jobs[run.job];
-            nvrhi::rt::AccelStructDesc desc = job.blasDesc;
-            if (!run.rebuild)
-                desc.buildFlags = desc.buildFlags | nvrhi::rt::AccelStructBuildFlags::PerformUpdate;
-            commandList->buildBottomLevelAccelStruct(job.blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(), desc.buildFlags);
+            const auto& job = m_jobs[run.job];
+            nvrhi::ComputeState state;
+            state.pipeline = m_skinPipeline;
+            state.bindings = { m_skinSets[run.job] };
+            commandList->setComputeState(state);
+            shader::SkinConstants constants{};
+            constants.vertexCount = job.constants.vertexCount;
+            constants.positionOffset = job.constants.positionOffset;
+            constants.prevPositionOffset = job.constants.prevPositionOffset;
+            constants.normalOffset = job.constants.normalOffset;
+            constants.tangentOffset = job.constants.tangentOffset;
+            constants.skinOffset = job.skinOffset;
+            constants.paletteOffset = run.paletteOffset;
+            constants.boneCount = uint32_t(job.inverseBind.size());
+            commandList->setPushConstants(&constants, sizeof(constants));
+            commandList->dispatch((constants.vertexCount + SKIN_GROUP_SIZE - 1) / SKIN_GROUP_SIZE);
         }
         commandList->setEnableAutomaticBarriers(true);
-        for (const Run& run : runs)
-        {
-            commandList->setAccelStructState(m_jobs[run.job].blas, nvrhi::ResourceStates::AccelStructBuildBlas);
-            commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::ShaderResource);
-        }
-        commandList->commitBarriers();
     }
+
+    // Their BLASes, in one batch as Run's refits (no barriers between them).
+    GpuScope timing(profiler, commandList, "Skinning refit");
+    for (const Run& run : runs)
+    {
+        commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::AccelStructBuildInput);
+        commandList->setAccelStructState(m_jobs[run.job].blas, nvrhi::ResourceStates::AccelStructWrite);
+    }
+    commandList->commitBarriers();
+    commandList->setEnableAutomaticBarriers(false);
+    for (const Run& run : runs)
+    {
+        const auto& job = m_jobs[run.job];
+        nvrhi::rt::AccelStructDesc desc = job.blasDesc;
+        if (!run.rebuild)
+            desc.buildFlags = desc.buildFlags | nvrhi::rt::AccelStructBuildFlags::PerformUpdate;
+        commandList->buildBottomLevelAccelStruct(job.blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(), desc.buildFlags);
+    }
+    commandList->setEnableAutomaticBarriers(true);
+    for (const Run& run : runs)
+    {
+        commandList->setAccelStructState(m_jobs[run.job].blas, nvrhi::ResourceStates::AccelStructBuildBlas);
+        commandList->setBufferState(m_jobs[run.job].vertices, nvrhi::ResourceStates::ShaderResource);
+    }
+    commandList->commitBarriers();
+}
 
     void DeformPass::TallyMemory(GpuMemoryTally& tally) const
     {
