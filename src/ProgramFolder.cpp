@@ -20,28 +20,28 @@
 
 namespace ray
 {
-    std::filesystem::path ProgramPath()
-    {
+std::filesystem::path ProgramPath()
+{
 #if defined(_WIN32)
-        std::wstring exe(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
-        exe.resize(length < exe.size() ? length : 0);
-        return std::filesystem::path(exe);
+    std::wstring exe(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+    exe.resize(length < exe.size() ? length : 0);
+    return std::filesystem::path(exe);
 #elif defined(__APPLE__)
-        uint32_t size = 0;
-        _NSGetExecutablePath(nullptr, &size);   // (says how much room the path needs)
-        std::string exe(size, '\0');
-        if (_NSGetExecutablePath(exe.data(), &size) != 0)
-            return {};
-        // (As it was started: links and "./" are still in it.)
-        std::error_code ec;
-        const std::filesystem::path real = std::filesystem::canonical(exe.c_str(), ec);
-        return ec ? std::filesystem::path() : real;
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);   // (says how much room the path needs)
+    std::string exe(size, '\0');
+    if (_NSGetExecutablePath(exe.data(), &size) != 0)
+        return {};
+    // (As it was started: links and "./" are still in it.)
+    std::error_code ec;
+    const std::filesystem::path real = std::filesystem::canonical(exe.c_str(), ec);
+    return ec ? std::filesystem::path() : real;
 #else
-        std::error_code ec;
-        return std::filesystem::read_symlink("/proc/self/exe", ec);
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec);
 #endif
-    }
+}
 
     std::filesystem::path ProgramFolder()
     {
