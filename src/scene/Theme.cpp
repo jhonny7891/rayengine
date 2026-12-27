@@ -39,45 +39,45 @@ namespace ray
             return false;
         }
 
-        bool ValueFits(ThemeKind kind, const Json::Value& value)
-        {
-            switch (kind)
-            {
-            case ThemeKind::Colour:
-                return value.isArray() && value.size() == 3 && value[0].isNumeric() && value[1].isNumeric() && value[2].isNumeric();
-            case ThemeKind::Number: return value.isNumeric();
-            case ThemeKind::Font: return value.isString() && (value.asString().empty() || Guid::Parse(value.asString()));
-            }
-            return false;
-        }
-
-        Json::Value DefaultOf(ThemeKind kind)
-        {
-            switch (kind)
-            {
-            case ThemeKind::Colour:
-            {
-                Json::Value c(Json::arrayValue);
-                c.append(0.5), c.append(0.5), c.append(0.5);
-                return c;
-            }
-            case ThemeKind::Number: return 0.0;
-            case ThemeKind::Font: return "";
-            }
-            return Json::Value();
-        }
-    }
-
-    const char* ThemeKindName(ThemeKind kind)
+bool ValueFits(ThemeKind kind, const Json::Value& value)
+{
+    switch (kind)
     {
-        switch (kind)
-        {
-        case ThemeKind::Colour: return "colour";
-        case ThemeKind::Number: return "number";
-        case ThemeKind::Font: return "font";
-        }
-        return "colour";
+    case ThemeKind::Colour:
+        return value.isArray() && value.size() == 3 && value[0].isNumeric() && value[1].isNumeric() && value[2].isNumeric();
+    case ThemeKind::Number: return value.isNumeric();
+    case ThemeKind::Font: return value.isString() && (value.asString().empty() || Guid::Parse(value.asString()));
     }
+    return false;
+}
+
+Json::Value DefaultOf(ThemeKind kind)
+{
+    switch (kind)
+    {
+    case ThemeKind::Colour:
+    {
+        Json::Value c(Json::arrayValue);
+        c.append(0.5), c.append(0.5), c.append(0.5);
+        return c;
+    }
+    case ThemeKind::Number: return 0.0;
+    case ThemeKind::Font: return "";
+    }
+    return Json::Value();
+}
+    }
+
+const char* ThemeKindName(ThemeKind kind)
+{
+    switch (kind)
+    {
+    case ThemeKind::Colour: return "colour";
+    case ThemeKind::Number: return "number";
+    case ThemeKind::Font: return "font";
+    }
+    return "colour";
+}
 
     const ThemeValue* ThemeData::Find(const std::string& id) const
     {
@@ -215,16 +215,16 @@ namespace ray
 
     // ---- Links ----------------------------------------------------------------------------------
 
-    bool ThemableType(const ValueType& type)
-    {
-        static const char* const types[] = { "UiRect", "Panel", "UiImage", "Label", "Button", "Toggle", "Slider", "ProgressBar", "ScrollView" };
-        if (type.fromProjectCode)
-            return false;
-        for (const char* t : types)
-            if (std::strcmp(type.type, t) == 0)
-                return true;
+bool ThemableType(const ValueType& type)
+{
+    static const char* const types[] = { "UiRect", "Panel", "UiImage", "Label", "Button", "Toggle", "Slider", "ProgressBar", "ScrollView" };
+    if (type.fromProjectCode)
         return false;
-    }
+    for (const char* t : types)
+        if (std::strcmp(type.type, t) == 0)
+            return true;
+    return false;
+}
 
     bool ThemableField(const ValueField& field)
     {
@@ -232,81 +232,79 @@ namespace ray
             || field.kind == ValueKind::Font;
     }
 
-    ThemeObject ThemeObjectOf(const std::vector<std::string>& componentTypes)
+ThemeObject ThemeObjectOf(const std::vector<std::string>& componentTypes)
+{
+    for (const std::string& type : componentTypes)
     {
-        for (const std::string& type : componentTypes)
-        {
-            if (type == "Button")
-                return ThemeObject::Button;
-            if (type == "Toggle")
-                return ThemeObject::Toggle;
-            if (type == "Slider")
-                return ThemeObject::Slider;
-            if (type == "ProgressBar")
-                return ThemeObject::ProgressBar;
-        }
-        return ThemeObject::Plain;
+        if (type == "Button")
+            return ThemeObject::Button;
+        if (type == "Toggle")
+            return ThemeObject::Toggle;
+        if (type == "Slider")
+            return ThemeObject::Slider;
+        if (type == "ProgressBar")
+            return ThemeObject::ProgressBar;
+    }
+    return ThemeObject::Plain;
+}
+
+const char* ThemeRoleOf(const ValueType& type, const ValueField& field, ThemeObject object)
+{
+    // Which starter value goes where (StarterTheme), so each matches what Create > UI makes: a
+    // Button's Panel the Button colour, a Toggle's box and a Progress Bar's background Control, a
+    // plain Panel Panel (and square: Corners only on the controls); a Button's words Button Text
+    // Size. Title Size is there to link by hand.
+    const bool control = object == ThemeObject::Button || object == ThemeObject::Toggle || object == ThemeObject::ProgressBar;
+    const std::string t = type.fromProjectCode ? std::string() : std::string(type.type), f = field.name;
+    if (t == "Panel" && f == "colour")
+        return object == ThemeObject::Button ? "button00" : control ? "control0" : "panel000";
+    if (t == "Panel" && f == "borderColour")
+        return "border00";
+    if (t == "Panel" && f == "cornerRadius")
+        return control ? "corners0" : nullptr;
+    if (t == "Label" && f == "colour")
+        return "text0000";
+    if (t == "Label" && f == "size")
+        return object == ThemeObject::Button ? "btnsize0" : "bodysize";
+    if (t == "Label" && f == "font")
+        return "bodyfont";
+    if (t == "Toggle" && f == "markColour")
+        return "mark0000";
+    if (t == "Slider" && f == "trackColour")
+        return "track000";
+    if ((t == "Slider" || t == "ProgressBar") && f == "fillColour")
+        return "accent00";
+    if (t == "ScrollView" && f == "barColour")
+        return "track000";
+    if (t == "Slider" && f == "handleColour")
+        return "mark0000";
+    return nullptr;
+}
+
+Json::Value UiCreatedPanel(const std::string& control)
+{
+    auto colour = [](float r, float g, float b) {
+        Json::Value c(Json::arrayValue);
+        c.append(r), c.append(g), c.append(b);
+        return c;
+    };
+
+    Json::Value panel(Json::objectValue);
+
+    if (control == "Button") {
+        panel["colour"] = colour(0.12f, 0.22f, 0.42f);
+        panel["cornerRadius"] = 8.0;
+    } else if (control == "Toggle") {
+        panel["colour"] = colour(0.12f, 0.12f, 0.14f);
+        panel["cornerRadius"] = 8.0;
+        panel["borderWidth"] = 1.5;
+    } else if (control == "ProgressBar") {
+        panel["colour"] = colour(0.12f, 0.12f, 0.14f);
+        panel["cornerRadius"] = 8.0;
     }
 
-    const char* ThemeRoleOf(const ValueType& type, const ValueField& field, ThemeObject object)
-    {
-        // Which starter value goes where (StarterTheme), so each matches what Create > UI makes: a
-        // Button's Panel the Button colour, a Toggle's box and a Progress Bar's background Control, a
-        // plain Panel Panel (and square: Corners only on the controls); a Button's words Button Text
-        // Size. Title Size is there to link by hand.
-        const bool control = object == ThemeObject::Button || object == ThemeObject::Toggle || object == ThemeObject::ProgressBar;
-        const std::string t = type.fromProjectCode ? std::string() : std::string(type.type), f = field.name;
-        if (t == "Panel" && f == "colour")
-            return object == ThemeObject::Button ? "button00" : control ? "control0" : "panel000";
-        if (t == "Panel" && f == "borderColour")
-            return "border00";
-        if (t == "Panel" && f == "cornerRadius")
-            return control ? "corners0" : nullptr;
-        if (t == "Label" && f == "colour")
-            return "text0000";
-        if (t == "Label" && f == "size")
-            return object == ThemeObject::Button ? "btnsize0" : "bodysize";
-        if (t == "Label" && f == "font")
-            return "bodyfont";
-        if (t == "Toggle" && f == "markColour")
-            return "mark0000";
-        if (t == "Slider" && f == "trackColour")
-            return "track000";
-        if ((t == "Slider" || t == "ProgressBar") && f == "fillColour")
-            return "accent00";
-        if (t == "ScrollView" && f == "barColour")
-            return "track000";
-        if (t == "Slider" && f == "handleColour")
-            return "mark0000";
-        return nullptr;
-    }
-
-    Json::Value UiCreatedPanel(const std::string& control)
-    {
-        auto colour = [](float r, float g, float b) {
-            Json::Value c(Json::arrayValue);
-            c.append(r), c.append(g), c.append(b);
-            return c;
-        };
-        Json::Value panel(Json::objectValue);
-        if (control == "Button")
-        {
-            panel["colour"] = colour(0.12f, 0.22f, 0.42f);
-            panel["cornerRadius"] = 8.0;
-        }
-        else if (control == "Toggle")
-        {
-            panel["colour"] = colour(0.12f, 0.12f, 0.14f);
-            panel["cornerRadius"] = 8.0;   // (6 before the Theme: 8 as every control's, 2026-11-13)
-            panel["borderWidth"] = 1.5;
-        }
-        else if (control == "ProgressBar")
-        {
-            panel["colour"] = colour(0.12f, 0.12f, 0.14f);
-            panel["cornerRadius"] = 8.0;
-        }
-        return panel;
-    }
+    return panel;
+}
 
     Json::Value UiCreatedButtonWords()
     {
@@ -319,34 +317,34 @@ namespace ray
         return words;
     }
 
-    bool ThemeKindFits(ThemeKind kind, const ValueField& field)
+bool ThemeKindFits(ThemeKind kind, const ValueField& field)
+{
+    switch (kind)
     {
-        switch (kind)
-        {
-        case ThemeKind::Colour: return field.kind == ValueKind::Colour;
-        case ThemeKind::Number: return field.kind == ValueKind::Number || field.kind == ValueKind::Whole;
-        case ThemeKind::Font: return field.kind == ValueKind::Font;
-        }
-        return false;
+    case ThemeKind::Colour: return field.kind == ValueKind::Colour;
+    case ThemeKind::Number: return field.kind == ValueKind::Number || field.kind == ValueKind::Whole;
+    case ThemeKind::Font: return field.kind == ValueKind::Font;
     }
+    return false;
+}
 
     std::string MakeThemeLink(const Guid& theme, const std::string& id)
     {
         return theme.ToString() + "/" + id;
     }
 
-    bool ParseThemeLink(const std::string& link, Guid& theme, std::string& id)
-    {
-        const size_t slash = link.find('/');
-        if (slash == std::string::npos || slash + 1 >= link.size())
-            return false;
-        const std::optional<Guid> guid = Guid::Parse(link.substr(0, slash));
-        if (!guid || guid->IsNull())
-            return false;
-        theme = *guid;
-        id = link.substr(slash + 1);
-        return true;
-    }
+bool ParseThemeLink(const std::string& link, Guid& theme, std::string& id)
+{
+    const size_t slash = link.find('/');
+    if (slash == std::string::npos || slash + 1 >= link.size())
+        return false;
+    const std::optional<Guid> guid = Guid::Parse(link.substr(0, slash));
+    if (!guid || guid->IsNull())
+        return false;
+    theme = *guid;
+    id = link.substr(slash + 1);
+    return true;
+}
 
     namespace
     {
@@ -385,20 +383,20 @@ namespace ray
         themes.loaded.clear();
     }
 
-    const ThemeData* LoadedTheme(const Guid& theme)
+const ThemeData* LoadedTheme(const Guid& theme)
+{
+    Themes& themes = AllThemes();
+    const std::lock_guard<std::mutex> lock(themes.mutex);
+    auto found = themes.loaded.find(theme);
+    if (found == themes.loaded.end())
     {
-        Themes& themes = AllThemes();
-        const std::lock_guard<std::mutex> lock(themes.mutex);
-        auto found = themes.loaded.find(theme);
-        if (found == themes.loaded.end())
-        {
-            auto data = std::make_unique<ThemeData>();
-            if (!themes.loader || !themes.loader(theme, *data))
-                data.reset();
-            found = themes.loaded.emplace(theme, std::move(data)).first;
-        }
-        return found->second.get();   // (kept until forgotten: pointers stay good till then)
+        auto data = std::make_unique<ThemeData>();
+        if (!themes.loader || !themes.loader(theme, *data))
+            data.reset();
+        found = themes.loaded.emplace(theme, std::move(data)).first;
     }
+    return found->second.get();   // (kept until forgotten: pointers stay good till then)
+}
 
     const ThemeValue* LinkedValue(const std::string& link)
     {
@@ -410,35 +408,36 @@ namespace ray
         return data ? data->Find(id) : nullptr;
     }
 
-    std::optional<Json::Value> WithThemeValues(const ValueType& type, const Json::Value& fields, bool* linked)
+std::optional<Json::Value> WithThemeValues(const ValueType& type, const Json::Value& fields, bool* linked)
+{
+    if (linked)
+        *linked = false;
+    if (!fields.isObject() || !ThemableType(type))
+        return std::nullopt;
+    std::optional<Json::Value> out;
+    for (const ValueField& field : type.fields)
     {
+        if (!ThemableField(field))
+            continue;
+        const std::string linkName = std::string(field.name) + kThemeLinkSuffix;
+        const char* linkData = linkName.data();
+        const Json::Value* link = fields.find(linkData, linkData + linkName.size());
+        if (!link || !link->isString() || link->asString().empty())
+            continue;
         if (linked)
-            *linked = false;
-        if (!fields.isObject() || !ThemableType(type))
-            return std::nullopt;
-        std::optional<Json::Value> out;
-        for (const ValueField& field : type.fields)
-        {
-            if (!ThemableField(field))
-                continue;
-            const std::string linkName = std::string(field.name) + kThemeLinkSuffix;
-            const Json::Value* link = fields.find(linkName.data(), linkName.data() + linkName.size());
-            if (!link || !link->isString() || link->asString().empty())
-                continue;
-            if (linked)
-                *linked = true;
-            const ThemeValue* value = LinkedValue(link->asString());
-            if (!value || !ThemeKindFits(value->kind, field))
-                continue;
-            if (!out)
-                out = fields;
-            Json::Value v = value->value;
-            if ((field.kind == ValueKind::Number || field.kind == ValueKind::Whole) && field.max > field.min)
-                v = std::clamp(v.asDouble(), double(field.min), double(field.max));
-            if (field.kind == ValueKind::Whole)
-                v = int(std::lround(v.asDouble()));
-            (*out)[field.name] = v;
-        }
-        return out;
+            *linked = true;
+        const ThemeValue* value = LinkedValue(link->asString());
+        if (!value || !ThemeKindFits(value->kind, field))
+            continue;
+        if (!out)
+            out = fields;
+        Json::Value v = value->value;
+        if ((field.kind == ValueKind::Number || field.kind == ValueKind::Whole) && field.max > field.min)
+            v = std::clamp(v.asDouble(), double(field.min), double(field.max));
+        if (field.kind == ValueKind::Whole)
+            v = int(std::lround(v.asDouble()));
+        (*out)[field.name] = v;
     }
+    return out;
+}
 }
