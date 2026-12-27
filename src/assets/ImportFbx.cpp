@@ -100,38 +100,48 @@ namespace ray
             }
         };
 
-        FbxSkeleton FindSkeleton(const ufbx_scene* scene)
+FbxSkeleton FindSkeleton(const ufbx_scene* scene)
+{
+    std::vector<const ufbx_node*> wanted;
+    for (size_t s = 0; s < scene->skin_deformers.count; ++s)
+        for (size_t c = 0; c < scene->skin_deformers.data[s]->clusters.count; ++c)
+            if (const ufbx_node* bone = scene->skin_deformers.data[s]->clusters.data[c]->bone_node)
+                wanted.push_back(bone);
+    // (Bones no skin binds to: the rest of a rig, or a file of animations only.)
+    for (size_t n = 0; n < scene->nodes.count; ++n)
+        if (scene->nodes.data[n]->bone)
+            wanted.push_back(scene->nodes.data[n]);
+    FbxSkeleton skeleton;
+    if (wanted.empty())
+        return skeleton;
+    
+    // Pre-allocate the 'all' vector with an estimated size
+    std::vector<const ufbx_node*> all;
+    all.reserve(wanted.size() * 2); // Assuming each node might have a parent chain of similar length
+    std::unordered_map<const ufbx_node*, bool> seen;
+    for (const ufbx_node* node : wanted)
+        for (const ufbx_node* n = node; n && !seen[n]; n = n->parent)
         {
-            std::vector<const ufbx_node*> wanted;
-            for (size_t s = 0; s < scene->skin_deformers.count; ++s)
-                for (size_t c = 0; c < scene->skin_deformers.data[s]->clusters.count; ++c)
-                    if (const ufbx_node* bone = scene->skin_deformers.data[s]->clusters.data[c]->bone_node)
-                        wanted.push_back(bone);
-            // (Bones no skin binds to: the rest of a rig, or a file of animations only.)
-            for (size_t n = 0; n < scene->nodes.count; ++n)
-                if (scene->nodes.data[n]->bone)
-                    wanted.push_back(scene->nodes.data[n]);
-            FbxSkeleton skeleton;
-            if (wanted.empty())
-                return skeleton;
-            std::vector<const ufbx_node*> all;
-            std::unordered_map<const ufbx_node*, bool> seen;
-            for (const ufbx_node* node : wanted)
-                for (const ufbx_node* n = node; n && !seen[n]; n = n->parent)
-                {
-                    seen[n] = true;
-                    all.push_back(n);
-                }
-            std::stable_sort(all.begin(), all.end(), [](const ufbx_node* a, const ufbx_node* b) {
-                return a->node_depth != b->node_depth ? a->node_depth < b->node_depth : a->typed_id < b->typed_id;
-            });
-            for (const ufbx_node* node : all)
-            {
-                skeleton.index[node] = int32_t(skeleton.nodes.size());
-                skeleton.nodes.push_back(node);
-            }
-            return skeleton;
+            seen[n] = true;
+            all.push_back(n);
         }
+    
+    // Hoist invariant calculations out of the lambda
+    std::stable_sort(all.begin(), all.end(), [](const ufbx_node* a, const ufbx_node* b) {
+        int32_t depthA = a->node_depth;
+        int32_t depthB = b->node_depth;
+        int32_t typedIdA = a->typed_id;
+        int32_t typedIdB = b->typed_id;
+        return depthA != depthB ? depthA < depthB : typedIdA < typedIdB;
+    });
+    
+    for (const ufbx_node* node : all)
+    {
+        skeleton.index[node] = int32_t(skeleton.nodes.size());
+        skeleton.nodes.push_back(node);
+    }
+    return skeleton;
+}
     }
 
     bool ImportFbx(const std::filesystem::path& path, MeshData& mesh, std::string& error, std::vector<std::string>& warnings)
