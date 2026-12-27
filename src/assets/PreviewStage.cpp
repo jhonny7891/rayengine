@@ -25,33 +25,33 @@ namespace ray
         return mesh;
     }
 
-    PreviewStage BuildPreviewStage(const std::vector<box3>& bounds, float gap)
+PreviewStage BuildPreviewStage(const std::vector<box3>& bounds, float gap)
+{
+    PreviewStage stage;
+
+    float totalWidth = 0.f;
+    for (const box3& b : bounds)
+        totalWidth += b.isempty() ? 0.f : b.diagonal().x;
+    totalWidth += gap * float(bounds.size() > 1 ? bounds.size() - 1 : 0);
+
+    float cursor = -totalWidth * 0.5f;
+    for (const box3& b : bounds)
     {
-        PreviewStage stage;
-
-        float totalWidth = 0.f;
-        for (const box3& b : bounds)
-            totalWidth += b.isempty() ? 0.f : b.diagonal().x;
-        totalWidth += gap * float(bounds.size() > 1 ? bounds.size() - 1 : 0);
-
-        float cursor = -totalWidth * 0.5f;
-        for (const box3& b : bounds)
+        if (b.isempty())
         {
-            if (b.isempty())
-            {
-                stage.positions.push_back(float3(cursor, 0.f, 0.f));
-                continue;
-            }
-            // Left edge at the cursor, standing on the floor, centred in depth.
-            const float3 position(cursor - b.m_mins.x, -b.m_mins.y, -b.center().z);
-            stage.positions.push_back(position);
-            stage.contents = stage.contents | box3(b.m_mins + position, b.m_maxs + position);
-            cursor += b.diagonal().x + gap;
+            stage.positions.push_back(float3(cursor, 0.f, 0.f));
+            continue;
         }
-
-        BuildStageAround(stage.contents, stage);
-        return stage;
+        // Left edge at the cursor, standing on the floor, centred in depth.
+        const float3 position(cursor - b.m_mins.x, -b.m_mins.y, -b.center().z);
+        stage.positions.push_back(position);
+        stage.contents = stage.contents | box3(b.m_mins + position, b.m_maxs + position);
+        cursor += b.diagonal().x + gap;
     }
+
+    BuildStageAround(stage.contents, stage);
+    return stage;
+}
 
     void BuildStageAround(const box3& contents, PreviewStage& stage)
     {
