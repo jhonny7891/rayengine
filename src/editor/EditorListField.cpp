@@ -60,90 +60,95 @@ namespace ray
         }
     }
 
-    std::optional<std::string> Editor::EntryAssetField(const ValueField& field, const std::string& value)
+std::optional<std::string> Editor::EntryAssetField(const ValueField& field, const std::string& value)
+{
+    // As the Inspector's other asset fields: the asset's name in a box (drop one on it), a picker.
+    std::optional<std::string> chosen;
+    const widgets::AssetFieldClick click = widgets::AssetField("asset", AssetLabel(value).c_str());
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered)
     {
-        // As the Inspector's other asset fields: the asset's name in a box (drop one on it), a picker.
-        std::optional<std::string> chosen;
-        const widgets::AssetFieldClick click = widgets::AssetField("asset", AssetLabel(value).c_str());
-        const bool hovered = ImGui::IsItemHovered();
-        if (hovered)
-        {
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.f);
-            if (field.tooltip[0])
-                ImGui::TextUnformatted(field.tooltip);
-            const std::optional<Guid> guid = value.empty() ? std::nullopt : Guid::Parse(value);
-            const std::string path = guid ? m_viewer.AssetPath(*guid) : std::string();
-            ImGui::TextDisabled("%s", value.empty() ? "None" : path.empty() ? value.c_str() : path.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        }
-        if (click == widgets::AssetFieldClick::Field && !value.empty())
-            if (const std::optional<Guid> guid = Guid::Parse(value))
-                RevealAsset(m_viewer.AssetPath(*guid));
-        if (ImGui::BeginDragDropTarget())
-        {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
-            {
-                const std::string path(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-                const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(path) : nullptr;
-                if (record && Fits(*record, field.kind))
-                    chosen = record->guid.ToString();
-                else
-                    log::warning("%s can't go in %s: it takes %s.", path.c_str(), field.label,
-                        field.kind == ValueKind::Heightmap ? "an image (PNG, TGA, JPG) or a .raw or .r16 file"
-                        : field.kind == ValueKind::Prefab ? "a prefab" : "a texture");
-            }
-            ImGui::EndDragDropTarget();
-        }
-        if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-            ImGui::OpenPopup("assetMenu");
-        if (ImGui::BeginPopup("assetMenu"))
-        {
-            if (ImGui::MenuItem("Clear", nullptr, false, !value.empty()))
-                chosen = std::string();
-            ImGui::EndPopup();
-        }
-        if (click == widgets::AssetFieldClick::Picker)
-        {
-            m_pickerFilter[0] = 0;
-            ImGui::OpenPopup("assetPicker");
-        }
-        if (ImGui::BeginPopup("assetPicker"))
-        {
-            ImGui::SetNextItemWidth(260.f * m_scale);
-            if (ImGui::IsWindowAppearing())
-                ImGui::SetKeyboardFocusHere();
-            if (ImGui::InputTextWithHint("##search", "Search", m_pickerFilter, sizeof(m_pickerFilter)) || ImGui::IsWindowAppearing())
-                m_pickerCursor = -1;
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any))
-                ImGui::CloseCurrentPopup();
-            ImGui::BeginChild("assets", ImVec2(260.f * m_scale, 220.f * m_scale));
-            widgets::PickerKeys keys(m_pickerCursor);
-            const int noneLit = keys.Next();
-            if (ImGui::Selectable("None", value.empty(), noneLit) || keys.Enter())
-            {
-                chosen = std::string();
-                ImGui::CloseCurrentPopup();
-            }
-            if (const AssetDatabase* assets = m_viewer.Assets())
-                for (const auto& [path, guid] : assets->Paths())
-                {
-                    const AssetRecord* record = assets->Find(guid);
-                    if (!record || !Fits(*record, field.kind) || !ContainsNoCase(path, m_pickerFilter) || PickerHides(path, record->type))
-                        continue;
-                    const int lit = keys.Next();
-                    if (widgets::PickerRow(path, value == guid.ToString(), lit) || keys.Enter())
-                    {
-                        chosen = guid.ToString();
-                        ImGui::CloseCurrentPopup();
-                    }
-                }
-            ImGui::EndChild();
-            ImGui::EndPopup();
-        }
-        return chosen;
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.f);
+        if (field.tooltip[0])
+            ImGui::TextUnformatted(field.tooltip);
+        const std::optional<Guid> guid = value.empty() ? std::nullopt : Guid::Parse(value);
+        const std::string& path = guid ? m_viewer.AssetPath(*guid) : std::string();
+        ImGui::TextDisabled("%s", value.empty() ? "None" : path.empty() ? value.c_str() : path.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
     }
+    if (click == widgets::AssetFieldClick::Field && !value.empty())
+    {
+        if (const std::optional<Guid> guid = Guid::Parse(value))
+            RevealAsset(m_viewer.AssetPath(*guid));
+    }
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
+        {
+            const std::string path(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+            const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(path) : nullptr;
+            if (record && Fits(*record, field.kind))
+                chosen = record->guid.ToString();
+            else
+                log::warning("%s can't go in %s: it takes %s.", path.c_str(), field.label,
+                    field.kind == ValueKind::Heightmap ? "an image (PNG, TGA, JPG) or a .raw or .r16 file"
+                    : field.kind == ValueKind::Prefab ? "a prefab" : "a texture");
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        ImGui::OpenPopup("assetMenu");
+    if (ImGui::BeginPopup("assetMenu"))
+    {
+        if (ImGui::MenuItem("Clear", nullptr, false, !value.empty()))
+            chosen = std::string();
+        ImGui::EndPopup();
+    }
+    if (click == widgets::AssetFieldClick::Picker)
+    {
+        m_pickerFilter[0] = 0;
+        ImGui::OpenPopup("assetPicker");
+    }
+    if (ImGui::BeginPopup("assetPicker"))
+    {
+        ImGui::SetNextItemWidth(260.f * m_scale);
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
+        if (ImGui::InputTextWithHint("##search", "Search", m_pickerFilter, sizeof(m_pickerFilter)) || ImGui::IsWindowAppearing())
+            m_pickerCursor = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any))
+            ImGui::CloseCurrentPopup();
+        ImGui::BeginChild("assets", ImVec2(260.f * m_scale, 220.f * m_scale));
+        widgets::PickerKeys keys(m_pickerCursor);
+        const int noneLit = keys.Next();
+        if (ImGui::Selectable("None", value.empty(), noneLit) || keys.Enter())
+        {
+            chosen = std::string();
+            ImGui::CloseCurrentPopup();
+        }
+        const AssetDatabase* assets = m_viewer.Assets();
+        if (assets)
+        {
+            for (const auto& [path, guid] : assets->Paths())
+            {
+                const AssetRecord* record = assets->Find(guid);
+                if (!record || !Fits(*record, field.kind) || !ContainsNoCase(path, m_pickerFilter) || PickerHides(path, record->type))
+                    continue;
+                const int lit = keys.Next();
+                if (widgets::PickerRow(path, value == guid.ToString(), lit) || keys.Enter())
+                {
+                    chosen = guid.ToString();
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    return chosen;
+}
 
     void Editor::DrawListField(const ComponentView& component, const FieldView& field, bool labelHovered,
         const std::function<void(const Json::Value&, uint64_t)>& setValue)
@@ -189,48 +194,57 @@ namespace ray
         DrawListEntries(*spec, list, field.value, setValue, 0);
     }
 
-    void Editor::DrawListAdd(const ValueField& spec, const Json::Value& list, const std::function<void(const Json::Value&, uint64_t)>& setValue)
+void Editor::DrawListAdd(const ValueField& spec, const Json::Value& list, const std::function<void(const Json::Value&, uint64_t)>& setValue)
+{
+    const std::string entryLabel = spec.entryLabel[0] ? spec.entryLabel : "Entry";
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%u", list.size());
+    ImGui::SameLine();
+    // Entries of several kinds (a terrain's height steps by Type, a layer's rules by Input): Add
+    // asks which.
+    const ValueField* kindField = nullptr;
+    if (!spec.entries)
+        return;
+
+    for (const ValueField& sub : *spec.entries)
+        if ((std::string(sub.name) == "type" || std::string(sub.name) == "input") && sub.kind == ValueKind::Choice
+            && ChoiceNames(sub).size() > 1)
+        {
+            kindField = &sub;
+            break;
+        }
+
+    auto add = [&](const std::string& kind) {
+        Json::Value next = list;
+        Json::Value entry = NewListEntry(spec);
+        if (kindField && !kind.empty())
+        {
+            entry[kindField->name] = kind;
+            if (kindField->choiceChanged)
+                kindField->choiceChanged(entry);
+        }
+        next.append(entry);
+        m_valueGestureOpen = false;
+        setValue(next, 0);
+    };
+
+    if (ImGui::SmallButton(("Add " + entryLabel).c_str()))
     {
-        const std::string entryLabel = spec.entryLabel[0] ? spec.entryLabel : "Entry";
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%u", list.size());
-        ImGui::SameLine();
-        // Entries of several kinds (a terrain's height steps by Type, a layer's rules by Input): Add
-        // asks which.
-        const ValueField* kindField = nullptr;
-        if (spec.entries)
-            for (const ValueField& sub : *spec.entries)
-                if ((std::string(sub.name) == "type" || std::string(sub.name) == "input") && sub.kind == ValueKind::Choice
-                    && ChoiceNames(sub).size() > 1)
-                    kindField = &sub;
-        auto add = [&](const std::string& kind) {
-            Json::Value next = list;
-            Json::Value entry = NewListEntry(spec);
-            if (kindField && !kind.empty())
-            {
-                entry[kindField->name] = kind;
-                if (kindField->choiceChanged)
-                    kindField->choiceChanged(entry);
-            }
-            next.append(entry);
-            m_valueGestureOpen = false;
-            setValue(next, 0);
-        };
-        if (ImGui::SmallButton(("Add " + entryLabel).c_str()))
-        {
-            if (kindField)
-                ImGui::OpenPopup("add");
-            else
-                add({});
-        }
-        if (kindField && ImGui::BeginPopup("add"))
-        {
-            for (const std::string& kind : ChoiceNames(*kindField))
-                if (ImGui::MenuItem(kind.c_str()))
-                    add(kind);
-            ImGui::EndPopup();
-        }
+        if (kindField)
+            ImGui::OpenPopup("add");
+        else
+            add({});
     }
+
+    if (kindField && ImGui::BeginPopup("add"))
+    {
+        const auto& choiceNames = ChoiceNames(*kindField);
+        for (const std::string& kind : choiceNames)
+            if (ImGui::MenuItem(kind.c_str()))
+                add(kind);
+        ImGui::EndPopup();
+    }
+}
 
     void Editor::DrawListEntries(const ValueField& spec, const Json::Value& list, const Json::Value& written,
         const std::function<void(const Json::Value&, uint64_t)>& setValue, int depth)
