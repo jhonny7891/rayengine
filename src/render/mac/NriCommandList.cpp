@@ -24,7 +24,10 @@ CommandList::~CommandList()
         for (nri::CommandBuffer* part : recording->parts)
             m_device.core.DestroyCommandBuffer(part);
         if (recording->allocator)
+        {
             m_device.core.DestroyCommandAllocator(recording->allocator);
+            continue;
+        }
     }
 }
 
@@ -88,6 +91,7 @@ void CommandList::open()
     m_indirect = nullptr;
     const uint64_t finished = m_device.Finished();
     Recording* free = nullptr;
+    m_boundSets.reserve(m_recordings.size()); // Pre-allocate vector with expected size
     for (const auto& recording : m_recordings)
         if (recording->lastInstance <= finished)
         {
@@ -123,12 +127,25 @@ void CommandList::Submitted(uint64_t instance)
         buffer->versions[version].recording = false;
     }
     m_usedVersions.clear();
-    for (StagingTexture* staging : m_readbacks)
-        staging->lastInstance = instance;
-    for (Buffer* buffer : m_readBuffers)
-        buffer->lastInstance = instance;
-    for (TimerQuery* timer : m_timers)
-        timer->lastInstance = instance;
+
+    if (!m_readbacks.empty())
+    {
+        for (StagingTexture* staging : m_readbacks)
+            staging->lastInstance = instance;
+    }
+
+    if (!m_readBuffers.empty())
+    {
+        for (Buffer* buffer : m_readBuffers)
+            buffer->lastInstance = instance;
+    }
+
+    if (!m_timers.empty())
+    {
+        for (TimerQuery* timer : m_timers)
+            timer->lastInstance = instance;
+    }
+
     m_states.commandListSubmitted();
 }
 
@@ -196,37 +213,45 @@ void CommandList::clearTextureUInt(nvrhi::ITexture* t, nvrhi::TextureSubresource
     ClearColor(t, subresources, value);
 }
 
-void CommandList::ClearColor(nvrhi::ITexture* t, nvrhi::TextureSubresourceSet subresources, const nri::Color& value)
+void CommandList::ClearColor(nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& subresources, const nri::Color& value)
 {
     const nvrhi::TextureDesc& desc = t->getDesc();
-    subresources = subresources.resolve(desc, false);
+    const nvrhi::TextureSubresourceSet resolvedSubresources = subresources.resolve(desc, false);
     EndRendering();
     if (!desc.isRenderTarget)
     {
         if (!desc.isUAV)
             Missing("clear a texture that's neither a render target nor writable by shaders");
-        ClearStorage(t, subresources, value);
+        ClearStorage(t, resolvedSubresources, value);
         return;
     }
     if (m_automaticBarriers)
-        setTextureState(t, subresources, nvrhi::ResourceStates::RenderTarget);
+        setTextureState(t, resolvedSubresources, nvrhi::ResourceStates::RenderTarget);
     commitBarriers();
     nri::AttachmentDesc attachment = {};
     attachment.loadOp = nri::LoadOp::CLEAR;
     attachment.clearValue.color = value;
-    for (uint32_t mip = 0; mip < subresources.numMipLevels; mip++)
-        for (uint32_t slice = 0; slice < subresources.numArraySlices; slice++)
+    for (uint32_t mip = 0; mip < resolvedSubresources.numMipLevels; mip++)
+    {
+        uint32_t baseMipLevel = resolvedSubresources.baseMipLevel + mip;
+        for (uint32_t slice = 0; slice < resolvedSubresources.numArraySlices; slice++)
+        {
+            uint32_t baseArraySlice = resolvedSubresources.baseArraySlice + slice;
             ClearByRendering(nvrhi::FramebufferDesc().addColorAttachment(t,
-                nvrhi::TextureSubresourceSet(subresources.baseMipLevel + mip, 1, subresources.baseArraySlice + slice, 1)), attachment, nullptr);
+                nvrhi::TextureSubresourceSet(baseMipLevel, 1, baseArraySlice, 1)), attachment, nullptr);
+        }
+    }
 }
 
-void CommandList::clearDepthStencilTexture(nvrhi::ITexture* t, nvrhi::TextureSubresourceSet subresources, bool clearDepth, float depth,
+void CommandList::clearDepthStencilTexture(nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& subresources, bool clearDepth, float depth,
     bool clearStencil, uint8_t stencil)
 {
     const nvrhi::TextureDesc& desc = t->getDesc();
-    clearStencil = clearStencil && nvrhi::getFormatInfo(desc.format).hasStencil;
+    const bool hasStencil = nvrhi::getFormatInfo(desc.format).hasStencil;
+    clearStencil = clearStencil && hasStencil;
     if (!clearDepth && !clearStencil)
         return;
+    const bool separate = hasStencil && clearDepth != clearStencil;
     subresources = subresources.resolve(desc, false);
     EndRendering();
     if (m_automaticBarriers)
@@ -237,7 +262,6 @@ void CommandList::clearDepthStencilTexture(nvrhi::ITexture* t, nvrhi::TextureSub
     depthPart.clearValue.depthStencil = { depth, stencil };
     nri::AttachmentDesc stencilPart = depthPart;
     stencilPart.loadOp = clearStencil ? nri::LoadOp::CLEAR : nri::LoadOp::LOAD;
-    const bool separate = nvrhi::getFormatInfo(desc.format).hasStencil && clearDepth != clearStencil;
     for (uint32_t mip = 0; mip < subresources.numMipLevels; mip++)
         for (uint32_t slice = 0; slice < subresources.numArraySlices; slice++)
             ClearByRendering(nvrhi::FramebufferDesc().setDepthAttachment(t,
@@ -318,10 +342,14 @@ void CommandList::writeTexture(nvrhi::ITexture* dest, uint32_t arraySlice, uint3
     layout.rowPitch = uint32_t(align(rowBytes, alignment.uploadBufferTextureRow));
     layout.slicePitch = uint32_t(align(size_t(layout.rowPitch) * rows, alignment.uploadBufferTextureSlice));
     std::vector<char> spaced(size_t(layout.slicePitch) * depth); // the rows as far apart as the GPU wants them
-    for (uint32_t slice = 0; slice < depth; slice++)
-        for (uint32_t row = 0; row < rows; row++)
+
+    for (uint32_t slice = 0; slice < depth; slice++) {
+        for (uint32_t row = 0; row < rows; row++) {
             std::memcpy(spaced.data() + size_t(slice) * layout.slicePitch + size_t(row) * layout.rowPitch,
                 static_cast<const char*>(data) + slice * depthPitch + row * rowPitch, rowBytes);
+        }
+    }
+
     nri::Buffer* upload = Upload(spaced.data(), spaced.size(), nri::BufferUsageBits::NONE);
     if (!upload)
         return;
@@ -375,6 +403,7 @@ void CommandList::setGraphicsState(const nvrhi::GraphicsState& state)
     if (!m_rendering)
     {
         std::vector<nri::AttachmentDesc> attachments;
+        attachments.reserve(framebuffer->colors.size());
         for (nri::Descriptor* color : framebuffer->colors)
         {
             nri::AttachmentDesc attachment = {};
@@ -399,11 +428,15 @@ void CommandList::setGraphicsState(const nvrhi::GraphicsState& state)
     const bool scissorOn = pipeline->getDesc().renderState.rasterState.scissorEnable;
     std::vector<nri::Viewport> viewports;
     std::vector<nri::Rect> scissors;
+    viewports.reserve(state.viewport.viewports.size());
+    scissors.reserve(state.viewport.scissorRects.size());
+    const int framebufferWidth = int(framebuffer->getFramebufferInfo().width);
+    const int framebufferHeight = int(framebuffer->getFramebufferInfo().height);
     for (size_t i = 0; i < state.viewport.viewports.size(); i++)
     {
         const nvrhi::Viewport& v = state.viewport.viewports[i];
         viewports.push_back({ v.minX, v.minY, v.width(), v.height(), v.minZ, v.maxZ });
-        nvrhi::Rect r(int(framebuffer->getFramebufferInfo().width), int(framebuffer->getFramebufferInfo().height));
+        nri::Rect r(framebufferWidth, framebufferHeight);
         if (scissorOn && i < state.viewport.scissorRects.size())
             r = state.viewport.scissorRects[i];
         scissors.push_back({ int16_t(r.minX), int16_t(r.minY), nri::Dim_t(r.width()), nri::Dim_t(r.height()) });
@@ -474,16 +507,22 @@ void CommandList::setComputeState(const nvrhi::ComputeState& state)
     Keep(state.indirectParams);
     m_indirect = state.indirectParams ? checked_cast<Buffer*>(state.indirectParams) : nullptr;
     EndRendering();
-    if (m_automaticBarriers)
+
+    if (!state.indirectParams && m_automaticBarriers)
     {
         for (nvrhi::IBindingSet* set : state.bindings)
             setResourceStatesForBindingSet(set);
-        if (state.indirectParams)
-            setBufferState(state.indirectParams, nvrhi::ResourceStates::IndirectArgument);
+        commitBarriers();
     }
-    commitBarriers();
+
     Bind(nri::BindPoint::COMPUTE, pipeline->bindings, state.bindings);
     m_device.core.CmdSetPipeline(*commands, *pipeline->pipeline);
+
+    if (state.indirectParams && m_automaticBarriers)
+    {
+        setBufferState(state.indirectParams, nvrhi::ResourceStates::IndirectArgument);
+        commitBarriers();
+    }
 }
 
 void CommandList::dispatch(uint32_t x, uint32_t y, uint32_t z)
@@ -554,7 +593,8 @@ void CommandList::commitBarriers()
     std::vector<nri::GlobalBarrierDesc> globalBarriers;
     for (const nvrhi::BufferBarrier& wanted : m_states.getBufferBarriers())
     {
-        const nri::AccessLayoutStage before = ToNri(wanted.stateBefore), after = ToNri(wanted.stateAfter);
+        const nri::AccessLayoutStage before = ToNri(wanted.stateBefore);
+        const nri::AccessLayoutStage after = ToNri(wanted.stateAfter);
         nri::BufferBarrierDesc barrier = {};
         barrier.buffer = static_cast<TrackedBuffer*>(wanted.buffer)->buffer;
         if (!barrier.buffer)
