@@ -39,24 +39,27 @@ namespace ray
         return ProgramPath();
     }
 
-    void BackgroundCommand::Start(const std::filesystem::path& program, const std::vector<std::string>& arguments)
+void BackgroundCommand::Start(const std::filesystem::path& program, const std::vector<std::string>& arguments)
+{
+    if (m_state->running.load())
+        return;
+    Wait();
+    const std::u8string native = program.lexically_normal().make_preferred().u8string();
+    std::string command = "\"" + std::string(native.begin(), native.end()) + "\"";
+    if (arguments.empty())
+        return;
+    for (const std::string& argument : arguments)
     {
-        if (m_state->running.load())
-            return;
-        Wait();
-        const std::u8string native = program.lexically_normal().make_preferred().u8string();
-        std::string command = "\"" + std::string(native.begin(), native.end()) + "\"";
-        for (std::string argument : arguments)
-        {
-            // A trailing backslash would escape the closing quote.
-            while (argument.size() > 1 && (argument.back() == '\\' || argument.back() == '/'))
-                argument.pop_back();
-            command += " \"" + argument + "\"";
-        }
-        m_state = std::make_shared<State>();
-        m_state->running = true;
-        m_thread = std::thread(Run, m_state, command);
+        // A trailing backslash would escape the closing quote.
+        std::string arg = argument;
+        while (arg.size() > 1 && (arg.back() == '\\' || arg.back() == '/'))
+            arg.pop_back();
+        command += " \"" + arg + "\"";
     }
+    m_state = std::make_shared<State>();
+    m_state->running = true;
+    m_thread = std::thread(Run, m_state, command);
+}
 
     std::vector<std::string> BackgroundCommand::TakeOutput()
     {
