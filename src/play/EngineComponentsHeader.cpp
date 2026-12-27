@@ -28,33 +28,31 @@ namespace ray
             return false;
         }
         // Fields the engine can't yet apply while playing to what it built when Play started.
-        bool LiveField(const std::string& type, const std::string& field)
-        {
-            if (type == "Collider" || type == "Character")
-                return false;   // the physics shape is made when Play starts (a follow-up: remade when changed)
-            if (type == "Animator")
-                return false;   // while playing, what it plays is ray::Animator's (Play, CrossFade, SetSpeed)
-            if (type == "Rigidbody")
-                return field != "motion";   // Moving or Moved By Code: what kind of body it is
-            return true;
-        }
+bool LiveField(const std::string& type, const std::string& field)
+{
+    if (type == "Collider" || type == "Character" || type == "Animator")
+        return false;
+    if (type == "Rigidbody")
+        return field != "motion";
+    return true;
+}
 
-        std::string Identifier(const std::string& name)
+std::string Identifier(const std::string& name)
+{
+    std::string out;
+    bool upper = true;
+    for (char c : name)
+    {
+        if (std::isalnum(static_cast<unsigned char>(c)))
         {
-            std::string out;
-            bool upper = true;
-            for (char c : name)
-            {
-                if (std::isalnum(static_cast<unsigned char>(c)))
-                {
-                    out += upper ? char(std::toupper(static_cast<unsigned char>(c))) : c;
-                    upper = false;
-                }
-                else
-                    upper = true;
-            }
-            return out;
+            out += upper ? char(std::toupper(static_cast<unsigned char>(c))) : c;
+            upper = false;
         }
+        else
+            upper = true;
+    }
+    return out;
+}
 
         std::string Float(float value)
         {
@@ -74,24 +72,27 @@ namespace ray
         }
 
         // A comment's text wrapped at about 100 columns, each line starting with `indent` "// ".
-        std::string Comment(const std::string& text, const std::string& indent)
+std::string Comment(const std::string& text, const std::string& indent)
+{
+    std::string out;
+    out.reserve(text.size()); // Pre-allocate memory for the output string
+    std::string line;
+    std::istringstream words(text);
+    std::string word;
+    const size_t indentSizePlusThree = indent.size() + 3; // Hoist invariant calculation
+    while (words >> word)
+    {
+        if (!line.empty() && indentSizePlusThree + line.size() + 1 + word.size() > 104)
         {
-            std::string out, line;
-            std::istringstream words(text);
-            std::string word;
-            while (words >> word)
-            {
-                if (!line.empty() && indent.size() + 3 + line.size() + 1 + word.size() > 104)
-                {
-                    out += indent + "// " + line + "\n";
-                    line.clear();
-                }
-                line += (line.empty() ? "" : " ") + word;
-            }
-            if (!line.empty())
-                out += indent + "// " + line + "\n";
-            return out;
+            out += indent + "// " + line + "\n";
+            line.clear();
         }
+        line += (line.empty() ? "" : " ") + word;
+    }
+    if (!line.empty())
+        out += indent + "// " + line + "\n";
+    return out;
+}
 
         std::vector<EngineComponentType> Build()
         {
@@ -147,18 +148,20 @@ namespace ray
         }
     }
 
-    std::vector<std::string> EngineChoiceEnumNames(const ValueField& field)
+std::vector<std::string> EngineChoiceEnumNames(const ValueField& field)
+{
+    std::vector<std::string> names;
+    for (const std::string& name : ChoiceNames(field))
     {
-        std::vector<std::string> names;
-        for (const std::string& name : ChoiceNames(field))
-        {
-            const std::string id = Identifier(name);
-            if (id.empty() || !std::isalpha(static_cast<unsigned char>(id[0])))
-                return {};
-            names.push_back(id);
-        }
-        return names;
+        const std::string id = Identifier(name);
+        if (id.empty())
+            return {};
+        if (!std::isalpha(static_cast<unsigned char>(id[0])))
+            return {};
+        names.push_back(id);
     }
+    return names;
+}
 
     const std::vector<EngineComponentType>& EngineComponentTypes()
     {
