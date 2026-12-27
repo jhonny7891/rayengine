@@ -287,116 +287,120 @@ namespace ray
             && m_pdfDownPipeline;
     }
 
-    void SkyPass::Update(nvrhi::ICommandList* commandList, const shader::SkyPassConstants& constants, const SurfaceBlock& engine,
-        const SurfaceBlock* material, nvrhi::IDescriptorTable* textures)
+void SkyPass::Update(nvrhi::ICommandList* commandList, const shader::SkyPassConstants& constants, const SurfaceBlock& engine,
+    const SurfaceBlock* material, nvrhi::IDescriptorTable* textures)
+{
+    const SkyRedraw redraw = DecideSkyRedraw(constants, m_environmentValid ? &m_last : nullptr, m_tablesValid ? &m_tablesAtmosphere : nullptr);
+    if (!redraw.anything)
+        return;
+    m_last = constants;
+    m_environmentValid = true;
+    ++m_version;
+    const bool wasSunLit = m_sunLit;
+    m_sunLit = redraw.sunLit;
+    const bool m_lit = redraw.lit && m_transmittancePipeline && m_multiScatteringPipeline && m_environmentPipeline && m_cloudsPipeline
+        && m_pdfBasePipeline && m_pdfDownPipeline && m_averagePipeline;
+    if (!m_lit)
     {
-        const SkyRedraw redraw = DecideSkyRedraw(constants, m_environmentValid ? &m_last : nullptr, m_tablesValid ? &m_tablesAtmosphere : nullptr);
-        if (!redraw.anything)
-            return;
-        m_last = constants;
-        m_environmentValid = true;
-        ++m_version;
-        const bool wasSunLit = m_sunLit;
-        m_sunLit = redraw.sunLit;
-        m_lit = redraw.lit && m_transmittancePipeline && m_multiScatteringPipeline && m_environmentPipeline && m_cloudsPipeline
-            && m_pdfBasePipeline && m_pdfDownPipeline && m_averagePipeline;
-        if (!m_lit)
-        {
-            commandList->clearTextureFloat(m_environment, nvrhi::AllSubresources, nvrhi::Color(0.f));   // no sun: a black sky
-            commandList->clearTextureFloat(m_clearSky, nvrhi::AllSubresources, nvrhi::Color(0.f));
-            // (Read through the bindless table by the passes after, which nvrhi doesn't track: back to
-            // a readable state now, not at the end of the command list.)
-            commandList->setTextureState(m_clearSky, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-            commandList->commitBarriers();
-            m_clearSkyValid = false;
-            commandList->clearTextureFloat(m_pdf, nvrhi::AllSubresources, nvrhi::Color(0.f));
-            commandList->clearTextureFloat(m_average, nvrhi::AllSubresources, nvrhi::Color(0.f));
-            return;
-        }
-        commandList->writeBuffer(m_constants, &constants, sizeof(constants));
-        {
-            // The engine's block as the scene's passes have it: the time (the clouds drift with it; a Sky
-            // shader has its own, SkyInput.time), the clouds and their shader's values.
-            commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
-            const SurfaceBlock noEffect = NoSurfaceEffectBlock();   // (the Surface Effect's block's place: nothing here reads it)
-            commandList->writeBuffer(m_properties, &noEffect, sizeof(noEffect), kSurfaceEffectOffset);
-            const SurfaceBlock none = {};
-            commandList->writeBuffer(m_properties, material ? material : &none, sizeof(SurfaceBlock), kSkyBlockOffset);
-            commandList->writeBuffer(m_properties, &m_computeBlock, sizeof(m_computeBlock), kComputeBlockOffset);
-        }
-        static_assert(ATMOSPHERE_GROUP_SIZE == SKY_GROUP_SIZE, "one group size for every sky pass");
-        auto run = [&](nvrhi::IComputePipeline* pipeline, nvrhi::IBindingSet* set, uint32_t width, uint32_t height) {
-            nvrhi::ComputeState state;
-            state.pipeline = pipeline;
-            state.bindings = { set, textures };
-            commandList->setComputeState(state);
-            commandList->dispatch((width + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE, (height + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE);
-        };
-        if (redraw.sunLit && (redraw.tables || !m_tablesValid || !wasSunLit))   // (the sun back: everything again, it's cheap)
-        {
-            run(m_transmittancePipeline, m_transmittanceSet, ATMOSPHERE_TRANSMITTANCE_WIDTH, ATMOSPHERE_TRANSMITTANCE_HEIGHT);
-            run(m_multiScatteringPipeline, m_multiScatteringSet, ATMOSPHERE_MULTISCATTER_SIZE, ATMOSPHERE_MULTISCATTER_SIZE);
-            m_tablesAtmosphere = constants.atmosphere;
-            m_tablesValid = true;
-        }
-        // The sky without clouds only when the sky changed: drifting clouds alone (every frame) put
-        // themselves in front of the same sky again.
-        if (!m_clearSkyValid || redraw.tables || std::memcmp(&constants, &m_clearSkyFor, offsetof(shader::SkyPassConstants, cloudShader)) != 0)
-        {
-            run(m_environmentPipeline, m_environmentSet, SKY_ENVIRONMENT_WIDTH, SKY_ENVIRONMENT_HEIGHT);
-            m_clearSkyFor = constants;
-            m_clearSkyValid = true;
-        }
-        run(m_cloudsPipeline, m_cloudsSet, SKY_ENVIRONMENT_WIDTH, SKY_ENVIRONMENT_HEIGHT);   // (the clouds in front: K4a)
-        // Its average (one group), then where it is bright: the table, then each halving down to one cell.
-        {
-            nvrhi::ComputeState state;
-            state.pipeline = m_averagePipeline;
-            state.bindings = { m_averageSet, textures };
-            commandList->setComputeState(state);
-            commandList->dispatch(1, 1);
-        }
-        run(m_pdfBasePipeline, m_pdfSets[0], SKY_PDF_SIZE, SKY_PDF_SIZE);
-        for (uint32_t level = 1; level < SKY_PDF_MIPS; ++level)
-        {
-            const uint32_t size = std::max(uint32_t(SKY_PDF_SIZE) >> level, 1u);
-            run(m_pdfDownPipeline, m_pdfSets[level], size, size);
-        }
-    }
-
-    void SkyPass::UpdateCloudShadows(nvrhi::ICommandList* commandList, const SurfaceBlock& engine, bool moving, nvrhi::IDescriptorTable* textures)
-    {
-        shader::EngineBlock clouds;
-        std::memcpy(&clouds, engine.data(), sizeof(clouds));
-        if (clouds.cloudShader == CLOUD_SHADER_NONE || !(clouds.cloudShadows > 0.f) || clouds.cloudShadowTexture < 0 || !m_cloudShadowPipeline)
-            return;
-        // Still clouds: only when something about them (or where the map lies) changed.
-        // (The clouds' own words and their shader's block: not the sea's after them, which change every
-        // frame while there is one.)
-        const size_t from = offsetof(shader::EngineBlock, cloudShader) / 4, to = offsetof(shader::EngineBlock, oceanCascades) / 4;
-        const size_t block = CLOUD_BLOCK_OFFSET / 4;
-        const size_t volume = offsetof(shader::EngineBlock, cloudThickness) / 4;   // (the slab and the panorama: K4b-2)
-        const bool same = m_cloudShadowValid && std::equal(engine.begin() + from, engine.begin() + to, m_cloudShadowFor.begin() + from)
-            && std::equal(engine.begin() + volume, engine.begin() + block, m_cloudShadowFor.begin() + volume)
-            && std::equal(engine.begin() + block, engine.end(), m_cloudShadowFor.begin() + block)
-            && (clouds.cloudThickness <= 0.f || all(m_last.sunDirection == m_cloudShadowSun));
-        if (!moving && same)
-            return;
-        m_cloudShadowFor = engine;
-        m_cloudShadowSun = m_last.sunDirection;
-        m_cloudShadowValid = true;
-        // (The constants as last drawn: a volatile buffer is written in each command list it's used in.)
-        commandList->writeBuffer(m_constants, &m_last, sizeof(m_last));
-        commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
-        nvrhi::ComputeState state;
-        state.pipeline = m_cloudShadowPipeline;
-        state.bindings = { m_cloudShadowSet, textures };
-        commandList->setComputeState(state);
-        commandList->dispatch((kCloudShadowSize + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE, (kCloudShadowSize + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE);
-        // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
-        commandList->setTextureState(m_cloudShadow, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+        commandList->clearTextureFloat(m_environment, nvrhi::AllSubresources, nvrhi::Color(0.f));   // no sun: a black sky
+        commandList->clearTextureFloat(m_clearSky, nvrhi::AllSubresources, nvrhi::Color(0.f));
+        // (Read through the bindless table by the passes after, which nvrhi doesn't track: back to
+        // a readable state now, not at the end of the command list.)
+        commandList->setTextureState(m_clearSky, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
         commandList->commitBarriers();
+        m_clearSkyValid = false;
+        commandList->clearTextureFloat(m_pdf, nvrhi::AllSubresources, nvrhi::Color(0.f));
+        commandList->clearTextureFloat(m_average, nvrhi::AllSubresources, nvrhi::Color(0.f));
+        return;
     }
+    commandList->writeBuffer(m_constants, &constants, sizeof(constants));
+    {
+        // The engine's block as the scene's passes have it: the time (the clouds drift with it; a Sky
+        // shader has its own, SkyInput.time), the clouds and their shader's values.
+        commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
+        const SurfaceBlock noEffect = NoSurfaceEffectBlock();   // (the Surface Effect's block's place: nothing here reads it)
+        commandList->writeBuffer(m_properties, &noEffect, sizeof(noEffect), kSurfaceEffectOffset);
+        const SurfaceBlock none = {};
+        commandList->writeBuffer(m_properties, material ? material : &none, sizeof(SurfaceBlock), kSkyBlockOffset);
+        commandList->writeBuffer(m_properties, &m_computeBlock, sizeof(m_computeBlock), kComputeBlockOffset);
+    }
+    static_assert(ATMOSPHERE_GROUP_SIZE == SKY_GROUP_SIZE, "one group size for every sky pass");
+    auto run = [&](nvrhi::IComputePipeline* pipeline, nvrhi::IBindingSet* set, uint32_t width, uint32_t height) {
+        nvrhi::ComputeState state;
+        state.pipeline = pipeline;
+        state.bindings = { set, textures };
+        commandList->setComputeState(state);
+        commandList->dispatch((width + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE, (height + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE);
+    };
+    if (redraw.sunLit && (redraw.tables || !m_tablesValid || !wasSunLit))   // (the sun back: everything again, it's cheap)
+    {
+        run(m_transmittancePipeline, m_transmittanceSet, ATMOSPHERE_TRANSMITTANCE_WIDTH, ATMOSPHERE_TRANSMITTANCE_HEIGHT);
+        run(m_multiScatteringPipeline, m_multiScatteringSet, ATMOSPHERE_MULTISCATTER_SIZE, ATMOSPHERE_MULTISCATTER_SIZE);
+        m_tablesAtmosphere = constants.atmosphere;
+        m_tablesValid = true;
+    }
+    // The sky without clouds only when the sky changed: drifting clouds alone (every frame) put
+    // themselves in front of the same sky again.
+    if (!m_clearSkyValid || redraw.tables || std::memcmp(&constants, &m_clearSkyFor, offsetof(shader::SkyPassConstants, cloudShader)) != 0)
+    {
+        run(m_environmentPipeline, m_environmentSet, SKY_ENVIRONMENT_WIDTH, SKY_ENVIRONMENT_HEIGHT);
+        m_clearSkyFor = constants;
+        m_clearSkyValid = true;
+    }
+    run(m_cloudsPipeline, m_cloudsSet, SKY_ENVIRONMENT_WIDTH, SKY_ENVIRONMENT_HEIGHT);   // (the clouds in front: K4a)
+    // Its average (one group), then where it is bright: the table, then each halving down to one cell.
+    {
+        nvrhi::ComputeState state;
+        state.pipeline = m_averagePipeline;
+        state.bindings = { m_averageSet, textures };
+        commandList->setComputeState(state);
+        commandList->dispatch(1, 1);
+    }
+    run(m_pdfBasePipeline, m_pdfSets[0], SKY_PDF_SIZE, SKY_PDF_SIZE);
+    for (uint32_t level = 1; level < SKY_PDF_MIPS; ++level)
+    {
+        const uint32_t size = std::max(uint32_t(SKY_PDF_SIZE) >> level, 1u);
+        run(m_pdfDownPipeline, m_pdfSets[level], size, size);
+    }
+}
+
+void SkyPass::UpdateCloudShadows(nvrhi::ICommandList* commandList, const SurfaceBlock& engine, bool moving, nvrhi::IDescriptorTable* textures)
+{
+    shader::EngineBlock clouds;
+    std::memcpy(&clouds, engine.data(), sizeof(clouds));
+    if (clouds.cloudShader == CLOUD_SHADER_NONE || !(clouds.cloudShadows > 0.f) || clouds.cloudShadowTexture < 0 || !m_cloudShadowPipeline)
+        return;
+
+    const size_t from = offsetof(shader::EngineBlock, cloudShader) / 4;
+    const size_t to = offsetof(shader::EngineBlock, oceanCascades) / 4;
+    const size_t block = CLOUD_BLOCK_OFFSET / 4;
+    const size_t volume = offsetof(shader::EngineBlock, cloudThickness) / 4;
+
+    const bool same = m_cloudShadowValid && 
+        std::equal(engine.begin() + from, engine.begin() + to, m_cloudShadowFor.begin() + from) &&
+        std::equal(engine.begin() + volume, engine.begin() + block, m_cloudShadowFor.begin() + volume) &&
+        std::equal(engine.begin() + block, engine.end(), m_cloudShadowFor.begin() + block) &&
+        (clouds.cloudThickness <= 0.f || all(m_last.sunDirection == m_cloudShadowSun));
+
+    if (!moving && same)
+        return;
+
+    m_cloudShadowFor = engine;
+    m_cloudShadowSun = m_last.sunDirection;
+    m_cloudShadowValid = true;
+
+    commandList->writeBuffer(m_constants, &m_last, sizeof(m_last));
+    commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
+
+    nvrhi::ComputeState state;
+    state.pipeline = m_cloudShadowPipeline;
+    state.bindings = { m_cloudShadowSet, textures };
+    commandList->setComputeState(state);
+    commandList->dispatch((kCloudShadowSize + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE, (kCloudShadowSize + SKY_GROUP_SIZE - 1) / SKY_GROUP_SIZE);
+
+    commandList->setTextureState(m_cloudShadow, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+    commandList->commitBarriers();
+}
 
     void SkyPass::MakeCloudNoise(nvrhi::ICommandList* commandList)
     {
@@ -607,37 +611,37 @@ namespace ray
         }
     }
 
-    void SkyPass::RecordCloudCover(nvrhi::ICommandList* commandList, const SurfaceBlock& engine, nvrhi::IDescriptorTable* textures)
+void SkyPass::RecordCloudCover(nvrhi::ICommandList* commandList, const SurfaceBlock& engine, nvrhi::IDescriptorTable* textures)
+{
+    if (m_coverMaking < 0 || !m_cloudCoverPipeline)
+        return;
+    const CloudCoverCopy& copy = m_coverCopies[m_coverMaking];
+    commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
+    struct
     {
-        if (m_coverMaking < 0 || !m_cloudCoverPipeline)
-            return;
-        const CloudCoverCopy& copy = m_coverCopies[m_coverMaking];
-        commandList->writeBuffer(m_properties, &engine, sizeof(engine), 0);
-        struct
-        {
-            donut::math::float2 centre;
-            float time;
-            uint32_t firstRow;
-        } constants = { copy.centre, copy.time, m_coverRow };
-        static_assert(sizeof(constants) == 16, "CloudCoverConstants: as sky/CloudCover.hlsl lays them out");
-        nvrhi::ComputeState state;
-        state.pipeline = m_cloudCoverPipeline;
-        state.bindings = { m_cloudCoverSets[m_coverMaking], textures };
-        commandList->setComputeState(state);
-        commandList->setPushConstants(&constants, sizeof(constants));
-        commandList->dispatch(CLOUD_COVER_SIZE / 8, CLOUD_COVER_ROWS / 8);
-        // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
-        commandList->setTextureState(m_cloudCover[m_coverMaking], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-        commandList->commitBarriers();
-        m_coverRow += CLOUD_COVER_ROWS;
-        if (m_coverRow >= CLOUD_COVER_SIZE)
-        {
-            // Finished: read from the next frame on.
-            m_coverCopies[m_coverMaking].made = true;
-            m_coverReady = m_coverMaking;
-            m_coverMaking = -1;
-        }
+        donut::math::float2 centre;
+        float time;
+        uint32_t firstRow;
+    } constants = { copy.centre, copy.time, m_coverRow };
+    static_assert(sizeof(constants) == 16, "CloudCoverConstants: as sky/CloudCover.hlsl lays them out");
+    nvrhi::ComputeState state;
+    state.pipeline = m_cloudCoverPipeline;
+    state.bindings = { m_cloudCoverSets[m_coverMaking], textures };
+    commandList->setComputeState(state);
+    commandList->setPushConstants(&constants, sizeof(constants));
+    commandList->dispatch(CLOUD_COVER_SIZE / 8, CLOUD_COVER_ROWS / 8);
+    // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
+    commandList->setTextureState(m_cloudCover[m_coverMaking], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+    commandList->commitBarriers();
+    m_coverRow += CLOUD_COVER_ROWS;
+    if (m_coverRow >= CLOUD_COVER_SIZE)
+    {
+        // Finished: read from the next frame on.
+        m_coverCopies[m_coverMaking].made = true;
+        m_coverReady = m_coverMaking;
+        m_coverMaking = -1;
     }
+}
 
     void SkyPass::TallyMemory(GpuMemoryTally& tally) const
     {
