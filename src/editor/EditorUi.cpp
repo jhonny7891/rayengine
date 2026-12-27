@@ -58,220 +58,235 @@ namespace ray
         }
     }
 
-    void Editor::DrawUiToolbar()
+void Editor::DrawUiToolbar()
+{
+    if (m_uiView)
+        ImGui::PushStyleColor(ImGuiCol_Button, kEditorAccentDim);
+    const bool pressed = ImGui::Button("UI");
+    if (m_uiView)
+        ImGui::PopStyleColor();
+    ImGui::SetItemTooltip("UI view (U): the game's Screens laid out for a screen shape, to arrange them. Click an element to select "
+                          "it, drag to move it (it snaps to its parent and its neighbours; hold Alt not to), drag its handles to "
+                          "resize it (Shift keeps its shape). U again to go back to the scene.");
+    if (pressed)
+        SetUiView(!m_uiView);
+    if (m_uiView)
     {
-        if (m_uiView)
-            ImGui::PushStyleColor(ImGuiCol_Button, kEditorAccentDim);
-        const bool pressed = ImGui::Button("UI");
-        if (m_uiView)
-            ImGui::PopStyleColor();
-        ImGui::SetItemTooltip("UI view (U): the game's Screens laid out for a screen shape, to arrange them. Click an element to select "
-                              "it, drag to move it (it snaps to its parent and its neighbours; hold Alt not to), drag its handles to "
-                              "resize it (Shift keeps its shape). U again to go back to the scene.");
-        if (pressed)
-            SetUiView(!m_uiView);
-        if (m_uiView)
-        {
-            ImGui::SameLine(0.f, 2.f * m_scale);
-            ImGui::SetNextItemWidth(ImGui::CalcTextSize("21:9 (ultrawide)").x + 30.f * m_scale);
-            if (ImGui::BeginCombo("##uiShape", kUiShapes[m_uiShape].name))
-            {
-                for (int i = 0; i < kUiShapeCount; ++i)
-                    if (ImGui::Selectable(kUiShapes[i].name, i == m_uiShape))
-                    {
-                        m_uiShape = i;
-                        SetUiView(true);
-                    }
-                ImGui::EndCombo();
-            }
-            ImGui::SetItemTooltip("The screen shape the UI is laid out for. Every shape is 1080 points tall: wider ones show more "
-                                  "across, and what's pinned to an edge keeps to it.");
-        }
         ImGui::SameLine(0.f, 2.f * m_scale);
+        const float comboWidth = ImGui::CalcTextSize("21:9 (ultrawide)").x + 30.f * m_scale;
+        ImGui::SetNextItemWidth(comboWidth);
+        if (ImGui::BeginCombo("##uiShape", kUiShapes[m_uiShape].name))
+        {
+            for (int i = 0; i < kUiShapeCount; ++i)
+                if (ImGui::Selectable(kUiShapes[i].name, i == m_uiShape))
+                {
+                    m_uiShape = i;
+                    SetUiView(true);
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("The screen shape the UI is laid out for. Every shape is 1080 points tall: wider ones show more "
+                              "across, and what's pinned to an edge keeps to it.");
     }
+    ImGui::SameLine(0.f, 2.f * m_scale);
+}
 
-    void Editor::DrawUiCreateItems()
-    {
-        if (!ImGui::BeginMenu("UI"))
-            return;
-        if (ImGui::MenuItem("Screen"))
-            CreateUiElement("Screen");
+void Editor::DrawUiCreateItems()
+{
+    if (!ImGui::BeginMenu("UI"))
+        return;
+
+    if (ImGui::MenuItem("Screen")) {
+        CreateUiElement("Screen");
         ImGui::SetItemTooltip("The root of a UI (the HUD, a menu): what's under it with a Rect is laid out over the whole screen.");
-        if (ImGui::MenuItem("Panel"))
-            CreateUiElement("Panel");
+    }
+    if (ImGui::MenuItem("Panel")) {
+        CreateUiElement("Panel");
         ImGui::SetItemTooltip("A rectangle (rounded, bordered, shadowed if you like), under the selected UI element or Screen.");
-        if (ImGui::MenuItem("Image"))
-            CreateUiElement("Image");
+    }
+    if (ImGui::MenuItem("Image")) {
+        CreateUiElement("Image");
         ImGui::SetItemTooltip("A picture, under the selected UI element or Screen.");
-        if (ImGui::MenuItem("Text"))
-            CreateUiElement("Text");
-        ImGui::SetItemTooltip("Words, in any font, under the selected UI element or Screen: as big as its text (its Rect's size "
-                              "at Fit).");
-        ImGui::Separator();
-        if (ImGui::MenuItem("Button"))
-            CreateUiElement("Button");
+    }
+    if (ImGui::MenuItem("Text")) {
+        CreateUiElement("Text");
+        ImGui::SetItemTooltip("Words, in any font, under the selected UI element or Screen: as big as its text (its Rect's size at Fit).");
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Button")) {
+        CreateUiElement("Button");
         ImGui::SetItemTooltip("A button with its words on it, ready to click while playing; code reads button->Clicked().");
-        if (ImGui::MenuItem("Toggle"))
-            CreateUiElement("Toggle");
+    }
+    if (ImGui::MenuItem("Toggle")) {
+        CreateUiElement("Toggle");
         ImGui::SetItemTooltip("A tick box: clicking it flips its On; code reads toggle->on.");
-        if (ImGui::MenuItem("Slider"))
-            CreateUiElement("Slider");
+    }
+    if (ImGui::MenuItem("Slider")) {
+        CreateUiElement("Slider");
         ImGui::SetItemTooltip("A value dragged along a track; code reads slider->value.");
-        if (ImGui::MenuItem("Progress Bar"))
-            CreateUiElement("ProgressBar");
+    }
+    if (ImGui::MenuItem("Progress Bar")) {
+        CreateUiElement("ProgressBar");
         ImGui::SetItemTooltip("How full something is (health, loading): code sets bar->value, 0 to 1.");
-        if (ImGui::MenuItem("Text Field"))
-            CreateUiElement("TextField");
+    }
+    if (ImGui::MenuItem("Text Field")) {
+        CreateUiElement("TextField");
         ImGui::SetItemTooltip("A line the player types into (a name, a search): code reads field->text, and Submitted() when Enter was pressed.");
-        if (ImGui::MenuItem("Scroll View"))
-            CreateUiElement("ScrollView");
-        ImGui::SetItemTooltip("A box whose contents scroll: put elements under it (it stacks them in a column); what doesn't fit is "
-                              "reached with the wheel, its bar, the right stick or Page Up and Down.");
-        if (ImGui::MenuItem("List"))
-            CreateUiElement("UiList");
-        ImGui::SetItemTooltip("A Scroll View for a long list: give it a Row Prefab; while playing only the rows in view are made, and "
-                              "the game's code sets how many items there are and fills each row in.");
-        ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem("Scroll View")) {
+        CreateUiElement("ScrollView");
+        ImGui::SetItemTooltip("A box whose contents scroll: put elements under it (it stacks them in a column); what doesn't fit is reached with the wheel, its bar, the right stick or Page Up and Down.");
+    }
+    if (ImGui::MenuItem("List")) {
+        CreateUiElement("UiList");
+        ImGui::SetItemTooltip("A Scroll View for a long list: give it a Row Prefab; while playing only the rows in view are made, and the game's code sets how many items there are and fills each row in.");
     }
 
-    void Editor::CreateUiElement(const std::string& type)
+    ImGui::EndMenu();
+}
+
+void Editor::CreateUiElement(const std::string& type)
+{
+    if (!m_scene)
+        return;
+    SceneDocument& document = m_scene->Document();
+    if (type == "Screen")
     {
-        if (!m_scene)
-            return;
-        SceneDocument& document = m_scene->Document();
-        if (type == "Screen")
-        {
-            CreateObject("Screen", "Screen");
-            return;
-        }
-        // Under the selected element or Screen; else the scene's first Screen; else a new Screen first.
-        std::string parent;
-        if (!m_scene->Selection().empty())
-            if (const flecs::entity selected = document.Find(m_scene->Selection().back()); HasUi(selected))
-                parent = m_scene->Selection().back();
-        if (parent.empty())
-        {
-            flecs::entity first;
-            m_viewer.World().World().each([&](flecs::entity entity, const Screen& screen) {
-                if (!first && screen.present && m_viewer.World().InCurrentStage(entity))
-                    first = entity;
-            });
-            if (first)
-                parent = document.AddressOf(first);
-        }
-        if (parent.empty())
-        {
-            CreateObject("Screen", "Screen");
-            if (m_scene->Selection().empty())
-                return;
+        CreateObject("Screen", "Screen");
+        return;
+    }
+    // Under the selected element or Screen; else the scene's first Screen; else a new Screen first.
+    std::string parent;
+    if (!m_scene->Selection().empty())
+        if (const flecs::entity selected = document.Find(m_scene->Selection().back()); HasUi(selected))
             parent = m_scene->Selection().back();
-        }
-        const bool image = type == "Image";
-        const bool text = type == "Text";
-        Json::Value rect(Json::objectValue);
-        rect["width"] = image ? 200.0 : 300.0;
-        rect["height"] = 200.0;
-        rect["pinX"] = "Centre";
-        rect["pinY"] = "Middle";
-        if (text)
-        {
-            // (As big as its words: they set its size.)
-            rect["widthSize"] = "Fit";
-            rect["heightSize"] = "Fit";
-        }
-        // The controls (U3a): one object each, ready to use: a Button its Panel, itself and its words
-        // on it; a Toggle a small rounded box; a Slider wide and tall enough to grab (it draws its
-        // own track); a Progress Bar an empty rounded bar.
-        const bool button = type == "Button", toggle = type == "Toggle", slider = type == "Slider", bar = type == "ProgressBar";
-        const bool list = type == "UiList";
-        const bool field = type == "TextField";
-        const bool scroll = type == "ScrollView" || list;
-        // (Their Panels and a Button's words as the starter Theme has them: scene/Theme.)
-        const Json::Value panel = UiCreatedPanel(button ? "Button" : toggle ? "Toggle" : bar ? "ProgressBar" : "");
-        if (button)
-            rect["width"] = 220.0, rect["height"] = 60.0;
-        else if (toggle)
-            rect["width"] = 32.0, rect["height"] = 32.0;
-        else if (slider)
-            rect["width"] = 300.0, rect["height"] = 28.0;
-        else if (bar)
-            rect["width"] = 300.0, rect["height"] = 16.0;
-        else if (field)
-            rect["width"] = 320.0, rect["height"] = 48.0, rect["paddingX"] = 12.0;
-        else if (scroll)
-        {
-            // (A column of whatever is put under it, each as wide as its inside, with room for its bar.)
-            rect["width"] = 400.0, rect["height"] = 300.0;
-            rect["stack"] = "Column", rect["cross"] = "Stretch";
-            rect["gap"] = 8.0, rect["paddingX"] = 16.0, rect["paddingY"] = 12.0;
-        }
-        const char* name = image ? "Image" : text ? "Text" : button ? "Button" : toggle ? "Toggle" : slider ? "Slider" : bar ? "Progress Bar" : field ? "Text Field" : list ? "List" : scroll ? "Scroll View" : "Panel";
-        auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), "UiRect", UniqueInstanceName(document, name),
-            parent);
-        command->SetFields(rect);
-        if (button || toggle || slider || bar)
-        {
-            if (!slider)
-                command->AlsoAdd("Panel", "Panel", panel);
-            command->AlsoAdd(button ? "Button" : toggle ? "Toggle" : slider ? "Slider" : "ProgressBar", name);
-            if (button)
-                command->AlsoAdd("Label", "Text", UiCreatedButtonWords());
-        }
-        else if (field)
-        {
-            // Its box, its Text (the font, size and colour of what is typed; middle of the box, one line)
-            // and the field itself.
-            Json::Value panel(Json::objectValue);
-            panel["cornerRadius"] = 6.0, panel["borderWidth"] = 1.0;
-            command->AlsoAdd("Panel", "Panel", panel);
-            Json::Value label(Json::objectValue);
-            label["text"] = "", label["size"] = 24.0, label["alignDown"] = "Middle", label["wrap"] = false;
-            command->AlsoAdd("Label", "Text", label);
-            Json::Value fields(Json::objectValue);
-            fields["placeholder"] = "Type here";
-            command->AlsoAdd("TextField", "Text Field", fields);
-        }
-        else if (scroll)
-        {
-            command->AlsoAdd("Panel", "Panel");
-            command->AlsoAdd("ScrollView", "Scroll View");
-            if (list)
-                command->AlsoAdd("UiList", "List");
-        }
-        else
-            command->AlsoAdd(image ? "UiImage" : text ? "Label" : "Panel", image ? "Image" : text ? "Text" : "Panel");
-        const CreateObjectCommand* created = command.get();
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() > before)
-        {
-            if (InPrefabMode())
-                BakePrefabEdits(true);
-            m_expanded.insert(parent);
-            m_hierarchyDirty = true;
-            m_scrollHierarchyToActive = true;
-            RevealInHierarchy(created->PlacedId());
-        }
-    }
-
-    void Editor::SetUiRectFields(flecs::entity element, const Json::Value& fields, uint64_t gesture)
+    if (parent.empty())
     {
-        SceneDocument& document = m_scene->Document();
-        const std::string address = document.AddressOf(element);
-        std::vector<OverrideCommand::Change> changes;
-        for (const std::string& field : fields.getMemberNames())
-        {
-            std::string componentId;
-            Json::Value prefabValue;
-            if (!FindField(element, "UiRect", field, componentId, prefabValue))
-                continue;
-            const Json::Value& value = fields[field];
-            const bool added = SceneDocument::AddedComponents(element).count(componentId) != 0;
-            changes.push_back({ address, componentId, field, added || value != prefabValue ? value : Json::Value() });
-        }
-        if (!changes.empty())
-            Execute(std::make_unique<OverrideCommand>(std::move(changes), "Rect", gesture));
+        flecs::entity first;
+        m_viewer.World().World().each([&](flecs::entity entity, const Screen& screen) {
+            if (!first && screen.present && m_viewer.World().InCurrentStage(entity))
+                first = entity;
+        });
+        if (first)
+            parent = document.AddressOf(first);
     }
+    if (parent.empty())
+    {
+        CreateObject("Screen", "Screen");
+        if (m_scene->Selection().empty())
+            return;
+        parent = m_scene->Selection().back();
+    }
+    const bool image = type == "Image";
+    const bool text = type == "Text";
+    Json::Value rect(Json::objectValue);
+    rect["width"] = image ? 200.0 : 300.0;
+    rect["height"] = 200.0;
+    rect["pinX"] = "Centre";
+    rect["pinY"] = "Middle";
+    if (text)
+    {
+        // (As big as its words: they set its size.)
+        rect["widthSize"] = "Fit";
+        rect["heightSize"] = "Fit";
+    }
+    // The controls (U3a): one object each, ready to use: a Button its Panel, itself and its words
+    // on it; a Toggle a small rounded box; a Slider wide and tall enough to grab (it draws its
+    // own track); a Progress Bar an empty rounded bar.
+    const bool button = type == "Button";
+    const bool toggle = type == "Toggle";
+    const bool slider = type == "Slider";
+    const bool bar = type == "ProgressBar";
+    const bool list = type == "UiList";
+    const bool field = type == "TextField";
+    const bool scroll = type == "ScrollView" || list;
+    // (Their Panels and a Button's words as the starter Theme has them: scene/Theme.)
+    const Json::Value panel = UiCreatedPanel(button ? "Button" : toggle ? "Toggle" : bar ? "ProgressBar" : "");
+    if (button)
+        rect["width"] = 220.0, rect["height"] = 60.0;
+    else if (toggle)
+        rect["width"] = 32.0, rect["height"] = 32.0;
+    else if (slider)
+        rect["width"] = 300.0, rect["height"] = 28.0;
+    else if (bar)
+        rect["width"] = 300.0, rect["height"] = 16.0;
+    else if (field)
+        rect["width"] = 320.0, rect["height"] = 48.0, rect["paddingX"] = 12.0;
+    else if (scroll)
+    {
+        // (A column of whatever is put under it, each as wide as its inside, with room for its bar.)
+        rect["width"] = 400.0, rect["height"] = 300.0;
+        rect["stack"] = "Column", rect["cross"] = "Stretch";
+        rect["gap"] = 8.0, rect["paddingX"] = 16.0, rect["paddingY"] = 12.0;
+    }
+    const char* name = image ? "Image" : text ? "Text" : button ? "Button" : toggle ? "Toggle" : slider ? "Slider" : bar ? "Progress Bar" : field ? "Text Field" : list ? "List" : scroll ? "Scroll View" : "Panel";
+    auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), "UiRect", UniqueInstanceName(document, name),
+        parent);
+    command->SetFields(rect);
+    if (button || toggle || slider || bar)
+    {
+        if (!slider)
+            command->AlsoAdd("Panel", "Panel", panel);
+        command->AlsoAdd(button ? "Button" : toggle ? "Toggle" : slider ? "Slider" : "ProgressBar", name);
+        if (button)
+            command->AlsoAdd("Label", "Text", UiCreatedButtonWords());
+    }
+    else if (field)
+    {
+        // Its box, its Text (the font, size and colour of what is typed; middle of the box, one line)
+        // and the field itself.
+        Json::Value panel(Json::objectValue);
+        panel["cornerRadius"] = 6.0, panel["borderWidth"] = 1.0;
+        command->AlsoAdd("Panel", "Panel", panel);
+        Json::Value label(Json::objectValue);
+        label["text"] = "", label["size"] = 24.0, label["alignDown"] = "Middle", label["wrap"] = false;
+        command->AlsoAdd("Label", "Text", label);
+        Json::Value fields(Json::objectValue);
+        fields["placeholder"] = "Type here";
+        command->AlsoAdd("TextField", "Text Field", fields);
+    }
+    else if (scroll)
+    {
+        command->AlsoAdd("Panel", "Panel");
+        command->AlsoAdd("ScrollView", "Scroll View");
+        if (list)
+            command->AlsoAdd("UiList", "List");
+    }
+    else
+        command->AlsoAdd(image ? "UiImage" : text ? "Label" : "Panel", image ? "Image" : text ? "Text" : "Panel");
+    const CreateObjectCommand* created = command.get();
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    if (m_history.UndoCount() > before)
+    {
+        if (InPrefabMode())
+            BakePrefabEdits(true);
+        m_expanded.insert(parent);
+        m_hierarchyDirty = true;
+        m_scrollHierarchyToActive = true;
+        RevealInHierarchy(created->PlacedId());
+    }
+}
+
+void Editor::SetUiRectFields(flecs::entity element, const Json::Value& fields, uint64_t gesture)
+{
+    SceneDocument& document = m_scene->Document();
+    const std::string address = document.AddressOf(element);
+    std::vector<OverrideCommand::Change> changes;
+    const auto& fieldNames = fields.getMemberNames();
+    for (const std::string& field : fieldNames)
+    {
+        std::string componentId;
+        Json::Value prefabValue;
+        if (!FindField(element, "UiRect", field, componentId, prefabValue))
+            continue;
+        const Json::Value& value = fields[field];
+        const bool added = SceneDocument::AddedComponents(element).count(componentId) != 0;
+        changes.push_back({ address, componentId, field, added || value != prefabValue ? value : Json::Value() });
+    }
+    if (!changes.empty())
+        Execute(std::make_unique<OverrideCommand>(std::move(changes), "Rect", gesture));
+}
 
     void Editor::DrawUiView(const ImVec2& origin, const ImVec2& size)
     {
