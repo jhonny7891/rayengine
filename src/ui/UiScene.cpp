@@ -96,49 +96,51 @@ namespace ray
             return text.fonts->Get(key, id);
         }
 
-        void AddChildren(const SceneDocument& document, flecs::entity entity, uint32_t index, Tree& tree, const UiTextureSize& textureSize,
-            const UiTextContext& text, int depth)
+void AddChildren(const SceneDocument& document, flecs::entity entity, uint32_t index, Tree& tree, const UiTextureSize& textureSize,
+    const UiTextContext& text, int depth)
+{
+    if (depth > 64)
+        return;
+    for (flecs::entity child : Children(document, entity, tree))
+    {
+        if (child.has<Inactive>())
+            continue;
+        const UiRect* rect = child.try_get<UiRect>();
+        if (!rect || !rect->present)
+            continue;
+        UiElement element = ElementFrom(*rect);
+        if (const UiImage* image = child.try_get<UiImage>(); image && image->present && !image->texture.empty() && textureSize)
         {
-            if (depth > 64)
-                return;
-            for (flecs::entity child : Children(document, entity, tree))
+            uint32_t w = 0, h = 0;
+            if (textureSize(image->texture, w, h))
             {
-                const UiRect* rect = child.try_get<UiRect>();
-                if (!rect || !rect->present || child.has<Inactive>())
-                    continue;   // (not an element, or switched off: nor anything under it)
-                UiElement element = ElementFrom(*rect);
-                if (const UiImage* image = child.try_get<UiImage>(); image && image->present && !image->texture.empty() && textureSize)
-                {
-                    uint32_t w = 0, h = 0;
-                    if (textureSize(image->texture, w, h))
-                    {
-                        element.contentWidth = float(w);   // (a point a pixel)
-                        element.contentHeight = float(h);
-                    }
-                }
-                if (const Label* label = child.try_get<Label>(); label && label->present)
-                {
-                    uint32_t id = 0;
-                    if (const UiFont* font = FontFor(text, *label, id))
-                    {
-                        UiFonts* fonts = text.fonts;
-                        const std::string words = label->text;
-                        const float size = label->size, spacing = label->lineSpacing;
-                        const bool wrap = label->wrap;
-                        element.measureContent = [fonts, font, id, words, size, spacing, wrap](float available, float& w, float& h) {
-                            const UiTextLayout& laid = fonts->Layout(id, *font, words, size, spacing, wrap ? available : 0.f).layout;
-                            w = std::ceil(laid.width);
-                            h = std::ceil(laid.height);
-                        };
-                    }
-                }
-                tree.elements.push_back(std::move(element));
-                tree.entities.push_back(child);
-                const uint32_t at = uint32_t(tree.elements.size() - 1);
-                tree.elements[index].children.push_back(at);
-                AddChildren(document, child, at, tree, textureSize, text, depth + 1);
+                element.contentWidth = float(w);
+                element.contentHeight = float(h);
             }
         }
+        if (const Label* label = child.try_get<Label>(); label && label->present)
+        {
+            uint32_t id = 0;
+            if (const UiFont* font = FontFor(text, *label, id))
+            {
+                UiFonts* fonts = text.fonts;
+                const std::string words = label->text;
+                const float size = label->size, spacing = label->lineSpacing;
+                const bool wrap = label->wrap;
+                element.measureContent = [fonts, font, id, words, size, spacing, wrap](float available, float& w, float& h) {
+                    const UiTextLayout& laid = fonts->Layout(id, *font, words, size, spacing, wrap ? available : 0.f).layout;
+                    w = std::ceil(laid.width);
+                    h = std::ceil(laid.height);
+                };
+            }
+        }
+        tree.elements.push_back(std::move(element));
+        tree.entities.push_back(child);
+        const uint32_t at = uint32_t(tree.elements.size() - 1);
+        tree.elements[index].children.push_back(at);
+        AddChildren(document, child, at, tree, textureSize, text, depth + 1);
+    }
+}
 
         void SetColour(float (&out)[4], const donut::math::float3& linear, float opacity)
         {
@@ -159,26 +161,27 @@ namespace ray
 
         // The size a Text is drawn at in its box `b` (points): its Size, or with Shrink to Fit the biggest
         // that fits, not below its Smallest Size (halving the gap: a dozen layouts, each remembered).
-        float FittedSize(UiFonts& fonts, uint32_t fontId, const UiFont& font, const Label& label, const UiBox& b)
-        {
-            const float width = label.wrap ? b.width : 0.f;
-            auto fits = [&](float size) {
-                const UiTextLayout& laid = fonts.Layout(fontId, font, label.text, size, label.lineSpacing, width).layout;
-                return laid.width <= b.width + 0.5f && laid.height <= b.height + 0.5f;
-            };
-            const float most = label.size;
-            if (!label.shrinkToFit || fits(most))
-                return most;
-            float lo = std::min(label.minSize, most), hi = most;
-            if (!fits(lo))
-                return lo;
-            for (int i = 0; i < 12 && hi - lo > 0.25f; ++i)
-            {
-                const float mid = 0.5f * (lo + hi);
-                (fits(mid) ? lo : hi) = mid;
-            }
-            return std::floor(lo * 4.f) / 4.f;   // (quarter points: the same few sizes, frame after frame)
-        }
+float FittedSize(UiFonts& fonts, uint32_t fontId, const UiFont& font, const Label& label, const UiBox& b)
+{
+    const float width = label.wrap ? b.width : 0.f;
+    auto fits = [&](float size) {
+        const UiTextLayout& laid = fonts.Layout(fontId, font, label.text, size, label.lineSpacing, width).layout;
+        return laid.width <= b.width + 0.5f && laid.height <= b.height + 0.5f;
+    };
+    const float most = label.size;
+    if (!label.shrinkToFit || fits(most))
+        return most;
+    float lo = std::min(label.minSize, most), hi = most;
+    if (!fits(lo))
+        return lo;
+    const float half = 0.5f; // Hoist invariant calculation
+    for (int i = 0; i < 12 && hi - lo > 0.25f; ++i)
+    {
+        const float mid = half * (lo + hi);
+        (fits(mid) ? lo : hi) = mid;
+    }
+    return std::floor(lo * 4.f) / 4.f;   // (quarter points: the same few sizes, frame after frame)
+}
 
         // A Text's letters, laid out in its box `b` (points), as quads on the font sheet: each line
         // aligned across the box, the whole text down it; each letter in its marks' style (bold pushed
@@ -296,48 +299,48 @@ namespace ray
             return t * t * (3.f - 2.f * t);
         }
 
-        ControlLook LookOf(flecs::entity entity)
+ControlLook LookOf(flecs::entity entity)
+{
+    ControlLook look;
+    // How hovered, pressed and focused it looks, eased between them (U4a: UiInteraction moves the
+    // amounts; none while editing, so the plain look).
+    const UiControlState* state = entity.try_get<UiControlState>();
+    const float hovered = state ? Smooth(state->hoverAmount) : 0.f, held = state ? Smooth(state->pressAmount) : 0.f;
+    look.ring = state ? Smooth(state->focusAmount) : 0.f;
+    if (const Toggle* t = entity.try_get<Toggle>(); t && t->present)
+        look.mark = state && state->eased ? Smooth(state->onAmount) : (t->on ? 1.f : 0.f);
+    if (const Button* b = entity.try_get<Button>(); b && b->present)
+    {
+        if (!b->interactable)
+            look.opacity = b->disabledOpacity;
+        else
         {
-            ControlLook look;
-            // How hovered, pressed and focused it looks, eased between them (U4a: UiInteraction moves the
-            // amounts; none while editing, so the plain look).
-            const UiControlState* state = entity.try_get<UiControlState>();
-            const float hovered = state ? Smooth(state->hoverAmount) : 0.f, held = state ? Smooth(state->pressAmount) : 0.f;
-            look.ring = state ? Smooth(state->focusAmount) : 0.f;
-            if (const Toggle* t = entity.try_get<Toggle>(); t && t->present)
-                look.mark = state && state->eased ? Smooth(state->onAmount) : (t->on ? 1.f : 0.f);
-            if (const Button* b = entity.try_get<Button>(); b && b->present)
-            {
-                if (!b->interactable)
-                    look.opacity = b->disabledOpacity;
-                else
-                {
-                    look.lighten = b->hoverLighten * hovered * (1.f - held);
-                    look.darken = b->pressDarken * held;
-                    look.scale = 1.f + (b->pressScale - 1.f) * held;
-                }
-                return look;
-            }
-            // (A Text Field: a little lighter under the pointer; faded when it can't be typed into, in AddField.)
-            if (const UiTextField* f = entity.try_get<UiTextField>(); f && f->present)
-            {
-                if (f->interactable)
-                    look.lighten = 0.06f * hovered;
-                return look;
-            }
-            // (A Toggle's and a Slider's: as a Button's by default.)
-            const Toggle* t = entity.try_get<Toggle>();
-            const Slider* s = entity.try_get<Slider>();
-            if ((t && t->present) || (s && s->present))
-            {
-                const bool interactable = t && t->present ? t->interactable : s->interactable;
-                if (!interactable)
-                    look.opacity = 0.4f;
-                else
-                    look.lighten = 0.12f * hovered * (1.f - held), look.darken = 0.2f * held;
-            }
-            return look;
+            look.lighten = b->hoverLighten * hovered * (1.f - held);
+            look.darken = b->pressDarken * held;
+            look.scale = 1.f + (b->pressScale - 1.f) * held;
         }
+        return look;
+    }
+    // (A Text Field: a little lighter under the pointer; faded when it can't be typed into, in AddField.)
+    if (const UiTextField* f = entity.try_get<UiTextField>(); f && f->present)
+    {
+        if (f->interactable)
+            look.lighten = 0.06f * hovered;
+        return look;
+    }
+    // (A Toggle's and a Slider's: as a Button's by default.)
+    const Toggle* t = entity.try_get<Toggle>();
+    const Slider* s = entity.try_get<Slider>();
+    if ((t && t->present) || (s && s->present))
+    {
+        const bool interactable = t && t->present ? t->interactable : s->interactable;
+        if (!interactable)
+            look.opacity = 0.4f;
+        else
+            look.lighten = 0.12f * hovered * (1.f - held), look.darken = 0.2f * held;
+    }
+    return look;
+}
 
         void Shade(float (&colour)[4], const ControlLook& look)
         {
@@ -357,71 +360,74 @@ namespace ray
         }
 
         // A Progress Bar's and a Slider's fill (over the element's Panel, its track).
-        void AddFills(UiDrawList& out, flecs::entity entity, float x0, float y0, float x1, float y1, float radius, float pixelsPerPoint,
-            const ControlLook& look)
+void AddFills(UiDrawList& out, flecs::entity entity, float x0, float y0, float x1, float y1, float radius, float pixelsPerPoint,
+    const ControlLook& look)
+{
+    if (const ProgressBar* bar = entity.try_get<ProgressBar>(); bar && bar->present)
+    {
+        const float v = std::clamp(std::isfinite(bar->value) ? bar->value : 0.f, 0.f, 1.f);
+        if (v > 0.f)
         {
-            if (const ProgressBar* bar = entity.try_get<ProgressBar>(); bar && bar->present)
+            float a = x0, b = y0, c = x1, d = y1;
+            switch (bar->direction)
             {
-                const float v = std::clamp(std::isfinite(bar->value) ? bar->value : 0.f, 0.f, 1.f);
-                if (v > 0.f)
-                {
-                    float a = x0, b = y0, c = x1, d = y1;
-                    switch (bar->direction)
-                    {
-                    case 1: a = x1 - (x1 - x0) * v; break;   // right to left
-                    case 2: b = y1 - (y1 - y0) * v; break;   // bottom to top
-                    case 3: d = y0 + (y1 - y0) * v; break;   // top to bottom
-                    default: c = x0 + (x1 - x0) * v; break;  // left to right
-                    }
-                    out.quads.push_back(Filled(a, b, c, d, bar->fillColour, 1.f, radius, entity.id()));
-                }
+            case 1: a = x1 - (x1 - x0) * v; break;   // right to left
+            case 2: b = y1 - (y1 - y0) * v; break;   // bottom to top
+            case 3: d = y0 + (y1 - y0) * v; break;   // top to bottom
+            default: c = x0 + (x1 - x0) * v; break;  // left to right
             }
-            if (const Slider* slider = entity.try_get<Slider>(); slider && slider->present)
+            out.quads.push_back(Filled(a, b, c, d, bar->fillColour, 1.f, radius, entity.id()));
+        }
+    }
+    if (const Slider* slider = entity.try_get<Slider>(); slider && slider->present)
+    {
+        const float range = slider->maximum - slider->minimum;
+        const float v = range != 0.f ? std::clamp((slider->value - slider->minimum) / range, 0.f, 1.f) : 0.f;
+        const float handle = std::max(slider->handleSize, 0.f) * pixelsPerPoint;
+        const float at = x0 + handle * 0.5f + (x1 - x0 - handle) * v;   // (the handle's centre)
+        const float thick = std::clamp(slider->trackThickness * pixelsPerPoint, 0.f, y1 - y0);
+        const float cy = (y0 + y1) * 0.5f;
+        if (thick > 0.f)
+        {
+            out.quads.push_back(Filled(x0, cy - thick * 0.5f, x1, cy + thick * 0.5f, slider->trackColour, 1.f, thick * 0.5f, entity.id()));
+            Shade(out.quads.back().colour, look);
+            if (at > x0)
             {
-                const float range = slider->maximum - slider->minimum;
-                const float v = range != 0.f ? std::clamp((slider->value - slider->minimum) / range, 0.f, 1.f) : 0.f;
-                const float handle = std::max(slider->handleSize, 0.f) * pixelsPerPoint;
-                const float at = x0 + handle * 0.5f + (x1 - x0 - handle) * v;   // (the handle's centre)
-                const float thick = std::clamp(slider->trackThickness * pixelsPerPoint, 0.f, y1 - y0);
-                const float cy = (y0 + y1) * 0.5f;
-                if (thick > 0.f)
-                {
-                    out.quads.push_back(Filled(x0, cy - thick * 0.5f, x1, cy + thick * 0.5f, slider->trackColour, 1.f, thick * 0.5f, entity.id()));
-                    Shade(out.quads.back().colour, look);
-                    if (at > x0)
-                    {
-                        out.quads.push_back(Filled(x0, cy - thick * 0.5f, at, cy + thick * 0.5f, slider->fillColour, 1.f, thick * 0.5f, entity.id()));
-                        Shade(out.quads.back().colour, look);
-                    }
-                }
+                out.quads.push_back(Filled(x0, cy - thick * 0.5f, at, cy + thick * 0.5f, slider->fillColour, 1.f, thick * 0.5f, entity.id()));
+                Shade(out.quads.back().colour, look);
             }
         }
+    }
+}
 
         // A Toggle's mark and a Slider's handle (over the element's Image).
-        void AddMarks(UiDrawList& out, flecs::entity entity, float x0, float y0, float x1, float y1, float radius, float pixelsPerPoint,
-            const ControlLook& look)
-        {
-            if (const Toggle* toggle = entity.try_get<Toggle>(); toggle && toggle->present && look.mark > 0.f)
-            {
-                // Grows in from its centre as it comes on, and fades (U4a).
-                const float size = std::min(x1 - x0, y1 - y0);
-                const float inset = size * 0.22f + size * 0.28f * (1.f - look.mark);
-                out.quads.push_back(Filled(x0 + inset, y0 + inset, x1 - inset, y1 - inset, toggle->markColour, look.mark,
-                    std::max(radius - size * 0.11f, 0.f), entity.id()));
-            }
-            if (const Slider* slider = entity.try_get<Slider>(); slider && slider->present && slider->handleSize > 0.f)
-            {
-                const float range = slider->maximum - slider->minimum;
-                const float v = range != 0.f ? std::clamp((slider->value - slider->minimum) / range, 0.f, 1.f) : 0.f;
-                const float handle = slider->handleSize * pixelsPerPoint;
-                const float cx = x0 + handle * 0.5f + (x1 - x0 - handle) * v, cy = (y0 + y1) * 0.5f;
-                UiDrawQuad q = Filled(cx - handle * 0.5f, cy - handle * 0.5f, cx + handle * 0.5f, cy + handle * 0.5f, slider->handleColour, 1.f,
-                    handle * 0.5f, entity.id());
-                q.shadowSize = 2.f * pixelsPerPoint, q.shadowOffset = 1.f * pixelsPerPoint, q.shadowOpacity = 0.35f;
-                Shade(q.colour, look);
-                out.quads.push_back(q);
-            }
-        }
+void AddMarks(UiDrawList& out, flecs::entity entity, float x0, float y0, float x1, float y1, float radius, float pixelsPerPoint,
+    const ControlLook& look)
+{
+    const float width = x1 - x0;
+    const float height = y1 - y0;
+
+    if (const Toggle* toggle = entity.try_get<Toggle>(); toggle && toggle->present && look.mark > 0.f)
+    {
+        // Grows in from its centre as it comes on, and fades (U4a).
+        const float size = std::min(width, height);
+        const float inset = size * 0.22f + size * 0.28f * (1.f - look.mark);
+        out.quads.push_back(Filled(x0 + inset, y0 + inset, x1 - inset, y1 - inset, toggle->markColour, look.mark,
+            std::max(radius - size * 0.11f, 0.f), entity.id()));
+    }
+    if (const Slider* slider = entity.try_get<Slider>(); slider && slider->present && slider->handleSize > 0.f)
+    {
+        const float range = slider->maximum - slider->minimum;
+        const float v = range != 0.f ? std::clamp((slider->value - slider->minimum) / range, 0.f, 1.f) : 0.f;
+        const float handle = slider->handleSize * pixelsPerPoint;
+        const float cx = x0 + handle * 0.5f + (width - handle) * v, cy = (y0 + y1) * 0.5f;
+        UiDrawQuad q = Filled(cx - handle * 0.5f, cy - handle * 0.5f, cx + handle * 0.5f, cy + handle * 0.5f, slider->handleColour, 1.f,
+            handle * 0.5f, entity.id());
+        q.shadowSize = 2.f * pixelsPerPoint, q.shadowOffset = 1.f * pixelsPerPoint, q.shadowOpacity = 0.35f;
+        Shade(q.colour, look);
+        out.quads.push_back(q);
+    }
+}
 
         // Where an element's drawing goes, with what's above it applied: x' = scale x + offset, its
         // colours' opacity times `opacity`.
@@ -430,21 +436,25 @@ namespace ray
             float scale = 1.f, offsetX = 0.f, offsetY = 0.f, opacity = 1.f;
         };
 
-        void Place(UiDrawList& out, size_t first, const Placing& p)
-        {
-            if (p.scale == 1.f && p.offsetX == 0.f && p.offsetY == 0.f && p.opacity == 1.f)
-                return;
-            for (size_t i = first; i < out.quads.size(); ++i)
-            {
-                UiDrawQuad& q = out.quads[i];
-                q.x0 = q.x0 * p.scale + p.offsetX, q.x1 = q.x1 * p.scale + p.offsetX;
-                q.y0 = q.y0 * p.scale + p.offsetY, q.y1 = q.y1 * p.scale + p.offsetY;
-                q.baseline = q.baseline * p.scale + p.offsetY;
-                q.radius *= p.scale, q.border *= p.scale, q.shadowSize *= p.scale, q.shadowOffset *= p.scale;
-                q.pixelsPerTexel *= p.scale;
-                q.colour[3] *= p.opacity, q.borderColour[3] *= p.opacity, q.shadowOpacity *= p.opacity;
-            }
-        }
+void Place(UiDrawList& out, size_t first, const Placing& p)
+{
+    if (p.scale == 1.f && p.offsetX == 0.f && p.offsetY == 0.f && p.opacity == 1.f)
+        return;
+    
+    float scaledOffsetX = p.scale + p.offsetX;
+    float scaledOffsetY = p.scale + p.offsetY;
+    
+    for (size_t i = first; i < out.quads.size(); ++i)
+    {
+        UiDrawQuad& q = out.quads[i];
+        q.x0 = q.x0 * p.scale + p.offsetX, q.x1 = q.x1 * p.scale + p.offsetX;
+        q.y0 = q.y0 * p.scale + p.offsetY, q.y1 = q.y1 * p.scale + p.offsetY;
+        q.baseline = q.baseline * p.scale + p.offsetY;
+        q.radius *= p.scale, q.border *= p.scale, q.shadowSize *= p.scale, q.shadowOffset *= p.scale;
+        q.pixelsPerTexel *= p.scale;
+        q.colour[3] *= p.opacity, q.borderColour[3] *= p.opacity, q.shadowOpacity *= p.opacity;
+    }
+}
     }
 
     namespace
@@ -463,26 +473,26 @@ namespace ray
         };
 
         // The quads from `first` on cut to `cut`; the ones wholly outside it taken out.
-        void Cut(UiDrawList& out, size_t first, const Scrolled& cut)
-        {
-            if (!cut.clipped)
-                return;
-            size_t kept = first;
-            for (size_t i = first; i < out.quads.size(); ++i)
-            {
-                UiDrawQuad& q = out.quads[i];
-                const float reach = q.glyph ? std::abs(q.slant) * (q.y1 - q.y0) + 1.f
-                                            : (q.shadowOpacity > 0.f ? q.shadowSize + std::abs(q.shadowOffset) : 0.f) + 1.f;
-                if (q.x1 + reach <= cut.x0 || q.x0 - reach >= cut.x1 || q.y1 + reach <= cut.y0 || q.y0 - reach >= cut.y1)
-                    continue;
-                q.clipped = true;
-                q.clipX0 = cut.x0, q.clipY0 = cut.y0, q.clipX1 = cut.x1, q.clipY1 = cut.y1, q.clipRadius = cut.radius;
-                if (kept != i)
-                    out.quads[kept] = q;
-                ++kept;
-            }
-            out.quads.resize(kept);
-        }
+void Cut(UiDrawList& out, size_t first, const Scrolled& cut)
+{
+    if (!cut.clipped)
+        return;
+    size_t kept = first;
+    for (size_t i = first; i < out.quads.size(); ++i)
+    {
+        UiDrawQuad& q = out.quads[i];
+        const float reach = q.glyph ? std::abs(q.slant) * (q.y1 - q.y0) + 1.f
+                                    : (q.shadowOpacity > 0.f ? q.shadowSize + std::abs(q.shadowOffset) : 0.f) + 1.f;
+        if (q.x1 + reach <= cut.x0 || q.x0 - reach >= cut.x1 || q.y1 + reach <= cut.y0 || q.y0 - reach >= cut.y1)
+            continue;
+        q.clipped = true;
+        q.clipX0 = cut.x0, q.clipY0 = cut.y0, q.clipX1 = cut.x1, q.clipY1 = cut.y1, q.clipRadius = cut.radius;
+        if (kept != i)
+            out.quads[kept] = q;
+        ++kept;
+    }
+    out.quads.resize(kept);
+}
     }
 
     namespace
@@ -490,133 +500,145 @@ namespace ray
         // A Text Field (U6b): what it holds (or its placeholder, faint) in its Text's font, cut to its
         // box inside its padding; while it is typed into, the selection behind the letters and the
         // caret, the text moved left as far as keeps the caret in the box.
-        void AddField(UiDrawList& out, const UiTextContext& text, flecs::entity entity, const Label& label, const UiTextField& field,
-            const UiBox& b, float padX, float scale, const Scrolled& cut)
-        {
-            uint32_t fontId = 0;
-            const UiFont* font = text.fonts ? FontFor(text, label, fontId) : nullptr;
-            if (!font)
-            {
-                // No font to draw with: still a field, typed into at its end.
-                UiTextFieldDrawn plain;
-                plain.entity = entity.id();
-                plain.inner = { (b.x + padX) * scale, b.y * scale, std::max(b.width - 2.f * padX, 0.f) * scale, b.height * scale };
-                plain.places = { int(field.text.size()) };
-                plain.stops = { plain.inner.x };
-                out.fields.push_back(std::move(plain));
-                return;
-            }
-            const UiTextFieldState* state = entity.try_get<UiTextFieldState>();
-            const bool editing = state && state->editing;
-            const bool faint = field.text.empty();
-            Label shown = label;
-            shown.text = faint ? field.placeholder : field.text;
-            shown.wrap = false, shown.shrinkToFit = false, shown.align = 0;
-            if (faint)
-                shown.opacity *= 0.45f;
-            if (!field.interactable)
-                shown.opacity *= 0.4f;
-            const UiBox inner{ b.x + padX, b.y, std::max(b.width - 2.f * padX, 0.f), b.height };
-
-            // Where the caret sits before each character of what it holds, and after the last: the pen
-            // of the first letter at or after that byte (a ligature's inside snaps to its start).
-            UiTextFieldDrawn drawn;
-            drawn.entity = entity.id();
-            float endPen = 0.f, textHeight = shown.size;
-            std::vector<float> stops;
-            {
-                const UiFonts::Laid& laid = text.fonts->Layout(fontId, *font, field.text, shown.size, shown.lineSpacing, 0.f, true);
-                textHeight = laid.layout.height > 0.f ? laid.layout.height : shown.size * 1.2f;
-                for (const UiGlyphPlacement& g : laid.layout.glyphs)
-                    endPen = std::max(endPen, g.x - g.lead + g.advance);
-                for (int place = 0;; place = UiTextNext(field.text, place))
-                {
-                    float x = endPen;
-                    for (const UiGlyphPlacement& g : laid.layout.glyphs)
-                        if (int(g.at) >= place)
-                        {
-                            x = g.x - g.lead;
-                            break;
-                        }
-                    drawn.places.push_back(place);
-                    stops.push_back(x);
-                    if (place >= int(field.text.size()))
-                        break;
-                }
-            }
-            auto stopAt = [&](int place) {
-                for (size_t i = 0; i < drawn.places.size(); ++i)
-                    if (drawn.places[i] >= place)
-                        return stops[i];
-                return endPen;
-            };
-            float scroll = 0.f;
-            if (editing)
-            {
-                const float caret = stopAt(state->caret), room = std::max(inner.width - 2.f, 1.f);
-                scroll = state->scroll;
-                if (caret - scroll > room)
-                    scroll = caret - room;
-                if (caret - scroll < 0.f)
-                    scroll = caret;
-                scroll = std::clamp(scroll, 0.f, std::max(endPen - room, 0.f));
-                if (scroll != state->scroll)
-                    entity.ensure<UiTextFieldState>().scroll = scroll;   // (kept for the next frame)
-            }
-            const float down = shown.alignDown == 1 ? (b.height - textHeight) * 0.5f : shown.alignDown == 2 ? b.height - textHeight : 0.f;
-            const size_t first = out.quads.size();
-            if (editing && state->caret != state->anchor)
-            {
-                const float from = stopAt(std::min(state->caret, state->anchor)), to = stopAt(std::max(state->caret, state->anchor));
-                out.quads.push_back(Filled((inner.x - scroll + from) * scale, (b.y + down) * scale, (inner.x - scroll + to) * scale,
-                    (b.y + down + textHeight) * scale, field.selectionColour, 0.5f * shown.opacity, 0.f, entity.id()));
-            }
-            if (!shown.text.empty() && shown.opacity > 0.f)
-                AddText(out, text, shown, UiBox{ inner.x - scroll, b.y, std::max(inner.width, 1.f), b.height }, scale, entity.id(), true);
-            // The caret: shown for half a second after it moves, then blinking.
-            if (editing && (state->blink < 0.5f || std::fmod(state->blink, 1.f) < 0.5f))
-            {
-                const float x = std::round((inner.x - scroll + stopAt(state->caret)) * scale);
-                const float wide = std::max(std::round(1.5f * scale), 1.f);
-                out.quads.push_back(Filled(x, (b.y + down) * scale, x + wide, (b.y + down + textHeight) * scale, label.colour, label.opacity, 0.f,
-                    entity.id()));
-            }
-            // Cut to its box inside the padding (and to what already cuts it).
-            Scrolled within = cut;
-            const float x0 = inner.x * scale, x1 = (inner.x + inner.width) * scale, y0 = b.y * scale, y1 = (b.y + b.height) * scale;
-            within.x0 = cut.clipped ? std::max(cut.x0, x0) : x0, within.x1 = cut.clipped ? std::min(cut.x1, x1) : x1;
-            within.y0 = cut.clipped ? std::max(cut.y0, y0) : y0, within.y1 = cut.clipped ? std::min(cut.y1, y1) : y1;
-            within.clipped = true;
-            within.radius = 0.f;
-            Cut(out, first, within);
-            drawn.inner = { x0, y0, x1 - x0, y1 - y0 };
-            for (float stop : stops)
-                drawn.stops.push_back((inner.x - scroll + stop) * scale);
-            out.fields.push_back(std::move(drawn));
-        }
-    }
-
-    bool UiProject(const UiWorldView& view, const donut::math::float3& place, float aspect, float& u, float& v, float& depth)
+void AddField(UiDrawList& out, const UiTextContext& text, flecs::entity entity, const Label& label, const UiTextField& field,
+    const UiBox& b, float padX, float scale, const Scrolled& cut)
+{
+    uint32_t fontId = 0;
+    const UiFont* font = text.fonts ? FontFor(text, label, fontId) : nullptr;
+    if (!font)
     {
-        using namespace donut::math;
-        const float3 to = place - view.position;
-        depth = dot(to, view.forward);
-        const float x = dot(to, view.right), y = dot(to, view.up);
-        const float tanY = std::max(view.tanHalfFovY, 1e-4f), tanX = tanY * std::max(aspect, 1e-4f);
-        if (depth > 1e-4f)
-        {
-            u = 0.5f + 0.5f * x / (depth * tanX);
-            v = 0.5f - 0.5f * y / (depth * tanY);
-            return true;
-        }
-        // Behind (or beside) the camera: far out of the picture on the side to turn towards (straight
-        // behind: below), so a marker kept at the edge waits on that side.
-        const float length = std::sqrt(x * x + y * y);
-        const float dx = length > 1e-4f ? x / length : 0.f, dy = length > 1e-4f ? y / length : -1.f;
-        u = 0.5f + 1.0e4f * dx;
-        v = 0.5f - 1.0e4f * dy;
-        return false;
+        // No font to draw with: still a field, typed into at its end.
+        UiTextFieldDrawn plain;
+        plain.entity = entity.id();
+        plain.inner = { (b.x + padX) * scale, b.y * scale, std::max(b.width - 2.f * padX, 0.f) * scale, b.height * scale };
+        plain.places = { int(field.text.size()) };
+        plain.stops = { plain.inner.x };
+        out.fields.push_back(std::move(plain));
+        return;
     }
+    const UiTextFieldState* state = entity.try_get<UiTextFieldState>();
+    const bool editing = state && state->editing;
+    const bool faint = field.text.empty();
+    Label shown = label;
+    shown.text = faint ? field.placeholder : field.text;
+    shown.wrap = false, shown.shrinkToFit = false, shown.align = 0;
+    if (faint)
+        shown.opacity *= 0.45f;
+    if (!field.interactable)
+        shown.opacity *= 0.4f;
+    const UiBox inner{ b.x + padX, b.y, std::max(b.width - 2.f * padX, 0.f), b.height };
+
+    // Where the caret sits before each character of what it holds, and after the last: the pen
+    // of the first letter at or after that byte (a ligature's inside snaps to its start).
+    UiTextFieldDrawn drawn;
+    drawn.entity = entity.id();
+    float endPen = 0.f, textHeight = shown.size;
+    std::vector<float> stops;
+    stops.reserve(field.text.size() + 1);
+    {
+        const UiFonts::Laid& laid = text.fonts->Layout(fontId, *font, field.text, shown.size, shown.lineSpacing, 0.f, true);
+        textHeight = laid.layout.height > 0.f ? laid.layout.height : shown.size * 1.2f;
+        for (const UiGlyphPlacement& g : laid.layout.glyphs)
+            endPen = std::max(endPen, g.x - g.lead + g.advance);
+        for (int place = 0;; place = UiTextNext(field.text, place))
+        {
+            float x = endPen;
+            for (const UiGlyphPlacement& g : laid.layout.glyphs)
+                if (int(g.at) >= place)
+                {
+                    x = g.x - g.lead;
+                    break;
+                }
+            drawn.places.push_back(place);
+            stops.push_back(x);
+            if (place >= int(field.text.size()))
+                break;
+        }
+    }
+    auto stopAt = [&](int place) {
+        for (size_t i = 0; i < drawn.places.size(); ++i)
+            if (drawn.places[i] >= place)
+                return stops[i];
+        return endPen;
+    };
+    float scroll = 0.f;
+    if (editing)
+    {
+        const float caret = stopAt(state->caret);
+        const float room = std::max(inner.width - 2.f, 1.f);
+        scroll = state->scroll;
+        if (caret - scroll > room)
+            scroll = caret - room;
+        if (caret - scroll < 0.f)
+            scroll = caret;
+        scroll = std::clamp(scroll, 0.f, std::max(endPen - room, 0.f));
+        if (scroll != state->scroll)
+            entity.ensure<UiTextFieldState>().scroll = scroll;   // (kept for the next frame)
+    }
+    const float down = shown.alignDown == 1 ? (b.height - textHeight) * 0.5f : shown.alignDown == 2 ? b.height - textHeight : 0.f;
+    const size_t first = out.quads.size();
+    if (editing && state->caret != state->anchor)
+    {
+        const float from = stopAt(std::min(state->caret, state->anchor)), to = stopAt(std::max(state->caret, state->anchor));
+        out.quads.push_back(Filled((inner.x - scroll + from) * scale, (b.y + down) * scale, (inner.x - scroll + to) * scale,
+            (b.y + down + textHeight) * scale, field.selectionColour, 0.5f * shown.opacity, 0.f, entity.id()));
+    }
+    if (!shown.text.empty() && shown.opacity > 0.f)
+        AddText(out, text, shown, UiBox{ inner.x - scroll, b.y, std::max(inner.width, 1.f), b.height }, scale, entity.id(), true);
+    // The caret: shown for half a second after it moves, then blinking.
+    if (editing && (state->blink < 0.5f || std::fmod(state->blink, 1.f) < 0.5f))
+    {
+        const float x = std::round((inner.x - scroll + stopAt(state->caret)) * scale);
+        const float wide = std::max(std::round(1.5f * scale), 1.f);
+        out.quads.push_back(Filled(x, (b.y + down) * scale, x + wide, (b.y + down + textHeight) * scale, label.colour, label.opacity, 0.f,
+            entity.id()));
+    }
+    // Cut to its box inside the padding (and to what already cuts it).
+    Scrolled within = cut;
+    const float x0 = inner.x * scale, x1 = (inner.x + inner.width) * scale, y0 = b.y * scale, y1 = (b.y + b.height) * scale;
+    within.x0 = cut.clipped ? std::max(cut.x0, x0) : x0, within.x1 = cut.clipped ? std::min(cut.x1, x1) : x1;
+    within.y0 = cut.clipped ? std::max(cut.y0, y0) : y0, within.y1 = cut.clipped ? std::min(cut.y1, y1) : y1;
+    within.clipped = true;
+    within.radius = 0.f;
+    Cut(out, first, within);
+    drawn.inner = { x0, y0, x1 - x0, y1 - y0 };
+    for (float stop : stops)
+        drawn.stops.push_back((inner.x - scroll + stop) * scale);
+    out.fields.push_back(std::move(drawn));
+}
+    }
+
+bool UiProject(const UiWorldView& view, const donut::math::float3& place, float aspect, float& u, float& v, float& depth)
+{
+    using namespace donut::math;
+    const float3 to = place - view.position;
+    depth = dot(to, view.forward);
+    const float x = dot(to, view.right), y = dot(to, view.up);
+    const float tanY = std::max(view.tanHalfFovY, 1e-4f), tanX = tanY * std::max(aspect, 1e-4f);
+
+    if (depth > 1e-4f)
+    {
+        u = 0.5f + 0.5f * x / (depth * tanX);
+        v = 0.5f - 0.5f * y / (depth * tanY);
+        return true;
+    }
+
+    // Behind (or beside) the camera: far out of the picture on the side to turn towards (straight
+    // behind: below), so a marker kept at the edge waits on that side.
+    const float length = std::sqrt(x * x + y * y);
+    if (length > 1e-4f)
+    {
+        u = 0.5f + 1.0e4f * (x / length);
+        v = 0.5f - 1.0e4f * (y / length);
+    }
+    else
+    {
+        u = 0.5f + 1.0e4f * 0.f;
+        v = 0.5f - 1.0e4f * -1.f;
+    }
+
+    return false;
+}
 
     void CollectUi(const SceneDocument& document, SceneWorld& world, float pixelsWide, float pixelsTall, const UiTextureSize& textureSize,
         UiDrawList& out, const UiTextContext& text, const UiWorldView& worldView, const std::string* onTexture)
