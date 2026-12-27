@@ -210,42 +210,54 @@ namespace ray
         m_lightSet = nullptr;   // (made again with it)
     }
 
-    bool FogPass::CreatePipelines()
+bool FogPass::CreatePipelines()
+{
+    auto create = [&](const char* path, nvrhi::IBindingLayout* layout, const char* entry = "main") -> nvrhi::ComputePipelineHandle {
+        nvrhi::ShaderHandle shader = m_shaderFactory->CreateShader(path, entry, nullptr, nvrhi::ShaderType::Compute);
+        if (!shader)
+            return nullptr;
+        nvrhi::ComputePipelineDesc desc;
+        desc.CS = shader;
+        desc.bindingLayouts = { layout };
+        if (layout == m_lightLayout || layout == m_volumeLayout)
+            desc.bindingLayouts.push_back(m_bindlessLayout);   // (the scene's buffers and textures)
+        return m_device->createComputePipeline(desc);
+    };
+
+    m_lightPipeline = create("rayengine/fog/FogLight.hlsl", m_lightLayout);
+    if (!m_lightPipeline)
+        return false;
+
+    m_accumulatePipeline = create("rayengine/fog/FogAccumulate.hlsl", m_accumulateLayout);
+    if (!m_accumulatePipeline)
+        return false;
+
+    m_integratePipeline = create("rayengine/fog/FogIntegrate.hlsl", m_integrateLayout);
+    if (!m_integratePipeline)
+        return false;
+
+    m_volumePipeline = create("rayengine/fog/FogVolume.hlsl", m_volumeLayout);   // optional: without it a Fog's Shader does nothing
+    m_reducePipeline = create("rayengine/fog/FogSpikeReduce.hlsl", m_reduceLayout);   // optional: only the spikes view needs it
+    m_tileDepthPipeline = create("rayengine/fog/FogTileDepth.hlsl", m_tileDepthLayout);   // optional: without it every cell is lit
+    m_tileWidenPipeline = create("rayengine/fog/FogTileDepth.hlsl", m_tileDepthLayout, "Widen");   // (its second step)
+    if (!m_tileWidenPipeline)
+        m_tileDepthPipeline = nullptr;
+
+    m_particlePipeline = create("rayengine/fog/FogParticles.hlsl", m_particleLayout);   // optional: without it lit particles take the fog's light only where there's fog
+    m_smokePipeline = create("rayengine/fog/FogSmoke.hlsl", m_smokeLayout);   // optional: without it soft particles show nothing
+
+    if (nvrhi::ShaderHandle resolve = m_shaderFactory->CreateShader("rayengine/fog/FogSmoke.hlsl", "Resolve", nullptr, nvrhi::ShaderType::Compute))
     {
-        auto create = [&](const char* path, nvrhi::IBindingLayout* layout, const char* entry = "main") -> nvrhi::ComputePipelineHandle {
-            nvrhi::ShaderHandle shader = m_shaderFactory->CreateShader(path, entry, nullptr, nvrhi::ShaderType::Compute);
-            if (!shader)
-                return nullptr;
-            nvrhi::ComputePipelineDesc desc;
-            desc.CS = shader;
-            desc.bindingLayouts = { layout };
-            if (layout == m_lightLayout || layout == m_volumeLayout)
-                desc.bindingLayouts.push_back(m_bindlessLayout);   // (the scene's buffers and textures)
-            return m_device->createComputePipeline(desc);
-        };
-        m_lightPipeline = create("rayengine/fog/FogLight.hlsl", m_lightLayout);
-        m_accumulatePipeline = create("rayengine/fog/FogAccumulate.hlsl", m_accumulateLayout);
-        m_integratePipeline = create("rayengine/fog/FogIntegrate.hlsl", m_integrateLayout);
-        m_volumePipeline = create("rayengine/fog/FogVolume.hlsl", m_volumeLayout);   // optional: without it a Fog's Shader does nothing
-        m_reducePipeline = create("rayengine/fog/FogSpikeReduce.hlsl", m_reduceLayout);   // optional: only the spikes view needs it
-        m_tileDepthPipeline = create("rayengine/fog/FogTileDepth.hlsl", m_tileDepthLayout);   // optional: without it every cell is lit
-        m_tileWidenPipeline = create("rayengine/fog/FogTileDepth.hlsl", m_tileDepthLayout, "Widen");   // (its second step)
-        if (!m_tileWidenPipeline)
-            m_tileDepthPipeline = nullptr;
-        m_particlePipeline = create("rayengine/fog/FogParticles.hlsl", m_particleLayout);   // optional: without it lit particles take the fog's light only where there's fog
-        m_smokePipeline = create("rayengine/fog/FogSmoke.hlsl", m_smokeLayout);   // optional: without it soft particles show nothing
-        m_smokeResolvePipeline = nullptr;
-        if (nvrhi::ShaderHandle resolve = m_shaderFactory->CreateShader("rayengine/fog/FogSmoke.hlsl", "Resolve", nullptr, nvrhi::ShaderType::Compute))
-        {
-            nvrhi::ComputePipelineDesc desc;
-            desc.CS = resolve;
-            desc.bindingLayouts = { m_smokeLayout };
-            m_smokeResolvePipeline = m_device->createComputePipeline(desc);
-        }
-        if (!m_smokeResolvePipeline)
-            m_smokePipeline = nullptr;
-        return m_lightPipeline && m_accumulatePipeline && m_integratePipeline;
+        nvrhi::ComputePipelineDesc desc;
+        desc.CS = resolve;
+        desc.bindingLayouts = { m_smokeLayout };
+        m_smokeResolvePipeline = m_device->createComputePipeline(desc);
     }
+    if (!m_smokeResolvePipeline)
+        m_smokePipeline = nullptr;
+
+    return true;
+}
 
     FogPass::ShaderPipelines FogPass::PrepareShaderPipelines(donut::engine::ShaderFactory& factory) const
     {
@@ -261,16 +273,21 @@ namespace ray
         return { create("rayengine/fog/FogLight.hlsl", m_lightLayout), create("rayengine/fog/FogVolume.hlsl", m_volumeLayout) };
     }
 
-    void FogPass::ReloadShaders()
-    {
-        ShaderPipelines made = std::exchange(m_offered, {});
-        if (!made.light || !made.volume)
-            made = PrepareShaderPipelines(*m_shaderFactory);
-        if (made.light)
-            m_lightPipeline = made.light;
-        if (made.volume)
-            m_volumePipeline = made.volume;
-    }
+void FogPass::ReloadShaders()
+{
+    ShaderPipelines made = std::exchange(m_offered, {});
+    const bool noLight = !made.light;
+    const bool noVolume = !made.volume;
+    
+    if (noLight || noVolume)
+        made = PrepareShaderPipelines(*m_shaderFactory);
+    
+    if (made.light)
+        m_lightPipeline = made.light;
+    
+    if (made.volume)
+        m_volumePipeline = made.volume;
+}
 
     void FogPass::Resize(uint32_t width, uint32_t height)
     {
@@ -413,18 +430,22 @@ namespace ray
         m_lightSet = nullptr;   // (they bind it)
     }
 
-    void FogPass::ReleaseIdleSmoke(bool smokeThisFrame)
-    {
-        m_smokeIdle = smokeThisFrame ? 0u : m_smokeIdle + 1u;
-        if (!m_smoke || m_smokeIdle < kSmokeIdleFrames)
-            return;
-        // (The sets that bind it are made again with the stand-in; NVRHI frees it once the GPU is done.)
-        m_smoke = nullptr;
-        m_smokeVolume = nullptr;
-        m_smokeCells = 0;
-        m_smokeSet = nullptr;
-        m_lightSet = nullptr;
-    }
+void FogPass::ReleaseIdleSmoke(bool smokeThisFrame)
+{
+    if (!smokeThisFrame)
+        return;
+
+    m_smokeIdle = 0u;
+    if (!m_smoke || m_smokeIdle < kSmokeIdleFrames)
+        return;
+
+    // (The sets that bind it are made again with the stand-in; NVRHI frees it once the GPU is done.)
+    m_smoke = nullptr;
+    m_smokeVolume = nullptr;
+    m_smokeCells = 0;
+    m_smokeSet = nullptr;
+    m_lightSet = nullptr;
+}
 
     uint64_t FogPass::MemoryBytes() const
     {
@@ -432,54 +453,57 @@ namespace ray
         return uint64_t(m_grid.x) * m_grid.y * m_grid.z * (8 * 7 + 1 + (m_volumeShape ? 16 : 0)) + uint64_t(m_grid.x) * m_grid.y * 8 + smoke;   // seven grids of four 16-bit values, the particles' cells, the tile depths
     }
 
-    bool FogPass::FillSmoke(nvrhi::ICommandList* commandList, const Particles& particles, uint32_t frameIndex, Profiler* profiler)
+bool FogPass::FillSmoke(nvrhi::ICommandList* commandList, const Particles& particles, uint32_t frameIndex, Profiler* profiler)
+{
+    if (!m_smokePipeline || !m_smokeResolvePipeline || !particles.smoke || !particles.pool || !particles.chunks || particles.chunkCount == 0)
+        return false;
+    
+    const uint32_t smokeCells = std::clamp(particles.smokeCells, 4u, FOG_SMOKE_CELLS) / 4u * 4u;   // (whole groups of the resolve)
+    if (!m_smoke || m_smokeCells != smokeCells)
+        MakeSmoke(smokeCells);   // (made at first smoke; the old one let go)
+    
+    if (!m_smokeSet || m_smokePool != particles.pool || m_smokeChunks != particles.chunks)
     {
-        if (!m_smokePipeline || !m_smokeResolvePipeline || !particles.smoke || !particles.pool || !particles.chunks || particles.chunkCount == 0)
-            return false;
-        const uint32_t smokeCells = std::clamp(particles.smokeCells, 4u, FOG_SMOKE_CELLS) / 4u * 4u;   // (whole groups of the resolve)
-        if (!m_smoke || m_smokeCells != smokeCells)
-            MakeSmoke(smokeCells);   // (made at first smoke; the old one let go)
-        if (!m_smokeSet || m_smokePool != particles.pool || m_smokeChunks != particles.chunks)
-        {
-            m_smokePool = particles.pool;
-            m_smokeChunks = particles.chunks;
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::ConstantBuffer(0, m_constants),
-                nvrhi::BindingSetItem::StructuredBuffer_SRV(14, particles.pool),
-                nvrhi::BindingSetItem::RawBuffer_SRV(15, particles.chunks),
-                nvrhi::BindingSetItem::RawBuffer_UAV(7, m_smoke),
-                nvrhi::BindingSetItem::Texture_UAV(8, m_smokeVolume),
-                nvrhi::BindingSetItem::RawBuffer_UAV(9, m_smokeMost),
-            };
-            m_smokeSet = m_device->createBindingSet(set, m_smokeLayout);
-        }
-        // (Only the smoke's constants: the fog's own are written when it's lit, after.)
-        shader::FogPassConstants constants = Zeroed<shader::FogPassConstants>();
-        constants.particleChunks = particles.chunkCount;
-        constants.smokeOn = 1u;
-        constants.smokeOrigin = particles.smokeOrigin;
-        constants.smokeCells = m_smokeCells;
-        constants.smokeCell = max(particles.smokeCell, donut::math::float3(1e-3f));
-        commandList->writeBuffer(m_constants, &constants, sizeof(constants));
-
-        GpuScope timing(profiler, commandList, "Particles (smoke into fog)");
-        commandList->clearBufferUInt(m_smoke, 0u);
-        commandList->clearBufferUInt(m_smokeMost, 0u);
-        nvrhi::ComputeState state;
-        state.bindings = { m_smokeSet };
-        state.pipeline = m_smokePipeline;
-        commandList->setComputeState(state);
-        commandList->dispatch(PARTICLE_CHUNK, particles.chunkCount);   // (a group a particle: its slot in the chunk, the chunk)
-        // (The adds must land before they're read.)
-        commandList->setBufferState(m_smoke, nvrhi::ResourceStates::UnorderedAccess);
-        commandList->commitBarriers();
-        state.pipeline = m_smokeResolvePipeline;
-        commandList->setComputeState(state);
-        commandList->dispatch(m_smokeCells / 4, m_smokeCells / 4, m_smokeCells / 4);
-        m_smokeFilledFrame = frameIndex;
-        return true;
+        m_smokePool = particles.pool;
+        m_smokeChunks = particles.chunks;
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::ConstantBuffer(0, m_constants),
+            nvrhi::BindingSetItem::StructuredBuffer_SRV(14, particles.pool),
+            nvrhi::BindingSetItem::RawBuffer_SRV(15, particles.chunks),
+            nvrhi::BindingSetItem::RawBuffer_UAV(7, m_smoke),
+            nvrhi::BindingSetItem::Texture_UAV(8, m_smokeVolume),
+            nvrhi::BindingSetItem::RawBuffer_UAV(9, m_smokeMost),
+        };
+        m_smokeSet = m_device->createBindingSet(set, m_smokeLayout);
     }
+    
+    // (Only the smoke's constants: the fog's own are written when it's lit, after.)
+    shader::FogPassConstants constants = Zeroed<shader::FogPassConstants>();
+    constants.particleChunks = particles.chunkCount;
+    constants.smokeOn = 1u;
+    constants.smokeOrigin = particles.smokeOrigin;
+    constants.smokeCells = m_smokeCells;
+    constants.smokeCell = max(particles.smokeCell, donut::math::float3(1e-3f));
+    commandList->writeBuffer(m_constants, &constants, sizeof(constants));
+
+    GpuScope timing(profiler, commandList, "Particles (smoke into fog)");
+    commandList->clearBufferUInt(m_smoke, 0u);
+    commandList->clearBufferUInt(m_smokeMost, 0u);
+    nvrhi::ComputeState state;
+    state.bindings = { m_smokeSet };
+    state.pipeline = m_smokePipeline;
+    commandList->setComputeState(state);
+    commandList->dispatch(PARTICLE_CHUNK, particles.chunkCount);   // (a group a particle: its slot in the chunk, the chunk)
+    // (The adds must land before they're read.)
+    commandList->setBufferState(m_smoke, nvrhi::ResourceStates::UnorderedAccess);
+    commandList->commitBarriers();
+    state.pipeline = m_smokeResolvePipeline;
+    commandList->setComputeState(state);
+    commandList->dispatch(m_smokeCells / 4, m_smokeCells / 4, m_smokeCells / 4);
+    m_smokeFilledFrame = frameIndex;
+    return true;
+}
 
     bool FogPass::Render(nvrhi::ICommandList* commandList, nvrhi::rt::IAccelStruct* tlas, const FogSceneAccess& scene, nvrhi::IBuffer* lights, nvrhi::IBuffer* lightPower,
         nvrhi::ITexture* viewZ, uint32_t lightCount,
