@@ -33,31 +33,31 @@ namespace ray
         }
     }
 
-    void SetUpConsole()
+void SetUpConsole()
+{
+    if (GetConsoleWindow() != nullptr)
+        return;   // (a console already: an older Windows that opened one, or a terminal's)
+    // Started from a terminal, if Windows didn't attach to it already: its window takes the output
+    // (unless the output already goes somewhere, a pipe or a file).
+    if (AttachConsole(ATTACH_PARENT_PROCESS))
     {
-        if (GetConsoleWindow() != nullptr)
-            return;   // (a console already: an older Windows that opened one, or a terminal's)
-        // Started from a terminal, if Windows didn't attach to it already: its window takes the output
-        // (unless the output already goes somewhere, a pipe or a file).
-        if (AttachConsole(ATTACH_PARENT_PROCESS))
+        if (!HasStandardOutput())
         {
-            if (!HasStandardOutput())
-            {
-                FILE* stream = nullptr;
-                freopen_s(&stream, "CONOUT$", "w", stdout);
-                freopen_s(&stream, "CONOUT$", "w", stderr);
-            }
-            return;
+            FILE* stream = nullptr;
+            freopen_s(&stream, "CONOUT$", "w", stdout);
+            freopen_s(&stream, "CONOUT$", "w", stderr);
         }
-        // Double-clicked: a console without a window, for the programs it runs to share.
-        if (HMODULE kernel = GetModuleHandleW(L"kernel32.dll"))
-            if (auto alloc = reinterpret_cast<AllocConsoleWithOptionsFn>(GetProcAddress(kernel, "AllocConsoleWithOptions")))
-            {
-                AllocOptions options = { 2, FALSE, 0 };
-                int result = 0;
-                alloc(&options, &result);
-            }
+        return;
     }
+    // Double-clicked: a console without a window, for the programs it runs to share.
+    if (HMODULE kernel = GetModuleHandleW(L"kernel32.dll"))
+        if (auto alloc = reinterpret_cast<AllocConsoleWithOptionsFn>(GetProcAddress(kernel, "AllocConsoleWithOptions")))
+        {
+            const AllocOptions options = { 2, FALSE, 0 };
+            int result = 0;
+            alloc(&options, &result);
+        }
+}
 }
 #else
 namespace ray
