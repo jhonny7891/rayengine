@@ -37,19 +37,19 @@ namespace ray
         m_wake.notify_one();
     }
 
-    void TextureCompressQueue::RequestPack(const TexturePack& pack, const std::filesystem::path& assetsFolder,
-        const std::filesystem::path& destination)
+void TextureCompressQueue::RequestPack(const TexturePack& pack, const std::filesystem::path& assetsFolder,
+    const std::filesystem::path& destination)
+{
     {
-        {
-            std::lock_guard lock(m_mutex);
-            if (pack.sources.empty() || !m_asked.insert(destination).second)
-                return;
-            m_jobs.push_back({ {}, TextureUse::Data, destination, {}, pack, assetsFolder });
-            if (!m_thread.joinable())
-                m_thread = std::thread([this] { Run(); });
-        }
-        m_wake.notify_one();
+        std::lock_guard lock(m_mutex);
+        if (pack.sources.empty() || !m_asked.insert(destination).second)
+            return;
+        m_jobs.push_back({ {}, TextureUse::Data, destination, {}, pack, assetsFolder });
+        if (!m_thread.joinable())
+            m_thread = std::thread([this] { Run(); });
     }
+    m_wake.notify_one();
+}
 
     size_t TextureCompressQueue::Pending() const
     {
