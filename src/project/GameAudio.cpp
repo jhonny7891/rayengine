@@ -64,29 +64,31 @@ namespace ray
             return json;
         }
 
-        void MixingFromJson(const Json::Value& json, BusMixing& m)
-        {
-            if (!json.isObject())
-                return;
-            auto number = [&](const char* key, float& out) {
-                if (json[key].isNumeric())
-                    out = json[key].asFloat();
-            };
-            number("volume", m.volume);
-            number("loudness", m.loudness);
-            if (json["compress"].isBool())
-                m.compress = json["compress"].asBool();
-            number("threshold", m.threshold);
-            number("ratio", m.ratio);
-            number("attack", m.attack);
-            number("release", m.release);
-            number("makeup", m.makeup);
-            if (json["duckedBy"].isString())
-                m.duckedBy = json["duckedBy"].asString();
-            number("duckTo", m.duckTo);
-            number("duckAttack", m.duckAttack);
-            number("duckRelease", m.duckRelease);
-        }
+void MixingFromJson(const Json::Value& json, BusMixing& m)
+{
+    if (!json.isObject())
+        return;
+
+    auto number = [&](const char* key, float& out) {
+        if (json[key].isNumeric())
+            out = json[key].asFloat();
+    };
+
+    number("volume", m.volume);
+    number("loudness", m.loudness);
+    if (json["compress"].isBool())
+        m.compress = json["compress"].asBool();
+    number("threshold", m.threshold);
+    number("ratio", m.ratio);
+    number("attack", m.attack);
+    number("release", m.release);
+    number("makeup", m.makeup);
+    if (json["duckedBy"].isString())
+        m.duckedBy = json["duckedBy"].asString();
+    number("duckTo", m.duckTo);
+    number("duckAttack", m.duckAttack);
+    number("duckRelease", m.duckRelease);
+}
     }
 
     GameAudio GameAudio::Clamped() const
@@ -162,36 +164,37 @@ namespace ray
         return json;
     }
 
-    void AudioFromJson(const Json::Value& json, GameAudio& settings)
+void AudioFromJson(const Json::Value& json, GameAudio& settings)
+{
+    if (!json.isObject())
+        return;
+    if (json["buses"].isObject())
+        for (int i = 0; i < 6; ++i)
+            MixingFromJson(json["buses"][kEngineBusNames[i]], settings.buses[i]);
+    if (json["ownBuses"].isArray())
     {
-        if (!json.isObject())
-            return;
-        if (json["buses"].isObject())
-            for (int i = 0; i < 6; ++i)
-                MixingFromJson(json["buses"][kEngineBusNames[i]], settings.buses[i]);
-        if (json["ownBuses"].isArray())
+        settings.own.clear();
+        settings.own.reserve(json["ownBuses"].size());
+        for (const Json::Value& entry : json["ownBuses"])
         {
-            settings.own.clear();
-            for (const Json::Value& entry : json["ownBuses"])
-            {
-                if (!entry.isObject() || !entry["name"].isString())
-                    continue;
-                OwnBus bus;
-                bus.name = entry["name"].asString();
-                if (entry["feeds"].isString())
-                    bus.feeds = entry["feeds"].asString();
-                MixingFromJson(entry, bus.mixing);
-                settings.own.push_back(std::move(bus));
-            }
+            if (!entry.isObject() || !entry["name"].isString())
+                continue;
+            OwnBus bus;
+            bus.name = entry["name"].asString();
+            if (entry["feeds"].isString())
+                bus.feeds = entry["feeds"].asString();
+            MixingFromJson(entry, bus.mixing);
+            settings.own.push_back(std::move(bus));
         }
-        if (json["limiter"].isBool())
-            settings.limiter = json["limiter"].asBool();
-        if (json["limiterCeiling"].isNumeric())
-            settings.limiterCeiling = json["limiterCeiling"].asFloat();
-        if (json["musicCrossfade"].isNumeric())
-            settings.musicCrossfade = json["musicCrossfade"].asFloat();
-        if (json["compressionQuality"].isNumeric())
-            settings.compressionQuality = json["compressionQuality"].asInt();
-        settings = settings.Clamped();
     }
+    if (json["limiter"].isBool())
+        settings.limiter = json["limiter"].asBool();
+    if (json["limiterCeiling"].isNumeric())
+        settings.limiterCeiling = json["limiterCeiling"].asFloat();
+    if (json["musicCrossfade"].isNumeric())
+        settings.musicCrossfade = json["musicCrossfade"].asFloat();
+    if (json["compressionQuality"].isNumeric())
+        settings.compressionQuality = json["compressionQuality"].asInt();
+    settings = settings.Clamped();
+}
 }
