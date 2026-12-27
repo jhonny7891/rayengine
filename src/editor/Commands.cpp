@@ -41,47 +41,47 @@ namespace ray
             != text.end();
     }
 
-    std::vector<std::string> SelectRange(const std::vector<std::string>& rows, const std::string& anchor, const std::string& clicked)
-    {
-        const auto to = std::find(rows.begin(), rows.end(), clicked);
-        if (to == rows.end())
-            return {};
-        auto from = anchor.empty() ? rows.end() : std::find(rows.begin(), rows.end(), anchor);
-        if (from == rows.end())
-            return { clicked };
-        std::vector<std::string> range;
-        if (from <= to)
-            range.assign(from, to + 1);
-        else
-            range.assign(std::make_reverse_iterator(from + 1), std::make_reverse_iterator(to));
-        return range;
-    }
+std::vector<std::string> SelectRange(const std::vector<std::string>& rows, const std::string& anchor, const std::string& clicked)
+{
+    const auto to = std::find(rows.begin(), rows.end(), clicked);
+    if (to == rows.end())
+        return {};
+    auto from = anchor.empty() ? rows.end() : std::find(rows.begin(), rows.end(), anchor);
+    if (from == rows.end())
+        return { clicked };
+    std::vector<std::string> range;
+    if (from <= to)
+        range.assign(from, to + 1);
+    else
+        range.assign(std::make_reverse_iterator(from + 1), std::make_reverse_iterator(to));
+    return range;
+}
 
-    std::vector<std::string> ClickSelection(const std::vector<std::string>& selection, const std::vector<std::string>& rows,
-        std::string& anchor, const std::string& clicked, bool toggle, bool range)
+std::vector<std::string> ClickSelection(const std::vector<std::string>& selection, const std::vector<std::string>& rows,
+    std::string& anchor, const std::string& clicked, bool toggle, bool range)
+{
+    if (range)
     {
-        if (range)
-        {
-            // The anchor is the last plain or Ctrl click; if the selection has changed since by
-            // other means (a duplicate, a pick in the Scene), the range starts at the active one.
-            if (!selection.empty() && std::find(selection.begin(), selection.end(), anchor) == selection.end())
-                anchor = selection.back();
-            std::vector<std::string> result = SelectRange(rows, anchor, clicked);
-            if (result.size() <= 1)
-                anchor = clicked;   // no usable anchor yet: this row is one from now on
-            return result.empty() ? std::vector<std::string>{ clicked } : result;
-        }
-        anchor = clicked;
-        if (!toggle)
-            return { clicked };
-        std::vector<std::string> result = selection;
-        const auto it = std::find(result.begin(), result.end(), clicked);
-        if (it != result.end())
-            result.erase(it);
-        else
-            result.push_back(clicked);
-        return result;
+        // The anchor is the last plain or Ctrl click; if the selection has changed since by
+        // other means (a duplicate, a pick in the Scene), the range starts at the active one.
+        if (!selection.empty() && std::find(selection.begin(), selection.end(), anchor) == selection.end())
+            anchor = selection.back();
+        std::vector<std::string> result = SelectRange(rows, anchor, clicked);
+        if (result.size() <= 1)
+            anchor = clicked;   // no usable anchor yet: this row is one from now on
+        return result.empty() ? std::vector<std::string>{ clicked } : result;
     }
+    anchor = clicked;
+    if (!toggle)
+        return { clicked };
+    std::vector<std::string> result = selection;
+    const auto it = std::find(result.begin(), result.end(), clicked);
+    if (it != result.end())
+        result.erase(it);
+    else
+        result.push_back(clicked);
+    return result;
+}
 
     // ---- History --------------------------------------------------------------------------------
 
@@ -255,51 +255,58 @@ namespace ray
                 scene.Document().SetPlacement(instance, change.before);
     }
 
-    bool SetPlacementCommand::Absorb(const Command& newer)
+bool SetPlacementCommand::Absorb(const Command& newer)
+{
+    // Same gesture: keep where each instance started, take where it ended up.
+    const auto* next = dynamic_cast<const SetPlacementCommand*>(&newer);
+    if (!next)
+        return false;
+    // Usually the same instances in the same order (a gizmo drag of the selection, every
+    // frame): match by position, so dragging 100,000 instances stays cheap.
+    size_t changesSize = m_changes.size();
+    bool sameOrder = next->m_changes.size() == changesSize;
+    for (size_t i = 0; sameOrder && i < changesSize; ++i)
+        sameOrder = m_changes[i].id == next->m_changes[i].id;
+    if (sameOrder)
     {
-        // Same gesture: keep where each instance started, take where it ended up.
-        const auto* next = dynamic_cast<const SetPlacementCommand*>(&newer);
-        if (!next)
-            return false;
-        // Usually the same instances in the same order (a gizmo drag of the selection, every
-        // frame): match by position, so dragging 100,000 instances stays cheap.
-        bool sameOrder = next->m_changes.size() == m_changes.size();
-        for (size_t i = 0; sameOrder && i < m_changes.size(); ++i)
-            sameOrder = m_changes[i].id == next->m_changes[i].id;
-        if (sameOrder)
-        {
-            for (size_t i = 0; i < m_changes.size(); ++i)
-                m_changes[i].after = next->m_changes[i].after;
-            return true;
-        }
-        std::unordered_map<std::string, size_t> index;
-        for (size_t i = 0; i < m_changes.size(); ++i)
-            index.emplace(m_changes[i].id, i);
-        for (const Change& change : next->m_changes)
-        {
-            auto it = index.find(change.id);
-            if (it != index.end())
-                m_changes[it->second].after = change.after;
-            else
-            {
-                index.emplace(change.id, m_changes.size());
-                m_changes.push_back(change);
-            }
-        }
+        for (size_t i = 0; i < changesSize; ++i)
+            m_changes[i].after = next->m_changes[i].after;
         return true;
     }
+    std::unordered_map<std::string, size_t> index;
+    for (size_t i = 0; i < changesSize; ++i)
+        index.emplace(m_changes[i].id, i);
+    for (const Change& change : next->m_changes)
+    {
+        auto it = index.find(change.id);
+        if (it != index.end())
+            m_changes[it->second].after = change.after;
+        else
+        {
+            index.emplace(change.id, changesSize);
+            m_changes.push_back(change);
+        }
+    }
+    return true;
+}
 
     // ---- Override -------------------------------------------------------------------------------
 
-    std::string OverrideCommand::Name() const
-    {
-        const bool reverting = std::all_of(m_changes.begin(), m_changes.end(), [](const Change& c) { return c.after.isNull(); });
-        std::unordered_set<std::string> instances;
-        for (const Change& change : m_changes)
-            instances.insert(change.id);
-        return (reverting ? "Revert " : "Override ") + m_label
-            + (instances.size() > 1 ? " on " + std::to_string(instances.size()) + " instances" : std::string());
+std::string OverrideCommand::Name() const
+{
+    const bool reverting = std::all_of(m_changes.begin(), m_changes.end(), [](const Change& c) { return c.after.isNull(); });
+    if (reverting) {
+        return "Revert " + m_label;
     }
+    std::unordered_set<std::string> instances;
+    for (const Change& change : m_changes) {
+        instances.insert(change.id);
+    }
+    if (instances.size() > 1) {
+        return "Override " + m_label + " on " + std::to_string(instances.size()) + " instances";
+    }
+    return "Override " + m_label;
+}
 
     Json::Value OverrideCommand::Describe() const
     {
@@ -331,44 +338,65 @@ namespace ray
         return document.SetOverride(instance, componentId, field, value, error);
     }
 
-    bool OverrideCommand::Do(EditorScene& scene)
+bool OverrideCommand::Do(EditorScene& scene)
+{
+    bool changed = false;
+    for (Change& change : m_changes)
     {
-        bool changed = false;
-        for (Change& change : m_changes)
+        const flecs::entity& instance = scene.Document().Find(change.id);
+        if (!instance)
+            continue;
+        change.before = OverrideOf(instance, change.componentId, change.field);
+        // An added component has no prefab value to go back to: undo puts its value back.
+        if (change.before.isNull())
         {
-            flecs::entity instance = scene.Document().Find(change.id);
-            if (!instance)
-                continue;
-            change.before = OverrideOf(instance, change.componentId, change.field);
-            // An added component has no prefab value to go back to: undo puts its value back.
-            if (change.before.isNull())
-                for (const auto& [id, fields] : SceneDocument::AddedComponents(instance))
-                    if (id == change.componentId)
-                        // (A shader setting it never had (decision 0006): undo takes it out again, so it reads
-                        // as the shader's default rather than "".)
-                        change.before = fields.isMember(change.field) ? fields[change.field]
-                            : change.field.rfind(kShaderFieldPrefix, 0) == 0 ? Json::Value() : Json::Value("");
-            if (change.before == change.after)
-                continue;
-            changed = Apply(scene.Document(), instance, change.componentId, change.field, change.after) || changed;
+            for (const auto& [id, fields] : SceneDocument::AddedComponents(instance))
+            {
+                if (id == change.componentId)
+                {
+                    // (A shader setting it never had (decision 0006): undo takes it out again, so it reads
+                    // as the shader's default rather than "".)
+                    if (fields.isMember(change.field))
+                    {
+                        change.before = fields[change.field];
+                    }
+                    else if (change.field.rfind(kShaderFieldPrefix, 0) == 0)
+                    {
+                        change.before = Json::Value();
+                    }
+                    else
+                    {
+                        change.before = Json::Value("");
+                    }
+                    break;
+                }
+            }
         }
-        return changed;
+        if (change.before == change.after)
+            continue;
+        changed = Apply(scene.Document(), instance, change.componentId, change.field, change.after) || changed;
     }
+    return changed;
+}
 
-    bool OverrideCommand::Absorb(const Command& newer)
-    {
-        // The same fields of the same instances (a drag): keep where each began, take where it ended.
-        const auto* next = dynamic_cast<const OverrideCommand*>(&newer);
-        if (!next || next->m_changes.size() != m_changes.size())
+bool OverrideCommand::Absorb(const Command& newer)
+{
+    // The same fields of the same instances (a drag): keep where each began, take where it ended.
+    const auto* next = dynamic_cast<const OverrideCommand*>(&newer);
+    if (!next || next->m_changes.size() != m_changes.size())
+        return false;
+
+    const size_t size = m_changes.size();
+    for (size_t i = 0; i < size; ++i)
+        if (m_changes[i].id != next->m_changes[i].id || m_changes[i].componentId != next->m_changes[i].componentId
+            || m_changes[i].field != next->m_changes[i].field)
             return false;
-        for (size_t i = 0; i < m_changes.size(); ++i)
-            if (m_changes[i].id != next->m_changes[i].id || m_changes[i].componentId != next->m_changes[i].componentId
-                || m_changes[i].field != next->m_changes[i].field)
-                return false;
-        for (size_t i = 0; i < m_changes.size(); ++i)
-            m_changes[i].after = next->m_changes[i].after;
-        return true;
-    }
+
+    for (size_t i = 0; i < size; ++i)
+        m_changes[i].after = next->m_changes[i].after;
+
+    return true;
+}
 
     void OverrideCommand::Undo(EditorScene& scene)
     {
@@ -438,64 +466,82 @@ namespace ray
         return d;
     }
 
-    bool CreateObjectCommand::Do(EditorScene& scene)
+bool CreateObjectCommand::Do(EditorScene& scene)
+{
+    if (!m_place.Do(scene))
+        return false;
+
+    const std::vector<std::string> placedId = { m_place.PlacedId() };
+    if (!m_add)
+        m_add = std::make_unique<ComponentCommand>(ComponentCommand::Action::Add, placedId, m_type, m_name);
+    if (!m_add->Do(scene))
     {
-        if (!m_place.Do(scene))
-            return false;
-        if (!m_add)
-            m_add = std::make_unique<ComponentCommand>(ComponentCommand::Action::Add, std::vector<std::string>{ m_place.PlacedId() }, m_type, m_name);
-        if (!m_add->Do(scene))
+        m_place.Undo(scene);
+        return false;
+    }
+
+    SetFieldsOf(scene, m_type, m_fields);
+
+    const size_t moreSize = m_more.size();
+    for (size_t i = 0; i < moreSize; ++i)
+    {
+        More& more = m_more[i];
+        if (!more.add)
+            more.add = std::make_unique<ComponentCommand>(ComponentCommand::Action::Add, placedId, more.type, more.label);
+        if (!more.add->Do(scene))
         {
+            for (size_t j = i; j-- > 0;)
+                m_more[j].add->Undo(scene);
+            m_add->Undo(scene);
             m_place.Undo(scene);
             return false;
         }
-        SetFieldsOf(scene, m_type, m_fields);
-        for (size_t i = 0; i < m_more.size(); ++i)
+        SetFieldsOf(scene, more.type, more.fields);
+    }
+
+    scene.SetSelection({ m_place.PlacedId() });
+    return true;
+}
+
+bool CreateObjectCommand::SetFieldsOf(EditorScene& scene, const std::string& type, const Json::Value& fields)
+{
+    if (!fields.isObject() || fields.empty())
+        return true;
+    const flecs::entity entity = scene.Document().Find(m_place.PlacedId());
+    if (!entity)
+        return false;
+    
+    const auto& componentViews = InspectInstance(entity, nullptr);
+    const auto& fieldNames = fields.getMemberNames();
+    
+    for (const ComponentView& view : componentViews)
+    {
+        if (view.type != type)
+            continue;
+        
+        for (const std::string& field : fieldNames)
         {
-            More& more = m_more[i];
-            if (!more.add)
-                more.add = std::make_unique<ComponentCommand>(ComponentCommand::Action::Add, std::vector<std::string>{ m_place.PlacedId() },
-                    more.type, more.label);
-            if (!more.add->Do(scene))
-            {
-                for (size_t j = i; j-- > 0;)
-                    m_more[j].add->Undo(scene);
-                m_add->Undo(scene);
-                m_place.Undo(scene);
-                return false;
-            }
-            SetFieldsOf(scene, more.type, more.fields);
+            std::string error;
+            scene.Document().SetOverride(entity, view.componentId, field, fields[field], error);
         }
-        scene.SetSelection({ m_place.PlacedId() });
-        return true;
     }
+    
+    return true;
+}
 
-    bool CreateObjectCommand::SetFieldsOf(EditorScene& scene, const std::string& type, const Json::Value& fields)
+void CreateObjectCommand::Undo(EditorScene& scene)
+{
+    size_t size = m_more.size();
+    for (size_t i = size; i-- > 0;)
     {
-        if (!fields.isObject() || fields.empty())
-            return true;
-        const flecs::entity entity = scene.Document().Find(m_place.PlacedId());
-        if (!entity)
-            return false;
-        for (const ComponentView& view : InspectInstance(entity, nullptr))
-            if (view.type == type)
-                for (const std::string& field : fields.getMemberNames())
-                {
-                    std::string error;
-                    scene.Document().SetOverride(entity, view.componentId, field, fields[field], error);
-                }
-        return true;
+        const auto& add = m_more[i].add;
+        if (add)
+            add->Undo(scene);
     }
-
-    void CreateObjectCommand::Undo(EditorScene& scene)
-    {
-        for (size_t i = m_more.size(); i-- > 0;)
-            if (m_more[i].add)
-                m_more[i].add->Undo(scene);
-        if (m_add)
-            m_add->Undo(scene);
-        m_place.Undo(scene);
-    }
+    if (m_add)
+        m_add->Undo(scene);
+    m_place.Undo(scene);
+}
 
     // ---- Create several objects (Create > Recipes) ------------------------------------------------
 
@@ -516,98 +562,98 @@ namespace ray
         return d;
     }
 
-    bool CreateObjectsCommand::Do(EditorScene& scene)
+bool CreateObjectsCommand::Do(EditorScene& scene)
+{
+    // An object field naming another of these objects ("~/<id>"): set once they're all made.
+    auto isLink = [](const Json::Value& value) { return value.isString() && value.asString().rfind("~/", 0) == 0; };
+    std::unordered_map<std::string, size_t> index;
+    for (size_t i = 0; i < m_objects.entities.size(); ++i)
+        index[m_objects.entities[i].id] = i;
+    const bool first = m_made.empty();
+    m_done = 0;
+    for (size_t i = 0; i < m_objects.entities.size(); ++i)
     {
-        // An object field naming another of these objects ("~/<id>"): set once they're all made.
-        auto isLink = [](const Json::Value& value) { return value.isString() && value.asString().rfind("~/", 0) == 0; };
-        std::unordered_map<std::string, size_t> index;
-        for (size_t i = 0; i < m_objects.entities.size(); ++i)
-            index[m_objects.entities[i].id] = i;
-        const bool first = m_made.empty();
-        m_done = 0;
-        for (size_t i = 0; i < m_objects.entities.size(); ++i)
+        const PrefabEntityData& object = m_objects.entities[i];
+        if (first)
         {
-            const PrefabEntityData& object = m_objects.entities[i];
-            if (first)
+            if (object.components.empty())
+                return Undo(scene), false;   // (an Empty needs a component to make it with)
+            // Under its parent among these (made before it), the root under m_parent.
+            std::string parent = m_parent;
+            SceneDocument::Placement placement = m_placement;
+            if (i > 0)
             {
-                if (object.components.empty())
-                    return Undo(scene), false;   // (an Empty needs a component to make it with)
-                // Under its parent among these (made before it), the root under m_parent.
-                std::string parent = m_parent;
-                SceneDocument::Placement placement = m_placement;
-                if (i > 0)
-                {
-                    // (Another at the top, beside the root, when it names no parent: the third-person
-                    // player's camera.)
-                    const auto found = index.find(object.parent);
-                    if (!object.parent.empty() && (found == index.end() || found->second >= i))
-                        return Undo(scene), false;
-                    parent = object.parent.empty() ? std::string() : m_made[found->second]->PlacedId();
-                    placement = {};
-                    placement.position = object.position;
-                    placement.rotationDegrees = object.rotation;
-                    placement.scale = object.scale;
-                }
-                auto fieldsOf = [&](const ComponentData& component) {
-                    Json::Value fields(Json::objectValue);
-                    for (const std::string& field : component.fields.getMemberNames())
-                        if (!isLink(component.fields[field]))
-                            fields[field] = component.fields[field];
-                    return fields;
-                };
-                auto labelOf = [](const std::string& type) {
-                    const ValueType* known = FindValueType(type);
-                    return known ? std::string(known->label) : type;
-                };
-                const ComponentData& main = object.components.front();
-                auto make = std::make_unique<CreateObjectCommand>(m_group, main.Type(), i == 0 ? m_name : object.name, parent, placement);
-                make->SetFields(fieldsOf(main));
-                for (size_t c = 1; c < object.components.size(); ++c)
-                    make->AlsoAdd(object.components[c].Type(), labelOf(object.components[c].Type()), fieldsOf(object.components[c]));
-                m_made.push_back(std::move(make));
+                // (Another at the top, beside the root, when it names no parent: the third-person
+                // player's camera.)
+                const auto found = index.find(object.parent);
+                if (!object.parent.empty() && (found == index.end() || found->second >= i))
+                    return Undo(scene), false;
+                parent = object.parent.empty() ? std::string() : m_made[found->second]->PlacedId();
+                placement = {};
+                placement.position = object.position;
+                placement.rotationDegrees = object.rotation;
+                placement.scale = object.scale;
             }
-            if (!m_made[i]->Do(scene))
-            {
-                Undo(scene);
-                return false;
-            }
-            m_done = i + 1;
-        }
-        // The links, now every object exists; then the ones made switched off.
-        SceneDocument& document = scene.Document();
-        for (size_t i = 0; i < m_objects.entities.size(); ++i)
-        {
-            const flecs::entity from = document.Find(m_made[i]->PlacedId());
-            if (!from)
-                continue;
-            for (const ComponentData& component : m_objects.entities[i].components)
-            {
-                std::string componentId;
-                for (const ComponentView& view : InspectInstance(from, nullptr))
-                    if (view.type == component.Type())
-                        componentId = view.componentId;
+            auto fieldsOf = [&](const ComponentData& component) {
+                Json::Value fields(Json::objectValue);
                 for (const std::string& field : component.fields.getMemberNames())
-                {
-                    const Json::Value& value = component.fields[field];
-                    if (!isLink(value) || componentId.empty())
-                        continue;
-                    const auto target = index.find(value.asString().substr(2));
-                    if (target == index.end())
-                        continue;
-                    const flecs::entity to = document.Find(m_made[target->second]->PlacedId());
-                    std::string error;
-                    if (to)
-                        document.SetOverride(from, componentId, field, Json::Value(document.ReferenceTo(from, to)), error);
-                }
+                    if (!isLink(component.fields[field]))
+                        fields[field] = component.fields[field];
+                return fields;
+            };
+            auto labelOf = [](const std::string& type) {
+                const ValueType* known = FindValueType(type);
+                return known ? std::string(known->label) : type;
+            };
+            const ComponentData& main = object.components.front();
+            auto make = std::make_unique<CreateObjectCommand>(m_group, main.Type(), i == 0 ? m_name : object.name, parent, placement);
+            make->SetFields(fieldsOf(main));
+            for (size_t c = 1; c < object.components.size(); ++c)
+                make->AlsoAdd(object.components[c].Type(), labelOf(object.components[c].Type()), fieldsOf(object.components[c]));
+            m_made.push_back(std::move(make));
+        }
+        if (!m_made[i]->Do(scene))
+        {
+            Undo(scene);
+            return false;
+        }
+        m_done = i + 1;
+    }
+    // The links, now every object exists; then the ones made switched off.
+    SceneDocument& document = scene.Document();
+    for (size_t i = 0; i < m_objects.entities.size(); ++i)
+    {
+        const flecs::entity from = document.Find(m_made[i]->PlacedId());
+        if (!from)
+            continue;
+        for (const ComponentData& component : m_objects.entities[i].components)
+        {
+            std::string componentId;
+            for (const ComponentView& view : InspectInstance(from, nullptr))
+                if (view.type == component.Type())
+                    componentId = view.componentId;
+            for (const std::string& field : component.fields.getMemberNames())
+            {
+                const Json::Value& value = component.fields[field];
+                if (!isLink(value) || componentId.empty())
+                    continue;
+                const auto target = index.find(value.asString().substr(2));
+                if (target == index.end())
+                    continue;
+                const flecs::entity to = document.Find(m_made[target->second]->PlacedId());
+                std::string error;
+                if (to)
+                    document.SetOverride(from, componentId, field, Json::Value(document.ReferenceTo(from, to)), error);
             }
         }
-        for (size_t i = 0; i < m_objects.entities.size(); ++i)
-            if (!m_objects.entities[i].active)
-                if (const flecs::entity made = document.Find(m_made[i]->PlacedId()))
-                    document.SetActive(made, false);
-        scene.SetSelection({ PlacedId() });
-        return true;
     }
+    for (size_t i = 0; i < m_objects.entities.size(); ++i)
+        if (!m_objects.entities[i].active)
+            if (const flecs::entity made = document.Find(m_made[i]->PlacedId()))
+                document.SetActive(made, false);
+    scene.SetSelection({ PlacedId() });
+    return true;
+}
 
     void CreateObjectsCommand::Undo(EditorScene& scene)
     {
@@ -619,40 +665,42 @@ namespace ray
 
     // ---- Sculpt (terrain T2) -----------------------------------------------------------------------
 
-    SculptCommand::SculptCommand(Dab dab, uint64_t gesture, TerrainEditStore& store)
-        : m_instance(std::move(dab.instance)), m_componentId(std::move(dab.componentId)), m_data(std::move(dab.data)),
-          m_fromData(std::move(dab.fromData)), m_layer(std::move(dab.layer)), m_resolution(dab.resolution), m_makesData(dab.makesData),
-          m_paints(!m_layer.empty()), m_gesture(gesture), m_store(&store)
-    {
-        const int n = m_resolution;
-        const SampleRect& r = dab.rect;
-        const size_t rw = size_t(std::max(r.x1 - r.x0, 0));
-        if (n < (m_paints ? 1 : 2) || r.Empty() || dab.before.size() != rw * size_t(r.z1 - r.z0) || dab.after.size() != dab.before.size())
-            return;
-        // Each square the dab touches, whole: the dab's samples from it, the rest as the data has
-        // them now (before the dab, which hasn't run yet; the first dab reads the data it copies).
-        const std::string& source = m_makesData ? m_fromData : m_data;
-        constexpr int c = kTerrainChunkSamples;
-        for (int cz = std::max(r.z0, 0) / c; cz * c < std::min(r.z1, n); ++cz)
-            for (int cx = std::max(r.x0, 0) / c; cx * c < std::min(r.x1, n); ++cx)
-            {
-                Square square;
-                square.rect = { cx * c, cz * c, std::min(cx * c + c, n), std::min(cz * c + c, n) };
-                const SampleRect& q = square.rect;
-                square.before = source.empty() ? std::vector<float>(size_t(q.x1 - q.x0) * size_t(q.z1 - q.z0), 0.f)
-                    : m_paints ? m_store->Paint(source, m_layer, n, q) : m_store->Sculpt(source, n, q);
-                square.after = square.before;
-                for (int z = std::max(q.z0, r.z0); z < std::min(q.z1, r.z1); ++z)
-                    for (int x = std::max(q.x0, r.x0); x < std::min(q.x1, r.x1); ++x)
-                    {
-                        const size_t i = size_t(z - q.z0) * size_t(q.x1 - q.x0) + size_t(x - q.x0);
-                        const size_t j = size_t(z - r.z0) * rw + size_t(x - r.x0);
-                        square.before[i] = dab.before[j];
-                        square.after[i] = dab.after[j];
-                    }
-                m_squares.emplace(std::make_tuple(m_layer, cx, cz), std::move(square));
-            }
-    }
+SculptCommand::SculptCommand(Dab dab, uint64_t gesture, TerrainEditStore& store)
+    : m_instance(std::move(dab.instance)), m_componentId(std::move(dab.componentId)), m_data(std::move(dab.data)),
+      m_fromData(std::move(dab.fromData)), m_layer(std::move(dab.layer)), m_resolution(dab.resolution), m_makesData(dab.makesData),
+      m_paints(!m_layer.empty()), m_gesture(gesture), m_store(&store)
+{
+    const int n = m_resolution;
+    const SampleRect& r = dab.rect;
+    const size_t rw = size_t(std::max(r.x1 - r.x0, 0));
+    if (n < (m_paints ? 1 : 2) || r.Empty() || dab.before.size() != rw * size_t(r.z1 - r.z0) || dab.after.size() != dab.before.size())
+        return;
+    // Each square the dab touches, whole: the dab's samples from it, the rest as the data has
+    // them now (before the dab, which hasn't run yet; the first dab reads the data it copies).
+    const std::string& source = m_makesData ? m_fromData : m_data;
+    constexpr int c = kTerrainChunkSamples;
+    for (int cz = std::max(r.z0, 0) / c; cz * c < std::min(r.z1, n); ++cz)
+        for (int cx = std::max(r.x0, 0) / c; cx * c < std::min(r.x1, n); ++cx)
+        {
+            Square square;
+            square.rect = { cx * c, cz * c, std::min(cx * c + c, n), std::min(cz * c + c, n) };
+            const SampleRect& q = square.rect;
+            const size_t q_width = size_t(q.x1 - q.x0);
+            const size_t q_height = size_t(q.z1 - q.z0);
+            square.before = source.empty() ? std::vector<float>(q_width * q_height, 0.f)
+                : m_paints ? m_store->Paint(source, m_layer, n, q) : m_store->Sculpt(source, n, q);
+            square.after = square.before;
+            for (int z = std::max(q.z0, r.z0); z < std::min(q.z1, r.z1); ++z)
+                for (int x = std::max(q.x0, r.x0); x < std::min(q.x1, r.x1); ++x)
+                {
+                    const size_t i = size_t(z - q.z0) * q_width + size_t(x - q.x0);
+                    const size_t j = size_t(z - r.z0) * rw + size_t(x - r.x0);
+                    square.before[i] = dab.before[j];
+                    square.after[i] = dab.after[j];
+                }
+            m_squares.emplace(std::make_tuple(m_layer, cx, cz), std::move(square));
+        }
+}
 
     Json::Value SculptCommand::Describe() const
     {
@@ -664,58 +712,75 @@ namespace ray
         return d;
     }
 
-    bool SculptCommand::Do(EditorScene& scene)
+bool SculptCommand::Do(EditorScene& scene)
+{
+    if (m_data.empty() || m_squares.empty())
+        return false;
+    if (m_makesData)
     {
-        if (m_data.empty() || m_squares.empty())
-            return false;
-        if (m_makesData)
+        // Its own data from now on: a copy of what it had (once; redo keeps the copy).
+        if (!m_cloned)
         {
-            // Its own data from now on: a copy of what it had (once; redo keeps the copy).
-            if (!m_cloned)
-            {
-                m_store->Clone(m_fromData, m_data);
-                m_cloned = true;
-            }
-            if (!m_dataField)
-                m_dataField = std::make_unique<OverrideCommand>(
-                    std::vector<OverrideCommand::Change>{ { m_instance, m_componentId, "data", Json::Value(m_data) } }, "Data");
-            if (!m_dataField->Do(scene))
-                return false;
+            m_store->Clone(m_fromData, m_data);
+            m_cloned = true;
         }
-        for (const auto& [key, square] : m_squares)
-            if (m_paints)
-                m_store->SetPaint(m_data, std::get<0>(key), m_resolution, square.rect, square.after);
-            else
-                m_store->SetSculpt(m_data, m_resolution, square.rect, square.after);
-        return true;
-    }
-
-    void SculptCommand::Undo(EditorScene& scene)
-    {
-        for (const auto& [key, square] : m_squares)
-            if (m_paints)
-                m_store->SetPaint(m_data, std::get<0>(key), m_resolution, square.rect, square.before);
-            else
-                m_store->SetSculpt(m_data, m_resolution, square.rect, square.before);
-        if (m_dataField)
-            m_dataField->Undo(scene);
-    }
-
-    bool SculptCommand::Absorb(const Command& newer)
-    {
-        // The next dab of the same stroke: each square keeps where it began (the first dab that
-        // touched it) and takes where it ended (the latest).
-        const auto* next = dynamic_cast<const SculptCommand*>(&newer);
-        if (!next || next->m_data != m_data || next->m_resolution != m_resolution || next->m_makesData || next->m_paints != m_paints)
+        if (!m_dataField)
+            m_dataField = std::make_unique<OverrideCommand>(
+                std::vector<OverrideCommand::Change>{ { m_instance, m_componentId, "data", Json::Value(m_data) } }, "Data");
+        if (!m_dataField->Do(scene))
             return false;
-        for (const auto& [key, square] : next->m_squares)
-        {
-            auto [it, added] = m_squares.emplace(key, square);
-            if (!added)
-                it->second.after = square.after;
-        }
-        return true;
     }
+    for (const auto& key_square : m_squares)
+    {
+        const auto& key = key_square.first;
+        const auto& square = key_square.second;
+        if (m_paints)
+            m_store->SetPaint(m_data, std::get<0>(key), m_resolution, square.rect, square.after);
+        else
+            m_store->SetSculpt(m_data, m_resolution, square.rect, square.after);
+    }
+    return true;
+}
+
+void SculptCommand::Undo(EditorScene& scene)
+{
+    const auto& squares = m_squares;
+    const auto resolution = m_resolution;
+    for (const auto& [key, square] : squares) {
+        if (m_paints) {
+            m_store->SetPaint(m_data, std::get<0>(key), resolution, square.rect, square.before);
+            continue;
+        }
+        m_store->SetSculpt(m_data, resolution, square.rect, square.before);
+    }
+    if (m_dataField)
+        m_dataField->Undo(scene);
+}
+
+bool SculptCommand::Absorb(const Command& newer)
+{
+    // The next dab of the same stroke: each square keeps where it began (the first dab that
+    // touched it) and takes where it ended (the latest).
+    const auto* next = dynamic_cast<const SculptCommand*>(&newer);
+    if (!next)
+        return false;
+
+    const auto& data = next->m_data;
+    const auto& resolution = next->m_resolution;
+    const auto& makesData = next->m_makesData;
+    const auto& paints = next->m_paints;
+
+    if (data != m_data || resolution != m_resolution || makesData || paints != m_paints)
+        return false;
+
+    for (const auto& [key, square] : next->m_squares)
+    {
+        auto [it, added] = m_squares.emplace(key, square);
+        if (!added)
+            it->second.after = square.after;
+    }
+    return true;
+}
 
     // ---- Trees (terrain T6c) ----------------------------------------------------------------------
 
@@ -759,31 +824,37 @@ namespace ray
             m_dataField->Undo(scene);
     }
 
-    bool TreeEditCommand::Absorb(const Command& newer)
-    {
-        // The next dab of the same stroke: where the stroke began, where it ended, and all it covered.
-        const auto* next = dynamic_cast<const TreeEditCommand*>(&newer);
-        if (!next || next->m_dab.data != m_dab.data || next->m_dab.type != m_dab.type || next->m_dab.makesData)
-            return false;
-        m_dab.after = next->m_dab.after;
-        m_dab.x0 = std::min(m_dab.x0, next->m_dab.x0);
-        m_dab.z0 = std::min(m_dab.z0, next->m_dab.z0);
-        m_dab.x1 = std::max(m_dab.x1, next->m_dab.x1);
-        m_dab.z1 = std::max(m_dab.z1, next->m_dab.z1);
-        return true;
-    }
+bool TreeEditCommand::Absorb(const Command& newer)
+{
+    // The next dab of the same stroke: where the stroke began, where it ended, and all it covered.
+    const auto* next = dynamic_cast<const TreeEditCommand*>(&newer);
+    if (!next)
+        return false;
+    if (next->m_dab.data != m_dab.data)
+        return false;
+    if (next->m_dab.type != m_dab.type)
+        return false;
+    if (next->m_dab.makesData)
+        return false;
+    m_dab.after = next->m_dab.after;
+    m_dab.x0 = std::min(m_dab.x0, next->m_dab.x0);
+    m_dab.z0 = std::min(m_dab.z0, next->m_dab.z0);
+    m_dab.x1 = std::max(m_dab.x1, next->m_dab.x1);
+    m_dab.z1 = std::max(m_dab.z1, next->m_dab.z1);
+    return true;
+}
 
     // ---- Delete ---------------------------------------------------------------------------------
 
-    std::string DeleteInstancesCommand::Name() const
-    {
-        const size_t top = m_deleted.empty() ? m_ids.size() : m_topCount;
-        const size_t children = m_deleted.size() > m_topCount ? m_deleted.size() - m_topCount : 0;
-        std::string name = top == 1 && !m_singleName.empty() ? "Delete " + m_singleName : "Delete " + std::to_string(top) + " instances";
-        if (children > 0)
-            name += " and " + std::to_string(children) + (children == 1 ? " child" : " children");
-        return name;
-    }
+std::string DeleteInstancesCommand::Name() const
+{
+    const size_t top = m_deleted.empty() ? m_ids.size() : m_topCount;
+    const size_t children = m_deleted.size() > m_topCount ? m_deleted.size() - m_topCount : 0;
+    std::string name = top == 1 && !m_singleName.empty() ? "Delete " + m_singleName : "Delete " + std::to_string(top) + " instances";
+    if (children > 0)
+        name += " and " + std::to_string(children) + (children == 1 ? " child" : " children");
+    return name;
+}
 
     Json::Value DeleteInstancesCommand::Describe() const
     {
@@ -794,35 +865,40 @@ namespace ray
     }
 
     // Of the scene lines named, those not hung (at any depth) under another one of them.
-    static std::vector<flecs::entity> TopLines(const SceneDocument& document, const std::vector<std::string>& ids, size_t* parts)
+static std::vector<flecs::entity> TopLines(const SceneDocument& document, const std::vector<std::string>& ids, size_t* parts)
+{
+    std::unordered_set<flecs::entity_t> named;
+    std::vector<flecs::entity> lines;
+    for (const std::string& id : ids)
     {
-        std::unordered_set<flecs::entity_t> named;
-        std::vector<flecs::entity> lines;
-        for (const std::string& id : ids)
+        const flecs::entity entity = document.Find(id);
+        if (!entity)
+            continue;
+        if (SceneDocument::IsPart(entity))
         {
-            const flecs::entity entity = document.Find(id);
-            if (!entity)
-                continue;
-            if (SceneDocument::IsPart(entity))
-            {
-                if (parts)
-                    ++*parts;
-                continue;
-            }
-            if (named.insert(entity.id()).second)
-                lines.push_back(entity);
+            if (parts)
+                ++*parts;
+            continue;
         }
-        std::vector<flecs::entity> top;
-        for (flecs::entity line : lines)
-        {
-            bool under = false;
-            for (flecs::entity parent = SceneWorld::ParentOf(line); parent && !under; parent = SceneWorld::ParentOf(parent))
-                under = named.count(SceneDocument::OwnerOf(parent).id()) != 0;
-            if (!under)
-                top.push_back(line);
-        }
-        return top;
+        if (named.insert(entity.id()).second)
+            lines.push_back(entity);
     }
+    std::vector<flecs::entity> top;
+    for (flecs::entity line : lines)
+    {
+        bool under = false;
+        const flecs::entity parent = SceneWorld::ParentOf(line);
+        if (parent)
+        {
+            const flecs::entity_t parentOwnerId = SceneDocument::OwnerOf(parent).id();
+            for (flecs::entity currentParent = parent; currentParent && !under; currentParent = SceneWorld::ParentOf(currentParent))
+                under = named.count(SceneDocument::OwnerOf(currentParent).id()) != 0;
+        }
+        if (!under)
+            top.push_back(line);
+    }
+    return top;
+}
 
     bool DeleteInstancesCommand::Do(EditorScene& scene)
     {
@@ -997,21 +1073,21 @@ namespace ray
         return value;
     }
 
-    static void Swap(SceneDocument& document, const SceneDocument::Snapshot& to)
+static void Swap(SceneDocument& document, const SceneDocument::Snapshot& to)
+{
+    // Same ID, same place in the file: removed and made again from the other prefab. What hangs
+    // under it comes back too (under the parts the other prefab has; the rest at the top level).
+    std::vector<SceneDocument::Snapshot> below;
+    if (flecs::entity instance = document.FindInstance(to.data.id))
     {
-        // Same ID, same place in the file: removed and made again from the other prefab. What hangs
-        // under it comes back too (under the parts the other prefab has; the rest at the top level).
-        std::vector<SceneDocument::Snapshot> below;
-        if (flecs::entity instance = document.FindInstance(to.data.id))
-        {
-            for (flecs::entity line : document.Descendants(instance))
-                below.push_back(document.TakeSnapshot(line));
-            document.RemoveInstance(instance);
-        }
-        document.RestoreInstance(to);
-        for (const SceneDocument::Snapshot& snapshot : below)
-            document.RestoreInstance(snapshot);
+        for (flecs::entity line : document.Descendants(instance))
+            below.push_back(document.TakeSnapshot(line));
+        document.RemoveInstance(instance);
     }
+    document.RestoreInstance(to);
+    for (const SceneDocument::Snapshot& snapshot : below)
+        document.RestoreInstance(snapshot);
+}
 
     bool ReplacePrefabCommand::Do(EditorScene& scene)
     {
@@ -1071,153 +1147,157 @@ namespace ray
         return value;
     }
 
-    static void Rebuild(SceneDocument& document, const SceneDocument::Snapshot& line, const std::vector<SceneDocument::Snapshot>& below)
-    {
-        // Same ID, same place in the file: removed with what's inside it, made again. What was
-        // inside it before may stand elsewhere now (moved out by the swap): taken from there too.
-        if (flecs::entity instance = document.FindInstance(line.data.id))
+static void Rebuild(SceneDocument& document, const SceneDocument::Snapshot& line, const std::vector<SceneDocument::Snapshot>& below)
+{
+    // Same ID, same place in the file: removed with what's inside it, made again. What was
+    // inside it before may stand elsewhere now (moved out by the swap): taken from there too.
+    if (flecs::entity instance = document.FindInstance(line.data.id))
+        document.RemoveInstance(instance);
+    for (const SceneDocument::Snapshot& snapshot : below) {
+        flecs::entity instance = document.FindInstance(snapshot.data.id);
+        if (instance)
             document.RemoveInstance(instance);
-        for (const SceneDocument::Snapshot& snapshot : below)
-            if (flecs::entity instance = document.FindInstance(snapshot.data.id))
-                document.RemoveInstance(instance);
-        document.RestoreInstance(line);
-        for (const SceneDocument::Snapshot& snapshot : below)
-            document.RestoreInstance(snapshot);
     }
+    document.RestoreInstance(line);
+    for (const SceneDocument::Snapshot& snapshot : below)
+        document.RestoreInstance(snapshot);
+}
 
-    bool SwapNestedPrefabCommand::Do(EditorScene& scene)
+bool SwapNestedPrefabCommand::Do(EditorScene& scene)
+{
+    SceneDocument& document = scene.Document();
+    if (m_lines.empty())
     {
-        SceneDocument& document = scene.Document();
+        std::vector<std::string> refused;
+        if (!document.Prefab(m_prefab))
+            refused.push_back("that prefab isn't in the project");
+        const flecs::entity& newRoot = document.Prefab(m_prefab);
+        const PrefabInfo* newInfo = newRoot ? newRoot.try_get<PrefabInfo>() : nullptr;
+        std::map<std::string, size_t> lineIndex;   // several parts of one instance: one rebuild
+        for (const std::string& address : m_parts)
+        {
+            const flecs::entity part = document.Find(address);
+            if (!newInfo || !part || !SceneDocument::IsPart(part))
+                continue;
+            const flecs::entity node = part.target(flecs::IsA);
+            const PrefabInfo* oldInfo = node ? node.try_get<PrefabInfo>() : nullptr;
+            if (!oldInfo || oldInfo->nestedPrefab.IsNull())
+            {
+                refused.push_back(SceneDocument::NameOf(part) + " is part of its prefab, not a nested prefab");
+                continue;
+            }
+            if (oldInfo->nestedPrefab == m_prefab)
+                continue;   // already that one
+            const flecs::entity owner = SceneDocument::OwnerOf(part);
+            const Guid linePrefab = owner.get<InstanceInfo>().prefab;
+            if (document.PrefabContains(m_prefab, linePrefab))
+            {
+                refused.push_back(m_prefabName + " contains " + document.PrefabName(linePrefab) + ", so it can't go inside it");
+                continue;
+            }
+            const std::string key = SceneDocument::PartKey(part);
+            const std::string lineId = owner.get<InstanceInfo>().id;
+            auto [at, fresh] = lineIndex.try_emplace(lineId, m_lines.size());
+            if (fresh)
+            {
+                Line line;
+                line.before = document.TakeSnapshot(owner);
+                line.after = line.before;
+                const auto descendants = document.Descendants(owner);
+                line.belowBefore.reserve(descendants.size());
+                for (flecs::entity below : descendants)
+                    line.belowBefore.push_back(document.TakeSnapshot(below));
+                line.belowAfter = line.belowBefore;
+                m_lines.push_back(std::move(line));
+            }
+            Line& line = m_lines[at->second];
+            InstanceData& data = line.after.data;
+            const std::string inside = key + "/";
+
+            // Its own entity override: the swap (or none, back to the prefab's own); placement,
+            // name and active state stay.
+            Json::Value own = data.overrides.count(key) ? data.overrides[key] : Json::Value(Json::objectValue);
+            own.removeMember("prefab");
+            own.removeMember("prefabPath");
+            if (m_prefab != document.NestedPrefabAt(linePrefab, key))
+            {
+                own["prefab"] = PrefabReference(m_prefab);
+                if (const std::string path = newInfo->path; BuiltinPrefabName(m_prefab).empty())
+                    own["prefabPath"] = path;
+            }
+            std::map<std::string, Json::Value> overrides;
+            for (const auto& [addr, fields] : data.overrides)
+            {
+                if (addr == key || addr.rfind(inside, 0) != 0)
+                {
+                    if (addr != key)
+                        overrides[addr] = fields;
+                    continue;
+                }
+                // Inside the old part: its own components' overrides follow by type.
+                std::string target;
+                if (IsComponentAddress(addr) && AddressHead(addr) == key)
+                    for (const auto& [type, id] : oldInfo->componentIds)
+                        if (id == AddressLast(addr))
+                            if (const auto match = newInfo->componentIds.find(type); match != newInfo->componentIds.end())
+                                target = JoinAddress(key, match->second);
+                if (target.empty())
+                {
+                    ++m_dropped;
+                    continue;
+                }
+                for (const std::string& field : fields.getMemberNames())
+                    overrides[target][field] = fields[field];
+            }
+            if (!own.empty())
+                overrides[key] = own;
+            data.overrides = std::move(overrides);
+            // Components added or removed inside it belonged to the old prefab's entities.
+            std::erase_if(data.removed, [&](const std::string& addr) {
+                const bool gone = addr.rfind(inside, 0) == 0;
+                m_dropped += gone ? 1 : 0;
+                return gone;
+            });
+            for (auto it = data.added.begin(); it != data.added.end();)
+                if (it->first == key || it->first.rfind(inside, 0) == 0)
+                {
+                    m_dropped += it->second.size();
+                    it = data.added.erase(it);
+                }
+                else
+                    ++it;
+            // Instances placed inside the old part's contents (not on the part itself, which
+            // stays): to the top level, where they stand in the world.
+            const std::string under = lineId + "/" + inside;
+            for (SceneDocument::Snapshot& below : line.belowAfter)
+                if (below.data.parent.rfind(under, 0) == 0)
+                {
+                    const flecs::entity entity = document.FindInstance(below.data.id);
+                    donut::math::float3 position, rotation, scale;
+                    DecomposeTransform(document.WorldOf(entity), below.data.rotation, position, rotation, scale);
+                    below.data.parent.clear();
+                    below.data.position = position;
+                    below.data.rotation = rotation;
+                    below.data.scale = scale;
+                    ++m_movedOut;
+                }
+        }
         if (m_lines.empty())
         {
-            std::vector<std::string> refused;
-            if (!document.Prefab(m_prefab))
-                refused.push_back("that prefab isn't in the project");
-            const flecs::entity newRoot = document.Prefab(m_prefab);
-            const PrefabInfo* newInfo = newRoot ? newRoot.try_get<PrefabInfo>() : nullptr;
-            std::map<std::string, size_t> lineIndex;   // several parts of one instance: one rebuild
-            for (const std::string& address : m_parts)
+            if (m_report)
             {
-                const flecs::entity part = document.Find(address);
-                if (!newInfo || !part || !SceneDocument::IsPart(part))
-                    continue;
-                const flecs::entity node = part.target(flecs::IsA);
-                const PrefabInfo* oldInfo = node ? node.try_get<PrefabInfo>() : nullptr;
-                if (!oldInfo || oldInfo->nestedPrefab.IsNull())
-                {
-                    refused.push_back(SceneDocument::NameOf(part) + " is part of its prefab, not a nested prefab");
-                    continue;
-                }
-                if (oldInfo->nestedPrefab == m_prefab)
-                    continue;   // already that one
-                const flecs::entity owner = SceneDocument::OwnerOf(part);
-                const Guid linePrefab = owner.get<InstanceInfo>().prefab;
-                if (document.PrefabContains(m_prefab, linePrefab))
-                {
-                    refused.push_back(m_prefabName + " contains " + document.PrefabName(linePrefab) + ", so it can't go inside it");
-                    continue;
-                }
-                const std::string key = SceneDocument::PartKey(part);
-                const std::string lineId = owner.get<InstanceInfo>().id;
-                auto [at, fresh] = lineIndex.try_emplace(lineId, m_lines.size());
-                if (fresh)
-                {
-                    Line line;
-                    line.before = document.TakeSnapshot(owner);
-                    line.after = line.before;
-                    for (flecs::entity below : document.Descendants(owner))
-                        line.belowBefore.push_back(document.TakeSnapshot(below));
-                    line.belowAfter = line.belowBefore;
-                    m_lines.push_back(std::move(line));
-                }
-                Line& line = m_lines[at->second];
-                InstanceData& data = line.after.data;
-                const std::string inside = key + "/";
-
-                // Its own entity override: the swap (or none, back to the prefab's own); placement,
-                // name and active state stay.
-                Json::Value own = data.overrides.count(key) ? data.overrides[key] : Json::Value(Json::objectValue);
-                own.removeMember("prefab");
-                own.removeMember("prefabPath");
-                if (m_prefab != document.NestedPrefabAt(linePrefab, key))
-                {
-                    own["prefab"] = PrefabReference(m_prefab);
-                    if (const std::string path = newInfo->path; BuiltinPrefabName(m_prefab).empty())
-                        own["prefabPath"] = path;
-                }
-                std::map<std::string, Json::Value> overrides;
-                for (const auto& [addr, fields] : data.overrides)
-                {
-                    if (addr == key || addr.rfind(inside, 0) != 0)
-                    {
-                        if (addr != key)
-                            overrides[addr] = fields;
-                        continue;
-                    }
-                    // Inside the old part: its own components' overrides follow by type.
-                    std::string target;
-                    if (IsComponentAddress(addr) && AddressHead(addr) == key)
-                        for (const auto& [type, id] : oldInfo->componentIds)
-                            if (id == AddressLast(addr))
-                                if (const auto match = newInfo->componentIds.find(type); match != newInfo->componentIds.end())
-                                    target = JoinAddress(key, match->second);
-                    if (target.empty())
-                    {
-                        ++m_dropped;
-                        continue;
-                    }
-                    for (const std::string& field : fields.getMemberNames())
-                        overrides[target][field] = fields[field];
-                }
-                if (!own.empty())
-                    overrides[key] = own;
-                data.overrides = std::move(overrides);
-                // Components added or removed inside it belonged to the old prefab's entities.
-                std::erase_if(data.removed, [&](const std::string& addr) {
-                    const bool gone = addr.rfind(inside, 0) == 0;
-                    m_dropped += gone ? 1 : 0;
-                    return gone;
-                });
-                for (auto it = data.added.begin(); it != data.added.end();)
-                    if (it->first == key || it->first.rfind(inside, 0) == 0)
-                    {
-                        m_dropped += it->second.size();
-                        it = data.added.erase(it);
-                    }
-                    else
-                        ++it;
-                // Instances placed inside the old part's contents (not on the part itself, which
-                // stays): to the top level, where they stand in the world.
-                const std::string under = lineId + "/" + inside;
-                for (SceneDocument::Snapshot& below : line.belowAfter)
-                    if (below.data.parent.rfind(under, 0) == 0)
-                    {
-                        const flecs::entity entity = document.FindInstance(below.data.id);
-                        donut::math::float3 position, rotation, scale;
-                        DecomposeTransform(document.WorldOf(entity), below.data.rotation, position, rotation, scale);
-                        below.data.parent.clear();
-                        below.data.position = position;
-                        below.data.rotation = rotation;
-                        below.data.scale = scale;
-                        ++m_movedOut;
-                    }
+                m_report->clear();
+                for (const std::string& why : refused)
+                    *m_report += (m_report->empty() ? "" : "; ") + why;
             }
-            if (m_lines.empty())
-            {
-                if (m_report)
-                {
-                    m_report->clear();
-                    for (const std::string& why : refused)
-                        *m_report += (m_report->empty() ? "" : "; ") + why;
-                }
-                return false;
-            }
+            return false;
         }
-        for (const Line& line : m_lines)
-            Rebuild(document, line.after, line.belowAfter);
-        scene.SetSelection(scene.Selection());   // same addresses, new entities
-        return true;
     }
+    for (const Line& line : m_lines)
+        Rebuild(document, line.after, line.belowAfter);
+    scene.SetSelection(scene.Selection());   // same addresses, new entities
+    return true;
+}
 
     void SwapNestedPrefabCommand::Undo(EditorScene& scene)
     {
@@ -1260,17 +1340,17 @@ namespace ray
         return value;
     }
 
-    bool ApplyToPrefabCommand::Do(EditorScene& scene)
+bool ApplyToPrefabCommand::Do(EditorScene& scene)
+{
+    if (!m_write(m_prefab, m_after))
+        return false;
+    if (m_replace && !m_replace->Do(scene))
     {
-        if (!m_write(m_prefab, m_after))
-            return false;
-        if (m_replace && !m_replace->Do(scene))
-        {
-            m_write(m_prefab, m_before);
-            return false;
-        }
-        return true;
+        m_write(m_prefab, m_before);
+        return false;
     }
+    return true;
+}
 
     void ApplyToPrefabCommand::Undo(EditorScene& scene)
     {
@@ -1328,44 +1408,61 @@ namespace ray
         return value;
     }
 
-    bool ReorderInstancesCommand::Do(EditorScene& scene)
+bool ReorderInstancesCommand::Do(EditorScene& scene)
+{
+    SceneDocument& document = scene.Document();
+    if (m_after_.empty())
     {
-        SceneDocument& document = scene.Document();
-        if (m_after_.empty())
+        // The new order: everything else as it is, the moved ones (in file order) at the drop.
+        const std::unordered_set<std::string> moving(m_ids.begin(), m_ids.end());
+        if (moving.count(m_target))
+            return false;   // dropped on itself
+
+        std::vector<flecs::entity> rest, moved;
+        for (flecs::entity instance : document.InstancesInOrder())
         {
-            // The new order: everything else as it is, the moved ones (in file order) at the drop.
-            const std::unordered_set<std::string> moving(m_ids.begin(), m_ids.end());
-            if (moving.count(m_target))
-                return false;   // dropped on itself
-            std::vector<flecs::entity> rest, moved;
-            for (flecs::entity instance : document.InstancesInOrder())
-                (moving.count(instance.get<InstanceInfo>().id) ? moved : rest).push_back(instance);
-            if (moved.empty())
-                return false;
-            auto at = std::find_if(rest.begin(), rest.end(), [&](flecs::entity e) { return e.get<InstanceInfo>().id == m_target; });
-            if (at == rest.end())
-                return false;
-            if (m_after)
-                ++at;
-            rest.insert(at, moved.begin(), moved.end());
-            // Number them again; only those whose number changes are touched.
-            for (uint32_t order = 0; order < rest.size(); ++order)
-            {
-                const InstanceInfo& info = rest[order].get<InstanceInfo>();
-                if (info.order != order)
-                {
-                    m_before.push_back({ info.id, info.order });
-                    m_after_.push_back({ info.id, order });
-                }
-            }
-            if (m_after_.empty())
-                return false;   // already there
+            const InstanceInfo& info = instance.get<InstanceInfo>();
+            (moving.count(info.id) ? moved : rest).push_back(instance);
         }
-        for (const auto& [id, order] : m_after_)
-            if (flecs::entity instance = document.FindInstance(id))
-                document.SetOrder(instance, order);
-        return true;
+
+        if (moved.empty())
+            return false;
+
+        auto at = std::find_if(rest.begin(), rest.end(), [&](const flecs::entity& e) {
+            return e.get<InstanceInfo>().id == m_target;
+        });
+
+        if (at == rest.end())
+            return false;
+
+        if (m_after)
+            ++at;
+
+        rest.insert(at, moved.begin(), moved.end());
+
+        // Number them again; only those whose number changes are touched.
+        for (uint32_t order = 0; order < rest.size(); ++order)
+        {
+            const InstanceInfo& info = rest[order].get<InstanceInfo>();
+            if (info.order != order)
+            {
+                m_before.push_back({ info.id, info.order });
+                m_after_.push_back({ info.id, order });
+            }
+        }
+
+        if (m_after_.empty())
+            return false;   // already there
     }
+
+    for (const auto& [id, order] : m_after_)
+    {
+        if (flecs::entity instance = document.FindInstance(id))
+            document.SetOrder(instance, order);
+    }
+
+    return true;
+}
 
     void ReorderInstancesCommand::Undo(EditorScene& scene)
     {
@@ -1399,106 +1496,119 @@ namespace ray
         return value;
     }
 
-    void ParentInstancesCommand::Apply(EditorScene& scene, bool forward)
+void ParentInstancesCommand::Apply(EditorScene& scene, bool forward)
+{
+    SceneDocument& document = scene.Document();
+    if (forward)
     {
-        SceneDocument& document = scene.Document();
-        if (forward)
-        {
-            for (const Move& move : m_moves)
-                if (flecs::entity line = document.FindInstance(move.id))
-                {
-                    document.SetParent(line, move.after.parent, false);
-                    document.SetPlacement(line, move.after.placement);
-                }
-            for (const auto& [id, order] : m_orderAfter)
-                if (flecs::entity line = document.FindInstance(id))
-                    document.SetOrder(line, order);
-            return;
-        }
-        for (auto it = m_moves.rbegin(); it != m_moves.rend(); ++it)
-            if (flecs::entity line = document.FindInstance(it->id))
-            {
-                document.SetParent(line, it->before.parent, false);
-                document.SetPlacement(line, it->before.placement);
-            }
-        for (const auto& [id, order] : m_orderBefore)
-            if (flecs::entity line = document.FindInstance(id))
-                document.SetOrder(line, order);
-    }
-
-    bool ParentInstancesCommand::Do(EditorScene& scene)
-    {
-        SceneDocument& document = scene.Document();
-        if (!m_moves.empty())
-        {
-            Apply(scene, true);
-            return true;
-        }
-        if (!m_parent.empty())
-        {
-            const flecs::entity parent = document.Find(m_parent);
-            if (!parent)
-            {
-                m_refused = "there's nothing at " + m_parent;
-                return false;
-            }
-            m_parentName = SceneDocument::NameOf(parent);
-        }
-        // Only the moved ones on top: one inside another moves with it.
-        size_t parts = 0;
-        std::vector<flecs::entity> lines = TopLines(document, m_ids, &parts);
-        if (parts > 0)
-            m_refused = "parts of a prefab stay where the prefab puts them (open the prefab to rearrange it, step 8)";
-        for (flecs::entity line : lines)
-        {
-            Move move;
-            move.id = line.get<InstanceInfo>().id;
-            move.before = { document.ParentAddress(line), document.GetPlacement(line), line.get<InstanceInfo>().order };
-            std::string why;
-            if (!document.SetParent(line, m_parent, true, &why))
-            {
-                m_refused = SceneDocument::NameOf(line) + ": " + why;
-                continue;
-            }
-            move.after = { document.ParentAddress(line), document.GetPlacement(line), move.before.order };
-            m_moves.push_back(std::move(move));
-        }
-        if (m_report)
-            *m_report = m_refused;
-        m_report = nullptr;   // told once; the caller's string doesn't outlive this call
-        if (m_moves.empty())
-            return false;
-
-        // Where they go among their new siblings: next to `sibling`, or last. Siblings are in file
-        // order, so they move in the file: just before or after the sibling, or to the end.
-        std::unordered_set<std::string> moving;
         for (const Move& move : m_moves)
-            moving.insert(move.id);
-        std::vector<flecs::entity> rest, moved;
-        for (flecs::entity line : document.InstancesInOrder())
-            (moving.count(line.get<InstanceInfo>().id) ? moved : rest).push_back(line);
-        auto at = rest.end();
-        if (!m_sibling.empty())
         {
-            at = std::find_if(rest.begin(), rest.end(), [&](flecs::entity e) { return e.get<InstanceInfo>().id == m_sibling; });
-            if (at != rest.end() && m_after)
-                ++at;
-        }
-        rest.insert(at, moved.begin(), moved.end());
-        for (uint32_t order = 0; order < rest.size(); ++order)
-        {
-            const InstanceInfo& info = rest[order].get<InstanceInfo>();
-            if (info.order != order)
+            if (flecs::entity line = document.FindInstance(move.id))
             {
-                m_orderBefore.push_back({ info.id, info.order });
-                m_orderAfter.push_back({ info.id, order });
+                document.SetParent(line, move.after.parent, false);
+                document.SetPlacement(line, move.after.placement);
             }
         }
         for (const auto& [id, order] : m_orderAfter)
+        {
             if (flecs::entity line = document.FindInstance(id))
+            {
                 document.SetOrder(line, order);
+            }
+        }
+        return;
+    }
+    for (auto it = m_moves.rbegin(); it != m_moves.rend(); ++it)
+    {
+        if (flecs::entity line = document.FindInstance(it->id))
+        {
+            document.SetParent(line, it->before.parent, false);
+            document.SetPlacement(line, it->before.placement);
+        }
+    }
+    for (const auto& [id, order] : m_orderBefore)
+    {
+        if (flecs::entity line = document.FindInstance(id))
+        {
+            document.SetOrder(line, order);
+        }
+    }
+}
+
+bool ParentInstancesCommand::Do(EditorScene& scene)
+{
+    SceneDocument& document = scene.Document();
+    if (!m_moves.empty())
+    {
+        Apply(scene, true);
         return true;
     }
+    if (!m_parent.empty())
+    {
+        const flecs::entity parent = document.Find(m_parent);
+        if (!parent)
+        {
+            m_refused = "there's nothing at " + m_parent;
+            return false;
+        }
+        m_parentName = SceneDocument::NameOf(parent);
+    }
+    // Only the moved ones on top: one inside another moves with it.
+    size_t parts = 0;
+    const auto& lines = TopLines(document, m_ids, &parts);
+    if (parts > 0)
+        m_refused = "parts of a prefab stay where the prefab puts them (open the prefab to rearrange it, step 8)";
+    for (flecs::entity line : lines)
+    {
+        Move move;
+        const InstanceInfo& info = line.get<InstanceInfo>();
+        move.id = info.id;
+        move.before = { document.ParentAddress(line), document.GetPlacement(line), info.order };
+        std::string why;
+        if (!document.SetParent(line, m_parent, true, &why))
+        {
+            m_refused = SceneDocument::NameOf(line) + ": " + why;
+            continue;
+        }
+        move.after = { document.ParentAddress(line), document.GetPlacement(line), move.before.order };
+        m_moves.push_back(std::move(move));
+    }
+    if (m_report)
+        *m_report = m_refused;
+    m_report = nullptr;   // told once; the caller's string doesn't outlive this call
+    if (m_moves.empty())
+        return false;
+
+    // Where they go among their new siblings: next to `sibling`, or last. Siblings are in file
+    // order, so they move in the file: just before or after the sibling, or to the end.
+    std::unordered_set<std::string> moving;
+    for (const Move& move : m_moves)
+        moving.insert(move.id);
+    std::vector<flecs::entity> rest, moved;
+    for (flecs::entity line : document.InstancesInOrder())
+        (moving.count(line.get<InstanceInfo>().id) ? moved : rest).push_back(line);
+    auto at = rest.end();
+    if (!m_sibling.empty())
+    {
+        at = std::find_if(rest.begin(), rest.end(), [&](flecs::entity e) { return e.get<InstanceInfo>().id == m_sibling; });
+        if (at != rest.end() && m_after)
+            ++at;
+    }
+    rest.insert(at, moved.begin(), moved.end());
+    for (uint32_t order = 0; order < rest.size(); ++order)
+    {
+        const InstanceInfo& info = rest[order].get<InstanceInfo>();
+        if (info.order != order)
+        {
+            m_orderBefore.push_back({ info.id, info.order });
+            m_orderAfter.push_back({ info.id, order });
+        }
+    }
+    for (const auto& [id, order] : m_orderAfter)
+        if (flecs::entity line = document.FindInstance(id))
+            document.SetOrder(line, order);
+    return true;
+}
 
     void ParentInstancesCommand::Undo(EditorScene& scene)
     {
@@ -1522,17 +1632,17 @@ namespace ray
         return entity.owns<ray::Name>() ? entity.get<ray::Name>().value : std::string();
     }
 
-    bool RenameCommand::Do(EditorScene& scene)
-    {
-        const flecs::entity entity = scene.Document().Find(m_id);
-        if (!entity)
-            return false;
-        m_before = OwnName(entity);
-        if (m_before == m_after || (m_after.empty() == m_before.empty() && SceneDocument::NameOf(entity) == m_after))
-            return false;
-        scene.Document().SetName(entity, m_after);
-        return true;
-    }
+bool RenameCommand::Do(EditorScene& scene)
+{
+    const flecs::entity& entity = scene.Document().Find(m_id);
+    if (!entity)
+        return false;
+    m_before = OwnName(entity);
+    if (m_before == m_after || (m_after.empty() == m_before.empty() && SceneDocument::NameOf(entity) == m_after))
+        return false;
+    scene.Document().SetName(entity, m_after);
+    return true;
+}
 
     void RenameCommand::Undo(EditorScene& scene)
     {
@@ -1558,74 +1668,77 @@ namespace ray
         return value;
     }
 
-    bool ComponentCommand::Do(EditorScene& scene)
+bool ComponentCommand::Do(EditorScene& scene)
+{
+    SceneDocument& document = scene.Document();
+    if (!m_edits.empty())
     {
-        SceneDocument& document = scene.Document();
-        if (!m_edits.empty())
-        {
-            for (const auto& [line, edits] : m_edits)
-                if (flecs::entity entity = document.FindInstance(line))
-                    document.SetEdits(entity, edits.second);
-            return true;
-        }
-        std::unordered_map<std::string, size_t> owners;
-        for (const std::string& id : m_ids)
-        {
-            const flecs::entity entity = document.Find(id);
-            if (!entity)
-                continue;
-            const flecs::entity owner = SceneDocument::OwnerOf(entity);
-            const std::string lineId = owner.get<InstanceInfo>().id;
-            const InstanceEdits before = document.GetEdits(owner);
-            bool done = false;
-            std::string error;
-            // The prefab's component of this type, if it has one.
-            std::string prefabId;
-            const flecs::entity node = entity.target(flecs::IsA);
-            if (const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr)
-                if (const auto it = info->componentIds.find(m_type); it != info->componentIds.end())
-                    prefabId = it->second;
-            switch (m_action)
-            {
-            case Action::Add:
-                done = !document.AddComponent(entity, m_type, error).empty();
-                if (!done)
-                    m_refused = error;
-                break;
-            case Action::Remove:
-            {
-                std::string target;
-                for (const auto& [added, fields] : SceneDocument::AddedComponents(entity))
-                    if (ComponentData{ added }.Type() == m_type)
-                        target = added;
-                if (target.empty() && !prefabId.empty() && !SceneDocument::IsRemoved(entity, prefabId))
-                    target = prefabId;
-                if (!target.empty())
-                {
-                    m_erased += document.RemoveComponent(entity, target);
-                    done = true;
-                }
-                break;
-            }
-            case Action::Restore:
-                done = !prefabId.empty() && document.RestoreComponent(entity, prefabId);
-                break;
-            }
-            if (!done)
-                continue;
-            ++m_changed;
-            const auto [it, fresh] = owners.try_emplace(lineId, m_edits.size());
-            if (fresh)
-                m_edits.push_back({ lineId, { before, InstanceEdits() } });
-            m_edits[it->second].second.second = document.GetEdits(owner);
-        }
-        if (m_edits.empty() && m_refused.empty())
-            m_refused = "nothing selected has that component";
-        if (m_report)
-            *m_report = m_edits.empty() ? m_refused : std::string();
-        m_report = nullptr;   // told once; the caller's string doesn't outlive this call
-        return !m_edits.empty();
+        for (const auto& [line, edits] : m_edits)
+            if (flecs::entity entity = document.FindInstance(line))
+                document.SetEdits(entity, edits.second);
+        return true;
     }
+    std::unordered_map<std::string, size_t> owners;
+    for (const std::string& id : m_ids)
+    {
+        const flecs::entity entity = document.Find(id);
+        if (!entity)
+            continue;
+        const flecs::entity owner = SceneDocument::OwnerOf(entity);
+        const std::string lineId = owner.get<InstanceInfo>().id;
+        const InstanceEdits before = document.GetEdits(owner);
+        bool done = false;
+        std::string error;
+        // The prefab's component of this type, if it has one.
+        std::string prefabId;
+        const flecs::entity node = entity.target(flecs::IsA);
+        if (const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr)
+            if (const auto it = info->componentIds.find(m_type); it != info->componentIds.end())
+                prefabId = it->second;
+        switch (m_action)
+        {
+        case Action::Add:
+            done = !document.AddComponent(entity, m_type, error).empty();
+            if (!done)
+                m_refused = error;
+            break;
+        case Action::Remove:
+        {
+            std::string target;
+            for (const auto& [added, fields] : SceneDocument::AddedComponents(entity))
+                if (ComponentData{ added }.Type() == m_type)
+                {
+                    target = added;
+                    break;
+                }
+            if (target.empty() && !prefabId.empty() && !SceneDocument::IsRemoved(entity, prefabId))
+                target = prefabId;
+            if (!target.empty())
+            {
+                m_erased += document.RemoveComponent(entity, target);
+                done = true;
+            }
+            break;
+        }
+        case Action::Restore:
+            done = !prefabId.empty() && document.RestoreComponent(entity, prefabId);
+            break;
+        }
+        if (!done)
+            continue;
+        ++m_changed;
+        const auto [it, fresh] = owners.try_emplace(lineId, m_edits.size());
+        if (fresh)
+            m_edits.push_back({ lineId, { before, InstanceEdits() } });
+        m_edits[it->second].second.second = document.GetEdits(owner);
+    }
+    if (m_edits.empty() && m_refused.empty())
+        m_refused = "nothing selected has that component";
+    if (m_report)
+        *m_report = m_edits.empty() ? m_refused : std::string();
+    m_report = nullptr;   // told once; the caller's string doesn't outlive this call
+    return !m_edits.empty();
+}
 
     void ComponentCommand::Undo(EditorScene& scene)
     {
