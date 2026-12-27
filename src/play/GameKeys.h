@@ -54,35 +54,38 @@ namespace ray
 
     // UI U6b: what was typed this frame, for a Text Field (PlayInput's typed, textKeys, pasted), from
     // ImGui's input: the characters and editing keys with the system's key repeat.
-    inline void FillTextInput(PlayInput& game)
+inline void FillTextInput(PlayInput& game)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    game.typedCount = 0;
+    const int maxTypedCount = 32;
+    const int inputQueueSize = io.InputQueueCharacters.Size;
+    for (int i = 0; i < inputQueueSize && game.typedCount < maxTypedCount; ++i)
+        game.typed[game.typedCount++] = uint32_t(io.InputQueueCharacters[i]);
+    
+    auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, true); };
+    const bool ctrl = io.KeyCtrl || io.KeySuper;
+    uint16_t keys = 0;
+    keys |= pressed(ImGuiKey_LeftArrow) ? kTextKeyLeft : 0;
+    keys |= pressed(ImGuiKey_RightArrow) ? kTextKeyRight : 0;
+    keys |= pressed(ImGuiKey_Home) ? kTextKeyHome : 0;
+    keys |= pressed(ImGuiKey_End) ? kTextKeyEnd : 0;
+    keys |= pressed(ImGuiKey_Backspace) ? kTextKeyBackspace : 0;
+    keys |= pressed(ImGuiKey_Delete) ? kTextKeyDelete : 0;
+    keys |= ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ? kTextKeyEnter : 0;
+    keys |= ImGui::IsKeyPressed(ImGuiKey_Escape, false) ? kTextKeyEscape : 0;
+    keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false) ? kTextKeySelectAll : 0;
+    keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) ? kTextKeyCopy : 0;
+    keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false) ? kTextKeyCut : 0;
+    keys |= io.KeyShift ? kTextKeyShift : 0;
+    keys |= ctrl ? kTextKeyWord : 0;
+    game.pasted[0] = '\0';
+    if (ctrl && pressed(ImGuiKey_V))
     {
-        const ImGuiIO& io = ImGui::GetIO();
-        game.typedCount = 0;
-        for (int i = 0; i < io.InputQueueCharacters.Size && game.typedCount < 32; ++i)
-            game.typed[game.typedCount++] = uint32_t(io.InputQueueCharacters[i]);
-        auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, true); };
-        const bool ctrl = io.KeyCtrl || io.KeySuper;
-        uint16_t keys = 0;
-        keys |= pressed(ImGuiKey_LeftArrow) ? kTextKeyLeft : 0;
-        keys |= pressed(ImGuiKey_RightArrow) ? kTextKeyRight : 0;
-        keys |= pressed(ImGuiKey_Home) ? kTextKeyHome : 0;
-        keys |= pressed(ImGuiKey_End) ? kTextKeyEnd : 0;
-        keys |= pressed(ImGuiKey_Backspace) ? kTextKeyBackspace : 0;
-        keys |= pressed(ImGuiKey_Delete) ? kTextKeyDelete : 0;
-        keys |= ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ? kTextKeyEnter : 0;
-        keys |= ImGui::IsKeyPressed(ImGuiKey_Escape, false) ? kTextKeyEscape : 0;
-        keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false) ? kTextKeySelectAll : 0;
-        keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) ? kTextKeyCopy : 0;
-        keys |= ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false) ? kTextKeyCut : 0;
-        keys |= io.KeyShift ? kTextKeyShift : 0;
-        keys |= ctrl ? kTextKeyWord : 0;
-        game.pasted[0] = '\0';
-        if (ctrl && pressed(ImGuiKey_V))
-        {
-            keys |= kTextKeyPaste;
-            if (const char* text = ImGui::GetClipboardText())
-                std::snprintf(game.pasted, sizeof(game.pasted), "%s", text);
-        }
-        game.textKeys = keys;
+        keys |= kTextKeyPaste;
+        if (const char* text = ImGui::GetClipboardText())
+            std::snprintf(game.pasted, sizeof(game.pasted), "%s", text);
     }
+    game.textKeys = keys;
+}
 }
