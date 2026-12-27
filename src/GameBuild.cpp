@@ -32,21 +32,21 @@ namespace ray
 #endif
 
         // `inner` is `outer` or inside it.
-        bool IsInside(const fs::path& inner, const fs::path& outer)
-        {
-            std::error_code ec;
-            const fs::path a = fs::weakly_canonical(fs::absolute(inner, ec), ec);
-            const fs::path b = fs::weakly_canonical(fs::absolute(outer, ec), ec);
-            auto i = a.begin();
-            for (auto j = b.begin(); j != b.end(); ++j, ++i)
-            {
-                if (j->empty())
-                    continue;   // (a trailing separator)
-                if (i == a.end() || *i != *j)
-                    return false;
-            }
-            return true;
-        }
+bool IsInside(const fs::path& inner, const fs::path& outer)
+{
+    std::error_code ec;
+    const fs::path a = fs::weakly_canonical(fs::absolute(inner, ec), ec);
+    const fs::path b = fs::weakly_canonical(fs::absolute(outer, ec), ec);
+    auto i = a.begin();
+    for (auto j = b.begin(); j != b.end(); ++j, ++i)
+    {
+        if (j->empty())
+            continue;   // (a trailing separator)
+        if (i == a.end() || *i != *j)
+            return false;
+    }
+    return true;
+}
 
         bool SameFolder(const fs::path& a, const fs::path& b)
         {
@@ -62,18 +62,18 @@ namespace ray
         }
 
         // A game built here before: its pack in the folder, or on a Mac inside an app in it.
-        bool HasBuiltGame(const fs::path& output)
-        {
-            std::error_code ec;
+bool HasBuiltGame(const fs::path& output)
+{
+    std::error_code ec;
 #ifdef __APPLE__
-            for (const auto& entry : fs::directory_iterator(output, ec))
-                if (entry.path().extension() == ".app" && fs::exists(entry.path() / "Contents" / "Resources" / kGamePackName, ec))
-                    return true;
-            return false;
+    for (const auto& entry : fs::directory_iterator(output, ec))
+        if (entry.path().extension() == ".app" && fs::exists(entry.path() / "Contents" / "Resources" / kGamePackName, ec))
+            return true;
+    return false;
 #else
-            return fs::exists(output / kGamePackName, ec);
+    return fs::exists(output / kGamePackName, ec);
 #endif
-        }
+}
 
         // Nothing in it (but the file Finder leaves in every folder it shows).
         bool IsEmptyFolder(const fs::path& folder)
@@ -86,17 +86,19 @@ namespace ray
         }
 
         // An engine's program or library: beside its resources in a build folder, in its app's MacOS and Frameworks otherwise.
-        fs::path EngineBinary(const fs::path& engineFolder, const std::string& name)
-        {
-            std::error_code ec;
+fs::path EngineBinary(const fs::path& engineFolder, const std::string& name)
+{
+    std::error_code ec;
 #ifdef __APPLE__
-            for (const char* folder : { "MacOS", "Frameworks" })
-                if (const fs::path inApp = engineFolder.parent_path() / folder / name;
-                    engineFolder.filename() == "Resources" && fs::is_regular_file(inApp, ec))
-                    return inApp;
+    for (const char* folder : { "MacOS", "Frameworks" })
+    {
+        const fs::path inApp = engineFolder.parent_path() / folder / name;
+        if (engineFolder.filename() == "Resources" && fs::is_regular_file(inApp, ec))
+            return inApp;
+    }
 #endif
-            return engineFolder / name;
-        }
+    return engineFolder / name;
+}
 
         double Megabytes(uintmax_t bytes) { return double(bytes) / (1024.0 * 1024.0); }
     }
@@ -126,36 +128,36 @@ namespace ray
         return name.empty() ? "Game" : name;
     }
 
-    bool CheckGameFolder(const fs::path& output, const fs::path& projectFolder, const fs::path& engineFolder, std::string& error)
+bool CheckGameFolder(const fs::path& output, const fs::path& projectFolder, const fs::path& engineFolder, std::string& error)
+{
+    if (output.empty())
     {
-        if (output.empty())
-        {
-            error = "Choose a folder to build the game into.";
-            return false;
-        }
-        if (IsInside(output, projectFolder))
-        {
-            error = "The game can't be built inside the project's folder (" + ToUtf8(projectFolder) + "): choose a folder outside it.";
-            return false;
-        }
-        if (!engineFolder.empty() && SameFolder(output, engineFolder))
-        {
-            error = "The game can't be built into the engine's own folder: choose another.";
-            return false;
-        }
-        std::error_code ec;
-        if (!fs::exists(output, ec))
-            return true;
-        if (!fs::is_directory(output, ec))
-        {
-            error = ToUtf8(output) + " is a file, not a folder.";
-            return false;
-        }
-        if (IsEmptyFolder(output) || HasBuiltGame(output))
-            return true;
-        error = ToUtf8(output) + " has other files in it. Build into an empty or new folder (or one a game was built into before).";
+        error = "Choose a folder to build the game into.";
         return false;
     }
+    if (IsInside(output, projectFolder))
+    {
+        error = "The game can't be built inside the project's folder (" + ToUtf8(projectFolder) + "): choose a folder outside it.";
+        return false;
+    }
+    if (!engineFolder.empty() && SameFolder(output, engineFolder))
+    {
+        error = "The game can't be built into the engine's own folder: choose another.";
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::exists(output, ec))
+        return true;
+    if (!fs::is_directory(output, ec))
+    {
+        error = ToUtf8(output) + " is a file, not a folder.";
+        return false;
+    }
+    if (IsEmptyFolder(output) || HasBuiltGame(output))
+        return true;
+    error = ToUtf8(output) + " has other files in it. Build into an empty or new folder (or one a game was built into before).";
+    return false;
+}
 
     GameLayout GameLayoutFor(const fs::path& output, const std::string& programName)
     {
@@ -168,106 +170,107 @@ namespace ray
 #endif
     }
 
-    bool GameNeedsEngineFile(const fs::path& to)
+bool GameNeedsEngineFile(const fs::path& to)
+{
+    std::string path = to.generic_string();
+    std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    const fs::path name = fs::path(path).filename();
+    // Beside the exe, never: NVIDIA's DLSS library or Streamline's (a denoiser plugin's files live in plugins/,
+    // and go with the game only when installed; a build folder from before 2026-12-08 still has copies beside
+    // the exe), and the tests' own libraries.
+    if (path.find('/') == std::string::npos)
     {
-        std::string path = to.generic_string();
-        std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        const fs::path name = fs::path(path).filename();
-        // Beside the exe, never: NVIDIA's DLSS library or Streamline's (a denoiser plugin's files live in plugins/,
-        // and go with the game only when installed; a build folder from before 2026-12-08 still has copies beside
-        // the exe), and the tests' own libraries.
-        if (path.find('/') == std::string::npos)
-        {
-            const std::string file = name.string();
-            if (file.rfind("nvngx_", 0) == 0 || file.rfind("sl.", 0) == 0 || file == "testcode.dll"
-                || (file.size() >= 14 && file.compare(file.size() - 14, 14, "testplugin.dll") == 0))
-                return false;
-        }
-        // The shader tool's notes on what it compiled: only for compiling again, and they name this computer's folders.
-        if (name.string().rfind(".shadermake", 0) == 0)
+        const std::string file = name.string();
+        if (file.rfind("nvngx_", 0) == 0 || file.rfind("sl.", 0) == 0 || file == "testcode.dll"
+            || (file.size() >= 14 && file.compare(file.size() - 14, 14, "testplugin.dll") == 0))
             return false;
-        // DirectX 12's debug layer: only for --debug, which a game's players don't use.
-        if (path == "d3d12/d3d12sdklayers.dll")
-            return false;
-        // The engine's shaders only the editor runs: the reference path tracer (2026-10-27: a game
-        // has none), clicking to select and the selection outline, the deform bench.
-        if (path.rfind("shaders/rayengine/", 0) == 0)
-        {
-            if (name == "pathtrace.bin" || name == "pathtracedxr.bin")
-                return false;
-            for (const char* folder : { "/editor/", "/bench/" })
-                if (path.find(folder) != std::string::npos)
-                    return false;
-        }
-        return true;
     }
+    // The shader tool's notes on what it compiled: only for compiling again, and they name this computer's folders.
+    if (name.string().rfind(".shadermake", 0) == 0)
+        return false;
+    // DirectX 12's debug layer: only for --debug, which a game's players don't use.
+    if (path == "d3d12/d3d12sdklayers.dll")
+        return false;
+    // The engine's shaders only the editor runs: the reference path tracer (2026-10-27: a game
+    // has none), clicking to select and the selection outline, the deform bench.
+    if (path.rfind("shaders/rayengine/", 0) == 0)
+    {
+        if (name == "pathtrace.bin" || name == "pathtracedxr.bin")
+            return false;
+        for (const char* folder : { "/editor/", "/bench/" })
+            if (path.find(folder) != std::string::npos)
+                return false;
+    }
+    return true;
+}
 
-    std::vector<GameFileCopy> EngineFilesForGame(const fs::path& engineFolder, const fs::path& sourceFolder, const std::string& programName,
-        std::vector<std::string>& missing, std::vector<std::string>& warnings)
+std::vector<GameFileCopy> EngineFilesForGame(const fs::path& engineFolder, const fs::path& sourceFolder, const std::string& programName,
+    std::vector<std::string>& missing, std::vector<std::string>& warnings)
+{
+    std::vector<GameFileCopy> files;
+    files.reserve(10); // Pre-allocate vector with an estimated size
+    std::error_code ec;
+    const fs::path player = EngineBinary(engineFolder, std::string("RayPlayer") + kProgramSuffix);
+    if (fs::is_regular_file(player, ec))
+        files.push_back({ player, programName + kProgramSuffix });
+    else
+        missing.push_back("the player (" + ToUtf8(player) + "): build the RayPlayer target");
+    // The runtime libraries beside the programs (Visual C++'s, the upscaler's).
+    for (const auto& entry : fs::directory_iterator(engineFolder, ec))
     {
-        std::vector<GameFileCopy> files;
-        std::error_code ec;
-        const fs::path player = EngineBinary(engineFolder, std::string("RayPlayer") + kProgramSuffix);
-        if (fs::is_regular_file(player, ec))
-            files.push_back({ player, programName + kProgramSuffix });
-        else
-            missing.push_back("the player (" + ToUtf8(player) + "): build the RayPlayer target");
-        // The runtime libraries beside the programs (Visual C++'s, the upscaler's).
-        for (const auto& entry : fs::directory_iterator(engineFolder, ec))
-        {
-            std::string extension = entry.path().extension().string();
-            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-            // (Not the tests' sample code library, built beside the programs.)
-            if (extension == ".dll" && entry.is_regular_file(ec) && entry.path().stem() != "TestCode")
-                files.push_back({ entry.path(), entry.path().filename() });
-        }
-        // The Mac's graphics (cmake/MacNri.cmake): the player doesn't start without them.
-#ifdef __APPLE__
-        for (const char* library : { "libNRI.dylib", kAppleShaderConverter })
-        {
-            const fs::path from = EngineBinary(engineFolder, library);
-            if (fs::is_regular_file(from, ec))
-                files.push_back({ from, library });
-            else
-                missing.push_back("the graphics library (" + ToUtf8(from) + "): build the RayPlayer target");
-        }
-#endif
-        // FSR 3.1 on Linux (cmake/FsrLinux.cmake): the one library of the engine's own there.
-        if (fs::is_regular_file(engineFolder / "libray_fsr31.so", ec))
-            files.push_back({ engineFolder / "libray_fsr31.so", "libray_fsr31.so" });
-        // RayDenoiser's network, where the engine has one beside it: without it the game has no denoiser of the
-        // engine's own (found missing from games 2026-12-08, once no other denoiser was built in).
-        if (fs::is_regular_file(engineFolder / "raydenoiser.rdnn", ec))
-            files.push_back({ engineFolder / "raydenoiser.rdnn", "raydenoiser.rdnn" });
-        else
-            warnings.push_back("No raydenoiser.rdnn beside the engine (" + ToUtf8(engineFolder / "raydenoiser.rdnn")
-                + "): the game is built without RayDenoiser, and its picture stays noisy unless a denoiser plugin goes with it.");
-        if (fs::is_directory(engineFolder / "D3D12", ec))
-            AddFolder(engineFolder / "D3D12", "D3D12", files);
-        // An installed denoiser plugin with its maker's files (render/DenoiserPlugin.h): the game runs it as the
-        // editor does. Whoever ships the game ships them under their maker's terms.
-        // (Only one with everything it needs: a plugin whose maker's files were never installed stays behind.)
-        if (DenoiserPluginInstalled(engineFolder / "plugins"))
-            AddFolder(engineFolder / "plugins", "plugins", files);
-        if (fs::is_directory(engineFolder / "shaders", ec))
-            AddFolder(engineFolder / "shaders", "shaders", files);
-        else
-            missing.push_back("the engine's compiled shaders (" + ToUtf8(engineFolder / "shaders") + ")");
-        const fs::path fonts = fs::is_directory(engineFolder / "assets" / "fonts", ec) ? engineFolder / "assets" / "fonts"
-            : sourceFolder / "assets" / "fonts";
-        if (fs::is_directory(fonts, ec))
-            AddFolder(fonts, fs::path("assets") / "fonts", files);
-        else
-            missing.push_back("the player's font (assets/fonts)");
-        if (fs::is_directory(engineFolder / "licenses", ec))
-            AddFolder(engineFolder / "licenses", "licenses", files);
-        else
-            warnings.push_back("No licenses folder beside the engine (" + ToUtf8(engineFolder / "licenses")
-                + "): the game is built without the third-party notices it must ship with. Run CMake's configure again to make it.");
-        files.erase(std::remove_if(files.begin(), files.end(), [](const GameFileCopy& file) { return !GameNeedsEngineFile(file.to); }),
-            files.end());
-        return files;
+        std::string extension = entry.path().extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        // (Not the tests' sample code library, built beside the programs.)
+        if (extension == ".dll" && entry.is_regular_file(ec) && entry.path().stem() != "TestCode")
+            files.push_back({ entry.path(), entry.path().filename() });
     }
+    // The Mac's graphics (cmake/MacNri.cmake): the player doesn't start without them.
+#ifdef __APPLE__
+    for (const char* library : { "libNRI.dylib", kAppleShaderConverter })
+    {
+        const fs::path from = EngineBinary(engineFolder, library);
+        if (fs::is_regular_file(from, ec))
+            files.push_back({ from, library });
+        else
+            missing.push_back("the graphics library (" + ToUtf8(from) + "): build the RayPlayer target");
+    }
+#endif
+    // FSR 3.1 on Linux (cmake/FsrLinux.cmake): the one library of the engine's own there.
+    if (fs::is_regular_file(engineFolder / "libray_fsr31.so", ec))
+        files.push_back({ engineFolder / "libray_fsr31.so", "libray_fsr31.so" });
+    // RayDenoiser's network, where the engine has one beside it: without it the game has no denoiser of the
+    // engine's own (found missing from games 2026-12-08, once no other denoiser was built in).
+    if (fs::is_regular_file(engineFolder / "raydenoiser.rdnn", ec))
+        files.push_back({ engineFolder / "raydenoiser.rdnn", "raydenoiser.rdnn" });
+    else
+        warnings.push_back("No raydenoiser.rdnn beside the engine (" + ToUtf8(engineFolder / "raydenoiser.rdnn")
+            + "): the game is built without RayDenoiser, and its picture stays noisy unless a denoiser plugin goes with it.");
+    if (fs::is_directory(engineFolder / "D3D12", ec))
+        AddFolder(engineFolder / "D3D12", "D3D12", files);
+    // An installed denoiser plugin with its maker's files (render/DenoiserPlugin.h): the game runs it as the
+    // editor does. Whoever ships the game ships them under their maker's terms.
+    // (Only one with everything it needs: a plugin whose maker's files were never installed stays behind.)
+    if (DenoiserPluginInstalled(engineFolder / "plugins"))
+        AddFolder(engineFolder / "plugins", "plugins", files);
+    if (fs::is_directory(engineFolder / "shaders", ec))
+        AddFolder(engineFolder / "shaders", "shaders", files);
+    else
+        missing.push_back("the engine's compiled shaders (" + ToUtf8(engineFolder / "shaders") + ")");
+    const fs::path fonts = fs::is_directory(engineFolder / "assets" / "fonts", ec) ? engineFolder / "assets" / "fonts"
+        : sourceFolder / "assets" / "fonts";
+    if (fs::is_directory(fonts, ec))
+        AddFolder(fonts, fs::path("assets") / "fonts", files);
+    else
+        missing.push_back("the player's font (assets/fonts)");
+    if (fs::is_directory(engineFolder / "licenses", ec))
+        AddFolder(engineFolder / "licenses", "licenses", files);
+    else
+        warnings.push_back("No licenses folder beside the engine (" + ToUtf8(engineFolder / "licenses")
+            + "): the game is built without the third-party notices it must ship with. Run CMake's configure again to make it.");
+    files.erase(std::remove_if(files.begin(), files.end(), [](const GameFileCopy& file) { return !GameNeedsEngineFile(file.to); }),
+        files.end());
+    return files;
+}
 
     int BuildGame(const GameBuildSettings& settings, std::ostream& out)
     {
