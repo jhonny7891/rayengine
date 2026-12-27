@@ -24,35 +24,36 @@ namespace ray
     }
 
 
-    bool AgentAssetPath(const std::string& path, std::string& tidy, std::string& why)
+bool AgentAssetPath(const std::string& path, std::string& tidy, std::string& why)
+{
+    std::string p = path;
+    for (char& c : p)
+        if (c == '\\')
+            c = '/';
+    while (!p.empty() && p.back() == '/')
+        p.pop_back();
+    if (p.rfind("Assets/", 0) == 0)   // (the user's way of naming it)
+        p = p.substr(7);
+    else if (p == "Assets")
+        p.clear();
+    bool outside = !p.empty() && p.front() == '/';
+    outside = outside || p.find(':') != std::string::npos;
+    const size_t p_size = p.size();
+    for (size_t start = 0; start <= p_size && !outside;)
     {
-        std::string p = path;
-        for (char& c : p)
-            if (c == '\\')
-                c = '/';
-        while (!p.empty() && p.back() == '/')
-            p.pop_back();
-        if (p.rfind("Assets/", 0) == 0)   // (the user's way of naming it)
-            p = p.substr(7);
-        else if (p == "Assets")
-            p.clear();
-        bool outside = !p.empty() && p.front() == '/';
-        outside = outside || p.find(':') != std::string::npos;
-        for (size_t start = 0; start <= p.size() && !outside;)
-        {
-            const size_t end = std::min(p.find('/', start), p.size());
-            const std::string part = p.substr(start, end - start);
-            outside = part == ".." || part == "." || (part.empty() && !p.empty());
-            start = end + 1;
-        }
-        if (outside)
-        {
-            why = "\"" + path + "\" isn't a folder under Assets/ (write it like \"Prefabs/Coins\").";
-            return false;
-        }
-        tidy = p;
-        return true;
+        const size_t end = std::min(p.find('/', start), p_size);
+        const std::string part = p.substr(start, end - start);
+        outside = part == ".." || part == "." || (part.empty() && !p.empty());
+        start = end + 1;
     }
+    if (outside)
+    {
+        why = "\"" + path + "\" isn't a folder under Assets/ (write it like \"Prefabs/Coins\").";
+        return false;
+    }
+    tidy = p;
+    return true;
+}
 
     namespace
     {
@@ -93,16 +94,19 @@ namespace ray
             return p;
         }
 
-        bool ReadVector(const Json::Value& value, float3& out)
-        {
-            if (!value.isArray() || value.size() != 3)
-                return false;
-            for (Json::ArrayIndex i = 0; i < 3; ++i)
-                if (!value[i].isNumeric())
-                    return false;
-            out = float3(value[0].asFloat(), value[1].asFloat(), value[2].asFloat());
-            return true;
-        }
+bool ReadVector(const Json::Value& value, float3& out)
+{
+    if (!value.isArray() || value.size() != 3)
+        return false;
+    
+    Json::ArrayIndex size = value.size();
+    for (Json::ArrayIndex i = 0; i < size; ++i)
+        if (!value[i].isNumeric())
+            return false;
+    
+    out = float3(value[0].asFloat(), value[1].asFloat(), value[2].asFloat());
+    return true;
+}
 
         McpResult Done(const std::string& what, const Json::Value& extra = Json::Value(Json::objectValue))
         {
