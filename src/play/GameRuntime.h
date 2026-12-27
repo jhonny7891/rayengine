@@ -13,6 +13,7 @@
 // share their prefab's, so changing one would change them all).
 // Copyright (c) 2026 RayEngine contributors.
 #pragma once
+#include "project/AssetMeta.h"
 
 #include "play/PlacedDecals.h"
 #include "navigation/NavCrowd.h"
@@ -41,6 +42,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include "assets/MeshData.h"
 
 namespace ray
 {
@@ -238,6 +241,12 @@ namespace ray
             std::function<int(const std::string& name)> busOf;
         };
         void SetSoundHooks(SoundHooks hooks) { m_soundHooks = std::move(hooks); }
+        struct FractureHooks
+        {
+            std::function<bool(const Guid& mesh, int pieceCount, uint32_t seed,
+                std::vector<FracturedPiece>& pieces, std::map<std::string, Guid>& assignments)> fracture;
+        };
+        void SetFractureHooks(FractureHooks hooks) { m_fractureHooks = std::move(hooks); }
         // Compute Passes (decision 0024, Phase 3), answered by the program (Viewer), which runs them. `read`:
         // `resource` asked for, the newest copy arrived put in `out` (false: none yet, or, with `error`, no
         // such thing). `restart`: cleared before it next runs. `write`: a buffer's first elements, before it
@@ -360,6 +369,7 @@ namespace ray
         static uint64_t ApiFind(void* engine, const char* name);
         static uint64_t ApiParent(void* engine, uint64_t object);
         static uint64_t ApiSpawn(void* engine, const uint64_t* prefabGuid, const void* transform);
+        static uint64_t ApiSpawnMesh(void* engine, const char* meshName, const void* transform);
         static void ApiDestroy(void* engine, uint64_t object);
         static uint64_t ApiPlaceDecal(void* engine, const uint64_t* prefabGuid, const float* point, const float* normal,
             float turnDegrees, float scale, float seconds, float fadeSeconds);
@@ -532,6 +542,36 @@ namespace ray
         };
         static constexpr uint64_t kPendingBit = 1ull << 63;
         std::vector<PendingSpawn> m_pendingSpawns;
+        struct PendingMeshSpawn
+        {
+            uint64_t handle = 0;
+            std::string meshName;
+            Transform transform{};
+        };
+        std::vector<PendingMeshSpawn> m_pendingMeshSpawns;
+
+        struct PendingFracture
+        {
+            uint64_t object = 0;
+            int pieceCount = 12;
+            uint32_t seed = 0;
+            std::vector<uint64_t> handles;
+        };
+        std::vector<PendingFracture> m_pendingFractures;
+        struct StaggeredShard
+        {
+            uint64_t handle = 0;
+            Guid pieceGuid;
+            donut::math::float3 worldPos{};
+            donut::math::float3 worldRotDeg{};
+            donut::math::float3 worldScale{ 1.f, 1.f, 1.f };
+            MaterialSlots slots;
+        };
+        std::vector<StaggeredShard> m_staggeredShards;
+
+        FractureHooks m_fractureHooks;
+        static uint32_t ApiFracture(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max);
+
         // UI U5b: each List's rows, made and reused here (UpdateLists): the object, and the item it shows.
         struct ListRows
         {

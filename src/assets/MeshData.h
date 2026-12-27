@@ -133,5 +133,12 @@ namespace ray
     // deforms (`slotDeforms[slot]`), one bit each (bit v % 32 of word v / 32). Empty when every part
     // deforms (or none is told apart): every vertex moves. A tree's leaves sway, its trunk (another
     // material, not deforming) stays put; a vertex shared by both moves.
+    struct FracturedPiece
+    {
+        MeshData mesh;
+        donut::math::float3 offset = { 0.f, 0.f, 0.f };
+    };
+    std::vector<FracturedPiece> FractureMesh(const MeshData& mesh, int pieceCount, uint32_t seed);
+
     std::vector<uint32_t> DeformVertexMask(const MeshData& mesh, const std::vector<bool>& slotDeforms);
 }

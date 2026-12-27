@@ -34,6 +34,13 @@ namespace ray::Scene
     // the handle can be kept and compared at once, and is Valid (its components and transform
     // readable and changeable) from the next system on: a later phase, or next frame. The handle
     // is never Valid if the prefab isn't chosen or isn't in the project.
+    inline Object SpawnMesh(const char* meshName, const Transform& transform = {})
+    {
+        if (!detail::g_api || !detail::g_api->spawnMesh || !meshName || !*meshName)
+            return Object();
+        return Object(detail::g_api->spawnMesh(detail::g_api->engine, meshName, &transform));
+    }
+
     inline Object Spawn(const PrefabRef& prefab, const Transform& transform = {})
     {
         if (!detail::g_api || !prefab.Valid())

@@ -420,6 +420,8 @@ namespace ray::detail
         int (*computeWrite)(void* engine, uint64_t object, const char* buffer, const void* data, uint32_t count, uint32_t elementBytes);
         uint32_t (*shaderId)(void* engine, uint64_t object);
         uint64_t (*objectOfShaderId)(void* engine, uint32_t id);
+        uint32_t (*fracture)(void* engine, uint64_t object, int pieceCount, uint32_t seed, uint64_t* out, uint32_t max);
+        uint64_t (*spawnMesh)(void* engine, const char* meshName, const void* transform);
     };
 
     // What RayCodeLoad returns.
