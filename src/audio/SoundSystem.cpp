@@ -18,36 +18,36 @@ namespace ray
 {
     namespace
     {
-        const char* FormatName(ma_encoding_format format)
-        {
-            switch (format)
-            {
-            case ma_encoding_format_wav: return "WAV";
-            case ma_encoding_format_flac: return "FLAC";
-            case ma_encoding_format_mp3: return "MP3";
-            case ma_encoding_format_vorbis: return "Ogg Vorbis";
-            default: return "unknown";
-            }
-        }
+const char* FormatName(ma_encoding_format format)
+{
+    switch (format)
+    {
+    case ma_encoding_format_wav: return "WAV";
+    case ma_encoding_format_flac: return "FLAC";
+    case ma_encoding_format_mp3: return "MP3";
+    case ma_encoding_format_vorbis: return "Ogg Vorbis";
+    default: return "unknown";
+    }
+}
 
         // Which format the bytes are, by their first bytes (miniaudio tries each in turn otherwise, and
         // doesn't say which it found).
-        ma_encoding_format Sniff(const std::vector<uint8_t>& bytes)
-        {
-            auto starts = [&](const char* magic, size_t at = 0) {
-                const size_t n = std::strlen(magic);
-                return bytes.size() >= at + n && std::memcmp(bytes.data() + at, magic, n) == 0;
-            };
-            if (starts("RIFF") && starts("WAVE", 8))
-                return ma_encoding_format_wav;
-            if (starts("fLaC"))
-                return ma_encoding_format_flac;
-            if (starts("OggS"))
-                return ma_encoding_format_vorbis;
-            if (starts("ID3") || (bytes.size() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0))
-                return ma_encoding_format_mp3;
-            return ma_encoding_format_unknown;
-        }
+ma_encoding_format Sniff(const std::vector<uint8_t>& bytes)
+{
+    auto starts = [&](const char* magic, size_t at = 0) {
+        const size_t n = std::strlen(magic);
+        return bytes.size() >= at + n && std::memcmp(bytes.data() + at, magic, n) == 0;
+    };
+    if (starts("RIFF") && starts("WAVE", 8))
+        return ma_encoding_format_wav;
+    if (starts("fLaC"))
+        return ma_encoding_format_flac;
+    if (starts("OggS"))
+        return ma_encoding_format_vorbis;
+    if (starts("ID3") || (bytes.size() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0))
+        return ma_encoding_format_mp3;
+    return ma_encoding_format_unknown;
+}
 
         // The shortest start or stop: a sound cut mid-wave clicks.
         constexpr float kRampMilliseconds = 5.f;
@@ -97,66 +97,69 @@ namespace ray
             return milliseconds <= 0.f ? 0.f : std::exp(-1.f / (milliseconds * 0.001f * rate));
         }
 
-        void ProcessDynamics(ma_node* node, const float** in, ma_uint32* frameCountIn, float** out, ma_uint32* frameCountOut)
-        {
-            Dynamics& d = *reinterpret_cast<Dynamics*>(node);
-            const ma_uint32 frames = std::min(*frameCountIn, *frameCountOut);
-            *frameCountIn = frames;
-            *frameCountOut = frames;
-            const float* x = in[0];
-            float* y = out[0];
-            const ma_uint32 channels = d.channels;
-            const bool compress = d.compress.load(std::memory_order_relaxed);
-            const float threshold = FromDecibels(d.threshold.load(std::memory_order_relaxed));
-            const float slope = 1.f / std::max(d.ratio.load(std::memory_order_relaxed), 1.f) - 1.f;
-            const float attack = Smoothing(d.attack.load(std::memory_order_relaxed), d.rate);
-            const float release = Smoothing(d.release.load(std::memory_order_relaxed), d.rate);
-            const float makeup = compress ? FromDecibels(d.makeup.load(std::memory_order_relaxed)) : 1.f;
-            const bool limit = d.limit.load(std::memory_order_relaxed);
-            const float ceiling = FromDecibels(d.ceiling.load(std::memory_order_relaxed));
-            const float limitRelease = Smoothing(100.f, d.rate);
-            const float duckTarget = d.duckTarget.load(std::memory_order_relaxed);
-            const float duckSmoothing = Smoothing(1000.f * (duckTarget < d.duck ? d.duckAttack.load(std::memory_order_relaxed)
+void ProcessDynamics(ma_node* node, const float** in, ma_uint32* frameCountIn, float** out, ma_uint32* frameCountOut)
+{
+    Dynamics& d = *reinterpret_cast<Dynamics*>(node);
+    const ma_uint32 frames = std::min(*frameCountIn, *frameCountOut);
+    *frameCountIn = frames;
+    *frameCountOut = frames;
+    const float* const x = in[0];
+    float* const y = out[0];
+    const ma_uint32 channels = d.channels;
+    const bool compress = d.compress.load(std::memory_order_relaxed);
+    const float threshold = FromDecibels(d.threshold.load(std::memory_order_relaxed));
+    const float slope = 1.f / std::max(d.ratio.load(std::memory_order_relaxed), 1.f) - 1.f;
+    const float attack = Smoothing(d.attack.load(std::memory_order_relaxed), d.rate);
+    const float release = Smoothing(d.release.load(std::memory_order_relaxed), d.rate);
+    const float makeup = compress ? FromDecibels(d.makeup.load(std::memory_order_relaxed)) : 1.f;
+    const bool limit = d.limit.load(std::memory_order_relaxed);
+    const float ceiling = FromDecibels(d.ceiling.load(std::memory_order_relaxed));
+    const float limitRelease = Smoothing(100.f, d.rate);
+    const float duckTarget = d.duckTarget.load(std::memory_order_relaxed);
+    const float duckSmoothing = Smoothing(1000.f * (duckTarget < d.duck ? d.duckAttack.load(std::memory_order_relaxed)
                                                                                  : d.duckRelease.load(std::memory_order_relaxed)), d.rate);
-            float least = 1.f, loudest = 0.f;
-            for (ma_uint32 f = 0; f < frames; ++f)
-            {
-                float peak = 0.f;
-                for (ma_uint32 c = 0; c < channels; ++c)
-                    peak = std::max(peak, std::abs(x[f * channels + c]));
-                float gain = 1.f;
-                if (compress)
-                {
-                    // The level followed (quickly up, slowly down); above the threshold, the part over it
-                    // brought down to 1/ratio.
-                    d.level = peak + (peak > d.level ? attack : release) * (d.level - peak);
-                    if (d.level > threshold)
-                        gain = std::pow(d.level / threshold, slope);
-                }
-                d.duck = duckTarget + duckSmoothing * (d.duck - duckTarget);
-                float reduce = gain;
-                gain *= makeup * d.duck;
-                if (limit)
-                {
-                    // Up at once (so nothing passes over the ceiling), back down over 100 ms.
-                    const float level = peak * gain;
-                    d.limitLevel = level > d.limitLevel ? level : level + limitRelease * (d.limitLevel - level);
-                    if (d.limitLevel > ceiling)
-                    {
-                        const float cut = ceiling / d.limitLevel;
-                        gain *= cut;
-                        reduce *= cut;
-                    }
-                }
-                least = std::min(least, reduce);
-                for (ma_uint32 c = 0; c < channels; ++c)
-                    y[f * channels + c] = x[f * channels + c] * gain;
-                loudest = std::max(loudest, peak * gain);
-            }
-            if (loudest > d.peak.load(std::memory_order_relaxed))
-                d.peak.store(loudest, std::memory_order_relaxed);
-            d.reduction.store(20.f * std::log10(std::max(least, 1e-6f)), std::memory_order_relaxed);
+    float least = 1.f, loudest = 0.f;
+    for (ma_uint32 f = 0; f < frames; ++f)
+    {
+        float peak = 0.f;
+        for (ma_uint32 c = 0; c < channels; ++c)
+            peak = std::max(peak, std::abs(x[f * channels + c]));
+        
+        float gain = 1.f;
+        if (compress)
+        {
+            d.level = peak + (peak > d.level ? attack : release) * (d.level - peak);
+            if (d.level > threshold)
+                gain = std::pow(d.level / threshold, slope);
         }
+        
+        d.duck = duckTarget + duckSmoothing * (d.duck - duckTarget);
+        gain *= makeup * d.duck;
+        
+        if (limit)
+        {
+            const float level = peak * gain;
+            d.limitLevel = level > d.limitLevel ? level : level + limitRelease * (d.limitLevel - level);
+            if (d.limitLevel > ceiling)
+            {
+                const float cut = ceiling / d.limitLevel;
+                gain *= cut;
+            }
+        }
+        
+        float reduce = gain;
+        least = std::min(least, reduce);
+        for (ma_uint32 c = 0; c < channels; ++c)
+            y[f * channels + c] = x[f * channels + c] * gain;
+        
+        loudest = std::max(loudest, peak * gain);
+    }
+    
+    if (loudest > d.peak.load(std::memory_order_relaxed))
+        d.peak.store(loudest, std::memory_order_relaxed);
+    
+    d.reduction.store(20.f * std::log10(std::max(least, 1e-6f)), std::memory_order_relaxed);
+}
 
         ma_node_vtable g_dynamicsVtable = { ProcessDynamics, nullptr, 1, 1, 0 };
 
@@ -182,34 +185,34 @@ namespace ray
         return -1;
     }
 
-    bool ReadSoundInfo(const std::vector<uint8_t>& bytes, SoundInfo& info, std::string& error)
+bool ReadSoundInfo(const std::vector<uint8_t>& bytes, SoundInfo& info, std::string& error)
+{
+    info = {};
+    const ma_encoding_format format = Sniff(bytes);
+    if (format == ma_encoding_format_unknown)
     {
-        info = {};
-        const ma_encoding_format format = Sniff(bytes);
-        if (format == ma_encoding_format_unknown)
-        {
-            error = "not a sound file this engine reads (WAV, Ogg Vorbis, FLAC or MP3)";
-            return false;
-        }
-        ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-        config.encodingFormat = format;
-        ma_decoder decoder;
-        const ma_result result = ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder);
-        if (result != MA_SUCCESS)
-        {
-            error = "it can't be read as " + std::string(FormatName(format)) + " (" + Reason(result) + ")";
-            return false;
-        }
-        ma_uint64 frames = 0;
-        ma_decoder_get_length_in_pcm_frames(&decoder, &frames);
-        info.channels = decoder.outputChannels;
-        info.sampleRate = decoder.outputSampleRate;
-        info.frames = frames;
-        info.seconds = info.sampleRate ? double(frames) / double(info.sampleRate) : 0.0;
-        info.format = FormatName(format);
-        ma_decoder_uninit(&decoder);
-        return true;
+        error = "not a sound file this engine reads (WAV, Ogg Vorbis, FLAC or MP3)";
+        return false;
     }
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    config.encodingFormat = format;
+    ma_decoder decoder;
+    const ma_result result = ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder);
+    if (result != MA_SUCCESS)
+    {
+        error = "it can't be read as " + std::string(FormatName(format)) + " (" + Reason(result) + ")";
+        return false;
+    }
+    ma_uint64 frames = 0;
+    ma_decoder_get_length_in_pcm_frames(&decoder, &frames);
+    info.channels = decoder.outputChannels;
+    info.sampleRate = decoder.outputSampleRate;
+    info.frames = frames;
+    info.seconds = info.sampleRate ? double(frames) / double(info.sampleRate) : 0.0;
+    info.format = FormatName(format);
+    ma_decoder_uninit(&decoder);
+    return true;
+}
 
     namespace
     {
@@ -285,34 +288,35 @@ namespace ray
         }
     };
 
-    bool DecodeSound(const std::vector<uint8_t>& bytes, std::vector<float>& samples, SoundInfo& info, std::string& error)
+bool DecodeSound(const std::vector<uint8_t>& bytes, std::vector<float>& samples, SoundInfo& info, std::string& error)
+{
+    samples.clear();
+    if (!ReadSoundInfo(bytes, info, error))
+        return false;
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    config.encodingFormat = Sniff(bytes);
+    ma_decoder decoder;
+    if (ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder) != MA_SUCCESS)
     {
-        samples.clear();
-        if (!ReadSoundInfo(bytes, info, error))
-            return false;
-        ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-        config.encodingFormat = Sniff(bytes);
-        ma_decoder decoder;
-        if (ma_decoder_init_memory(bytes.data(), bytes.size(), &config, &decoder) != MA_SUCCESS)
-        {
-            error = "it can't be read";
-            return false;
-        }
-        // (Read in pieces: a length a format can't say beforehand, MP3's, is found by reading to the end.)
-        std::vector<float> piece(size_t(4096) * std::max(info.channels, 1u));
-        for (;;)
-        {
-            ma_uint64 read = 0;
-            ma_decoder_read_pcm_frames(&decoder, piece.data(), 4096, &read);
-            samples.insert(samples.end(), piece.begin(), piece.begin() + std::ptrdiff_t(read * info.channels));
-            if (read < 4096)
-                break;
-        }
-        ma_decoder_uninit(&decoder);
-        info.frames = info.channels ? samples.size() / info.channels : 0;
-        info.seconds = info.sampleRate ? double(info.frames) / double(info.sampleRate) : 0.0;
-        return true;
+        error = "it can't be read";
+        return false;
     }
+    // (Read in pieces: a length a format can't say beforehand, MP3's, is found by reading to the end.)
+    size_t channels = std::max(info.channels, 1u);
+    std::vector<float> piece(4096 * channels);
+    for (;;)
+    {
+        ma_uint64 read = 0;
+        ma_decoder_read_pcm_frames(&decoder, piece.data(), 4096, &read);
+        samples.insert(samples.end(), piece.begin(), piece.begin() + std::ptrdiff_t(read * channels));
+        if (read < 4096)
+            break;
+    }
+    ma_decoder_uninit(&decoder);
+    info.frames = info.channels ? samples.size() / info.channels : 0;
+    info.seconds = info.sampleRate ? double(info.frames) / double(info.sampleRate) : 0.0;
+    return true;
+}
 
     namespace
     {
@@ -323,24 +327,27 @@ namespace ray
             uint64_t start = 0, size = 0, at = 0;
         };
 
-        ma_result StreamOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* file)
-        {
-            auto* state = static_cast<StreamOwner*>(vfs);
-            if (!path || !file || (mode & MA_OPEN_MODE_WRITE))
-                return MA_INVALID_ARGS;
-            SoundStreamSpan span;
-            if (!state->locate || !state->locate(path, span))
-                return MA_DOES_NOT_EXIST;
-            auto stream = std::make_unique<StreamFile>();
-            stream->in.open(std::filesystem::u8path(span.file), std::ios::binary);
-            if (!stream->in)
-                return MA_DOES_NOT_EXIST;
-            stream->start = span.offset;
-            stream->size = span.size;
-            stream->in.seekg(std::streamoff(span.offset));
-            *file = stream.release();
-            return MA_SUCCESS;
-        }
+ma_result StreamOpen(ma_vfs* vfs, const char* path, ma_uint32 mode, ma_vfs_file* file)
+{
+    auto* state = static_cast<StreamOwner*>(vfs);
+    if (!path || !file || (mode & MA_OPEN_MODE_WRITE))
+        return MA_INVALID_ARGS;
+    SoundStreamSpan span;
+    if (!state->locate || !state->locate(path, span))
+        return MA_DOES_NOT_EXIST;
+
+    auto stream = std::make_unique<StreamFile>();
+    stream->in.open(std::filesystem::u8path(std::string_view(span.file)), std::ios::binary);
+    if (!stream->in)
+        return MA_DOES_NOT_EXIST;
+
+    stream->start = span.offset;
+    stream->size = span.size;
+    stream->in.seekg(std::streamoff(span.offset));
+
+    *file = stream.release();
+    return MA_SUCCESS;
+}
 
         ma_result StreamOpenW(ma_vfs*, const wchar_t*, ma_uint32, ma_vfs_file*) { return MA_NOT_IMPLEMENTED; }
 
@@ -350,33 +357,44 @@ namespace ray
             return MA_SUCCESS;
         }
 
-        ma_result StreamRead(ma_vfs*, ma_vfs_file file, void* out, size_t bytes, size_t* read)
-        {
-            auto* stream = static_cast<StreamFile*>(file);
-            const uint64_t left = stream->size - std::min(stream->at, stream->size);
-            const size_t want = size_t(std::min<uint64_t>(bytes, left));
-            stream->in.clear();
-            stream->in.seekg(std::streamoff(stream->start + stream->at));
-            stream->in.read(static_cast<char*>(out), std::streamsize(want));
-            const size_t got = size_t(std::max<std::streamsize>(stream->in.gcount(), 0));
-            stream->at += got;
-            if (read)
-                *read = got;
-            return got == 0 && bytes > 0 ? MA_AT_END : MA_SUCCESS;
-        }
+ma_result StreamRead(ma_vfs*, ma_vfs_file file, void* out, size_t bytes, size_t* read)
+{
+    auto* stream = static_cast<StreamFile*>(file);
+    const uint64_t left = stream->size - std::min(stream->at, stream->size);
+    const size_t want = size_t(std::min<uint64_t>(bytes, left));
+    stream->in.clear();
+    stream->in.seekg(std::streamoff(stream->start + stream->at));
+    stream->in.read(static_cast<char*>(out), std::streamsize(want));
+    const size_t got = size_t(std::max<std::streamsize>(stream->in.gcount(), 0));
+    stream->at += got;
+    if (read)
+        *read = got;
+    return got == 0 && bytes > 0 ? MA_AT_END : MA_SUCCESS;
+}
 
         ma_result StreamWrite(ma_vfs*, ma_vfs_file, const void*, size_t, size_t*) { return MA_NOT_IMPLEMENTED; }
 
-        ma_result StreamSeek(ma_vfs*, ma_vfs_file file, ma_int64 offset, ma_seek_origin origin)
-        {
-            auto* stream = static_cast<StreamFile*>(file);
-            const int64_t base = origin == ma_seek_origin_start ? 0 : origin == ma_seek_origin_current ? int64_t(stream->at) : int64_t(stream->size);
-            const int64_t to = base + offset;
-            if (to < 0 || uint64_t(to) > stream->size)
-                return MA_BAD_SEEK;
-            stream->at = uint64_t(to);
-            return MA_SUCCESS;
-        }
+ma_result StreamSeek(ma_vfs*, ma_vfs_file file, ma_int64 offset, ma_seek_origin origin)
+{
+    auto* stream = static_cast<StreamFile*>(file);
+    int64_t base;
+    switch (origin) {
+        case ma_seek_origin_start:
+            base = 0;
+            break;
+        case ma_seek_origin_current:
+            base = int64_t(stream->at);
+            break;
+        default:
+            base = int64_t(stream->size);
+            break;
+    }
+    const int64_t to = base + offset;
+    if (to < 0 || uint64_t(to) > stream->size)
+        return MA_BAD_SEEK;
+    stream->at = uint64_t(to);
+    return MA_SUCCESS;
+}
 
         ma_result StreamTell(ma_vfs*, ma_vfs_file file, ma_int64* cursor)
         {
@@ -517,19 +535,24 @@ namespace ray
         }
     }
 
-    void SoundSystem::Shutdown()
-    {
-        if (!m_state || !m_state->started)
-            return;
-        for (std::unique_ptr<Voice>& voice : m_state->voices)
-            State::Release(*voice);
-        m_state->voices.clear();
-        RemoveBusesFrom(0);
-        m_state->busesMade = false;
-        ma_engine_uninit(&m_state->engine);
-        m_state->started = false;
-        m_state->device = false;
-    }
+void SoundSystem::Shutdown()
+{
+    if (!m_state)
+        return;
+    if (!m_state->started)
+        return;
+
+    size_t voiceCount = m_state->voices.size();
+    for (const std::unique_ptr<Voice>& voice : m_state->voices)
+        State::Release(*voice);
+
+    m_state->voices.clear();
+    RemoveBusesFrom(0);
+    m_state->busesMade = false;
+    ma_engine_uninit(&m_state->engine);
+    m_state->started = false;
+    m_state->device = false;
+}
 
     bool SoundSystem::Running() const { return m_state->started; }
     bool SoundSystem::HasDevice() const { return m_state->started && m_state->device; }
@@ -650,30 +673,30 @@ namespace ray
         return StartVoice(std::move(voice), start);
     }
 
-    uint32_t SoundSystem::StartVoice(std::unique_ptr<Voice> voice, const SoundStart& start)
+uint32_t SoundSystem::StartVoice(std::unique_ptr<Voice> voice, const SoundStart& start)
+{
+    if (start.placed)
     {
-        if (start.placed)
-        {
-            ma_sound_set_positioning(&voice->sound, ma_positioning_relative);
-            ma_sound_set_attenuation_model(&voice->sound, ma_attenuation_model_linear);
-            ma_sound_set_min_distance(&voice->sound, 1.0e7f);
-            ma_sound_set_max_distance(&voice->sound, 2.0e7f);
-            ma_sound_set_doppler_factor(&voice->sound, 0.f);
-            ma_sound_set_position(&voice->sound, start.position[0], start.position[1], start.position[2]);
-        }
-        ma_sound_set_volume(&voice->sound, std::max(start.volume, 0.f));
-        ma_sound_set_pitch(&voice->sound, std::clamp(start.pitch, 0.05f, 8.f));
-        ma_sound_set_looping(&voice->sound, start.loop ? MA_TRUE : MA_FALSE);
-        // (A few milliseconds at least: a sound starting mid-wave clicks.)
-        ma_sound_set_fade_in_milliseconds(&voice->sound, 0.f, 1.f, ma_uint64(std::max(start.fadeIn * 1000.f, kRampMilliseconds)));
-        ma_sound_start(&voice->sound);
-        voice->number = m_state->next++;
-        if (m_state->next == 0)
-            m_state->next = 1;
-        const uint32_t number = voice->number;
-        m_state->voices.push_back(std::move(voice));
-        return number;
+        ma_sound_set_positioning(&voice->sound, ma_positioning_relative);
+        ma_sound_set_attenuation_model(&voice->sound, ma_attenuation_model_linear);
+        ma_sound_set_min_distance(&voice->sound, 1.0e7f);
+        ma_sound_set_max_distance(&voice->sound, 2.0e7f);
+        ma_sound_set_doppler_factor(&voice->sound, 0.f);
+        ma_sound_set_position(&voice->sound, start.position[0], start.position[1], start.position[2]);
     }
+    ma_sound_set_volume(&voice->sound, std::max(start.volume, 0.f));
+    ma_sound_set_pitch(&voice->sound, std::clamp(start.pitch, 0.05f, 8.f));
+    ma_sound_set_looping(&voice->sound, start.loop ? MA_TRUE : MA_FALSE);
+    // (A few milliseconds at least: a sound starting mid-wave clicks.)
+    ma_sound_set_fade_in_milliseconds(&voice->sound, 0.f, 1.f, ma_uint64(std::max(start.fadeIn * 1000.f, kRampMilliseconds)));
+    ma_sound_start(&voice->sound);
+    voice->number = m_state->next++;
+    if (m_state->next == 0)
+        m_state->next = 1;
+    const uint32_t number = voice->number;
+    m_state->voices.push_back(std::move(voice));
+    return number;
+}
 
     void SoundSystem::Stop(uint32_t sound, float fadeSeconds)
     {
@@ -748,31 +771,40 @@ namespace ray
         ApplyAudible();
     }
 
-    void SoundSystem::ApplyAudible()
+void SoundSystem::ApplyAudible()
+{
+    // Heard: not muted, and, while any bus is soloed, soloed itself, feeding one that is, or fed by
+    // one (Master, when Voice is soloed).
+    auto& buses = m_state->buses;
+    bool anySolo = false;
+    for (const auto& bus : buses)
+        anySolo |= bus->soloed;
+    for (size_t i = 0; i < buses.size(); ++i)
     {
-        // Heard: not muted, and, while any bus is soloed, soloed itself, feeding one that is, or fed by
-        // one (Master, when Voice is soloed).
-        auto& buses = m_state->buses;
-        bool anySolo = false;
-        for (const auto& bus : buses)
-            anySolo |= bus->soloed;
-        for (size_t i = 0; i < buses.size(); ++i)
+        bool heard = !buses[i]->muted;
+        if (!heard || !anySolo)
         {
-            bool heard = !buses[i]->muted;
-            if (heard && anySolo)
-            {
-                bool related = false;
-                for (int b = int(i); b >= 0 && !related; b = buses[size_t(b)]->parent)
-                    related = buses[size_t(b)]->soloed;   // (it, or a bus it feeds, is soloed)
-                for (size_t j = 0; j < buses.size() && !related; ++j)
-                    if (buses[j]->soloed)
-                        for (int b = buses[j]->parent; b >= 0 && !related; b = buses[size_t(b)]->parent)
-                            related = b == int(i);   // (a soloed bus feeds it)
-                heard = related;
-            }
             ma_sound_group_set_volume(&buses[i]->group, heard ? buses[i]->volume : 0.f);
+            continue;
         }
+        bool related = false;
+        for (int b = int(i); b >= 0 && !related; b = buses[size_t(b)]->parent)
+            related = buses[size_t(b)]->soloed;   // (it, or a bus it feeds, is soloed)
+        if (!related)
+        {
+            for (size_t j = 0; j < buses.size() && !related; ++j)
+            {
+                if (buses[j]->soloed)
+                {
+                    for (int b = buses[j]->parent; b >= 0 && !related; b = buses[size_t(b)]->parent)
+                        related = b == int(i);   // (a soloed bus feeds it)
+                }
+            }
+        }
+        heard = related;
+        ma_sound_group_set_volume(&buses[i]->group, heard ? buses[i]->volume : 0.f);
     }
+}
 
     void SoundSystem::SetBusMuted(int bus, bool muted)
     {
@@ -842,30 +874,30 @@ namespace ray
 
     float SoundSystem::BusMuffle(int bus) const { return bus >= 0 && bus < int(m_state->buses.size()) ? m_state->buses[bus]->muffleNow : 0.f; }
 
-    void SoundSystem::UpdateMuffle(int bus, float amount)
-    {
-        State::Bus& b = *m_state->buses[bus];
-        if (std::abs(amount - b.muffleNow) < 0.002f && amount != b.muffleTo)
-            return;   // (too small a step to hear: the filter's set again only when it moves enough)
-        if (amount == b.muffleNow)
-            return;
-        b.muffleNow = amount;
-        const ma_uint32 rate = ma_engine_get_sample_rate(&m_state->engine);
-        const ma_lpf_config config = ma_lpf_config_init(ma_format_f32, ma_engine_get_channels(&m_state->engine), rate, MuffleCutoff(amount, rate), 2);
-        ma_lpf_node_reinit(&config, &b.filter);
-    }
+void SoundSystem::UpdateMuffle(int bus, float amount)
+{
+    State::Bus& b = *m_state->buses[bus];
+    if (std::abs(amount - b.muffleNow) < 0.002f || amount == b.muffleNow)
+        return;   // (too small a step to hear: the filter's set again only when it moves enough)
 
-    void SoundSystem::PauseBus(int bus, bool paused)
-    {
-        if (bus < 0 || bus >= int(m_state->buses.size()) || m_state->buses[bus]->paused == paused)
-            return;
-        // (A stopped group doesn't read its sounds: they hold where they are.)
-        m_state->buses[bus]->paused = paused;
-        if (paused)
-            ma_sound_group_stop(&m_state->buses[bus]->group);
-        else
-            ma_sound_group_start(&m_state->buses[bus]->group);
-    }
+    b.muffleNow = amount;
+    const ma_uint32 rate = ma_engine_get_sample_rate(&m_state->engine);
+    const ma_uint32 channels = ma_engine_get_channels(&m_state->engine);
+    const ma_lpf_config config = ma_lpf_config_init(ma_format_f32, channels, rate, MuffleCutoff(amount, rate), 2);
+    ma_lpf_node_reinit(&config, &b.filter);
+}
+
+void SoundSystem::PauseBus(int bus, bool paused)
+{
+    if (bus < 0 || bus >= int(m_state->buses.size()) || m_state->buses[bus]->paused == paused)
+        return;
+    // (A stopped group doesn't read its sounds: they hold where they are.)
+    m_state->buses[bus]->paused = paused;
+    if (paused)
+        ma_sound_group_stop(&m_state->buses[bus]->group);
+    else
+        ma_sound_group_start(&m_state->buses[bus]->group);
+}
 
     bool SoundSystem::BusPaused(int bus) const { return bus >= 0 && bus < int(m_state->buses.size()) && m_state->buses[bus]->paused; }
 
@@ -930,56 +962,59 @@ namespace ray
         return bus >= 0 && bus < int(m_state->buses.size()) ? m_state->buses[size_t(bus)]->dynamics.reduction.load() : 0.f;
     }
 
-    void SoundSystem::ResetBuses()
+void SoundSystem::ResetBuses()
+{
+    if (!m_state->busesMade)
+        return;
+    int busCount = int(m_state->buses.size());
+    for (const auto& bus : m_state->buses)
+        bus->muted = bus->soloed = false;
+    for (int bus = 0; bus < busCount; ++bus)
     {
-        if (!m_state->busesMade)
-            return;
-        for (const auto& bus : m_state->buses)
-            bus->muted = bus->soloed = false;
+        SetBusVolume(bus, 1.f);
+        FadeBus(bus, 1.f, 0.f);
+        Muffle(bus, 0.f, 0.f);
+        PauseBus(bus, false);
+    }
+}
+
+void SoundSystem::Update()
+{
+    if (m_state->busesMade)
+    {
+        const ma_uint64 now = ma_engine_get_time_in_pcm_frames(&m_state->engine);
         for (int bus = 0; bus < int(m_state->buses.size()); ++bus)
         {
-            SetBusVolume(bus, 1.f);
-            FadeBus(bus, 1.f, 0.f);
-            Muffle(bus, 0.f, 0.f);
-            PauseBus(bus, false);
+            const State::Bus& b = *(m_state->buses[bus]);
+            if (b.muffleNow == b.muffleTo)
+                continue;
+            const float t = b.muffleFrames == 0 ? 1.f : std::min(1.f, float(double(now - b.muffleStart) / double(b.muffleFrames)));
+            UpdateMuffle(bus, t >= 1.f ? b.muffleTo : b.muffleFrom + (b.muffleTo - b.muffleFrom) * t);
         }
     }
-
-    void SoundSystem::Update()
+    // Ducking: a bus ducked while anything plays on the bus that ducks it (or on a bus feeding that).
+    if (m_state->busesMade)
     {
-        if (m_state->busesMade)
-        {
-            const ma_uint64 now = ma_engine_get_time_in_pcm_frames(&m_state->engine);
-            for (int bus = 0; bus < int(m_state->buses.size()); ++bus)
-            {
-                const State::Bus& b = *m_state->buses[bus];
-                if (b.muffleNow == b.muffleTo)
-                    continue;
-                const float t = b.muffleFrames == 0 ? 1.f : std::min(1.f, float(double(now - b.muffleStart) / double(b.muffleFrames)));
-                UpdateMuffle(bus, t >= 1.f ? b.muffleTo : b.muffleFrom + (b.muffleTo - b.muffleFrom) * t);
-            }
-        }
-        // Ducking: a bus ducked while anything plays on the bus that ducks it (or on a bus feeding that).
-        if (m_state->busesMade)
-        {
-            std::vector<char> sounding(m_state->buses.size(), 0);
-            for (const std::unique_ptr<Voice>& voice : m_state->voices)
-                if (!voice->stopping && !ma_sound_at_end(&voice->sound) && ma_sound_is_playing(&voice->sound))
-                    for (int bus = voice->bus; bus >= 0 && !sounding[size_t(bus)]; bus = m_state->buses[size_t(bus)]->parent)
-                        sounding[size_t(bus)] = 1;
-            for (const std::unique_ptr<State::Bus>& bus : m_state->buses)
-                bus->dynamics.duckTarget = bus->duckedBy >= 0 && sounding[size_t(bus->duckedBy)] ? bus->duckTo : 1.f;
-        }
-        auto& voices = m_state->voices;
-        for (size_t i = 0; i < voices.size();)
-            if (ma_sound_at_end(&voices[i]->sound) || (voices[i]->stopping && !ma_sound_is_playing(&voices[i]->sound)))
-            {
-                State::Release(*voices[i]);
-                voices.erase(voices.begin() + std::ptrdiff_t(i));
-            }
-            else
-                ++i;
+        std::vector<char> sounding;
+        sounding.reserve(m_state->buses.size());
+        sounding.resize(m_state->buses.size(), 0);
+        for (const std::unique_ptr<Voice>& voice : m_state->voices)
+            if (!voice->stopping && !ma_sound_at_end(&voice->sound) && ma_sound_is_playing(&voice->sound))
+                for (int bus = voice->bus; bus >= 0 && !sounding[size_t(bus)]; bus = m_state->buses[size_t(bus)]->parent)
+                    sounding[size_t(bus)] = 1;
+        for (const std::unique_ptr<State::Bus>& bus : m_state->buses)
+            bus->dynamics.duckTarget = bus->duckedBy >= 0 && sounding[size_t(bus->duckedBy)] ? bus->duckTo : 1.f;
     }
+    auto& voices = m_state->voices;
+    for (size_t i = 0; i < voices.size();)
+        if (ma_sound_at_end(&voices[i]->sound) || (voices[i]->stopping && !ma_sound_is_playing(&voices[i]->sound)))
+        {
+            State::Release(*voices[i]);
+            voices.erase(voices.begin() + std::ptrdiff_t(i));
+        }
+        else
+            ++i;
+}
 
     size_t SoundSystem::PlayingCount() const { return m_state->voices.size(); }
 
