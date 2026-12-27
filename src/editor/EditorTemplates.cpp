@@ -53,97 +53,86 @@ namespace ray
         ImGui::EndMenu();
     }
 
-    void Editor::CreateFromCodeTemplate(size_t index)
+void Editor::CreateFromCodeTemplate(size_t index)
+{
+    const auto& recipe = CodeTemplates()[index];
+    if (!m_scene || RefuseWhilePlaying("Can't create objects"))
+        return;
+    if (InPrefabMode())
     {
-        const CodeTemplate& recipe = CodeTemplates()[index];
-        if (!m_scene || RefuseWhilePlaying("Can't create objects"))
-            return;
-        if (InPrefabMode())
-        {
-            log::warning("%s goes in a scene: leave the prefab first (the arrow at the Hierarchy's top).", recipe.name);
-            return;
-        }
-        if (m_templateWaiting != SIZE_MAX)
-        {
-            log::warning("%s's code is still building: one at a time.", CodeTemplates()[m_templateWaiting].name);
-            return;
-        }
-        // Its code in already (loaded, every component known): placed now.
-        const size_t known = KnownTypes(recipe);
-        if (known == recipe.needs.size())
-        {
-            PlaceCodeTemplate(index);
-            return;
-        }
-        // Some of it, not all: the project has code of its own with those names (writing the recipe's
-        // as well would define them twice, and the build would fail).
-        if (known > 0)
-        {
-            log::error("%s: the project's code has some of its components already (%s, ...) but not all. Add the rest by hand, "
-                       "from the guide's \"%s\" (Help > Documentation).",
-                recipe.name, recipe.needs.front().c_str(), recipe.recipe);
-            return;
-        }
-        // Write its files (not over one there already: it's yours), then build.
-        const std::filesystem::path code = m_viewer.AssetsFolder() / "Code";
-        std::error_code ec;
-        std::filesystem::create_directories(code, ec);
-        for (const CodeTemplateFile& file : recipe.files)
-        {
-            const std::filesystem::path path = code / file.name;
-            if (std::filesystem::exists(path, ec))
-            {
-                log::info("%s: Assets/Code/%s is there already, kept as it is.", recipe.name, file.name);
-                continue;
-            }
-            std::ofstream out(path, std::ios::binary);
-            out << file.code;
-            if (!out)
-            {
-                log::error("%s: couldn't write Assets/Code/%s.", recipe.name, file.name);
-                return;
-            }
-            log::info("%s: wrote Assets/Code/%s (the guide's \"%s\").", recipe.name, file.name, recipe.recipe);
-        }
-        m_viewer.RefreshAssetsNow({ "Code" });
-        if (!m_viewer.CodeBuilding())
-            m_viewer.BuildCode();   // (else the watcher builds again after the build that's running)
-        log::info("%s: building its code; placed once it's built.", recipe.name);
-        m_templateWaiting = index;
-        m_templateSawBuild = m_viewer.CodeBuilding();
+        log::warning("%s goes in a scene: leave the prefab first (the arrow at the Hierarchy's top).", recipe.name);
+        return;
     }
+    if (m_templateWaiting != SIZE_MAX)
+    {
+        log::warning("%s's code is still building: one at a time.", CodeTemplates()[m_templateWaiting].name);
+        return;
+    }
+    const size_t known = KnownTypes(recipe);
+    if (known == recipe.needs.size())
+    {
+        PlaceCodeTemplate(index);
+        return;
+    }
+    if (known > 0)
+    {
+        log::error("%s: the project's code has some of its components already (%s, ...) but not all. Add the rest by hand, "
+                   "from the guide's \"%s\" (Help > Documentation).",
+            recipe.name, recipe.needs.front().c_str(), recipe.recipe);
+        return;
+    }
+    const std::filesystem::path code = m_viewer.AssetsFolder() / "Code";
+    std::error_code ec;
+    std::filesystem::create_directories(code, ec);
+    for (const CodeTemplateFile& file : recipe.files)
+    {
+        const std::filesystem::path path = code / file.name;
+        if (std::filesystem::exists(path, ec))
+        {
+            log::info("%s: Assets/Code/%s is there already, kept as it is.", recipe.name, file.name);
+            continue;
+        }
+        std::ofstream out(path, std::ios::binary);
+        out << file.code;
+        if (!out)
+        {
+            log::error("%s: couldn't write Assets/Code/%s.", recipe.name, file.name);
+            return;
+        }
+        log::info("%s: wrote Assets/Code/%s (the guide's \"%s\").", recipe.name, file.name, recipe.recipe);
+    }
+    m_viewer.RefreshAssetsNow({ "Code" });
+    if (!m_viewer.CodeBuilding())
+        m_viewer.BuildCode();   // (else the watcher builds again after the build that's running)
+    log::info("%s: building its code; placed once it's built.", recipe.name);
+    m_templateWaiting = index;
+    m_templateSawBuild = m_viewer.CodeBuilding();
+}
 
-    void Editor::UpdateCodeTemplate()
-    {
-        if (m_templateWaiting == SIZE_MAX)
-            return;
-        const CodeTemplate& recipe = CodeTemplates()[m_templateWaiting];
-        if (!m_scene || InPrefabMode())
-        {
-            m_templateWaiting = SIZE_MAX;   // (the scene closed or changed: not placed)
-            return;
-        }
-        if (KnownTypes(recipe) == recipe.needs.size())
-        {
-            if (m_playing)
-                return;   // (after Stop)
-            const size_t index = m_templateWaiting;
-            m_templateWaiting = SIZE_MAX;
-            PlaceCodeTemplate(index);
-            return;
-        }
-        if (m_viewer.CodeBuilding())
-        {
-            m_templateSawBuild = true;
-            return;
-        }
-        // A build ran and ended without the components: it failed (its errors are in the Console).
-        if (m_templateSawBuild && m_viewer.CodeBroken())
-        {
-            log::error("%s: its code didn't build (the errors are above). Fix them and save, then Create it again.", recipe.name);
-            m_templateWaiting = SIZE_MAX;
-        }
+void Editor::UpdateCodeTemplate()
+{
+    if (m_templateWaiting == SIZE_MAX || !m_scene || InPrefabMode()) {
+        m_templateWaiting = SIZE_MAX;
+        return;
     }
+    const CodeTemplate recipe = CodeTemplates()[m_templateWaiting];
+    if (KnownTypes(recipe) == recipe.needs.size()) {
+        if (m_playing)
+            return;
+        const size_t index = m_templateWaiting;
+        m_templateWaiting = SIZE_MAX;
+        PlaceCodeTemplate(index);
+        return;
+    }
+    if (m_viewer.CodeBuilding()) {
+        m_templateSawBuild = true;
+        return;
+    }
+    if (m_templateSawBuild && m_viewer.CodeBroken()) {
+        log::error("%s: its code didn't build (the errors are above). Fix them and save, then Create it again.", recipe.name);
+        m_templateWaiting = SIZE_MAX;
+    }
+}
 
     bool Editor::PlaceCodeTemplate(size_t index)
     {
