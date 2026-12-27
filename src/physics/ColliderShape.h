@@ -35,43 +35,44 @@ namespace ray
     // The shape a Collider makes at an object's scale (its world scale: a parent's counts). A box
     // takes each axis's scale; a sphere the largest; a capsule the larger across (X, Z) for its
     // radius and Y for its height. A capsule no taller than wide is a sphere.
-    inline ColliderShape ShapeOf(const Collider& collider, const donut::math::float3& scale)
+inline ColliderShape ShapeOf(const Collider& collider, const donut::math::float3& scale)
+{
+    using namespace donut::math;
+    const float3 s = abs(scale);
+    const float maxScale = std::max(s.x, std::max(s.y, s.z));
+    ColliderShape shape;
+    shape.centre = collider.offset * scale;
+    switch (collider.shape)
     {
-        using namespace donut::math;
-        const float3 s = abs(scale);
-        ColliderShape shape;
-        shape.centre = collider.offset * scale;
-        switch (collider.shape)
+    case Collider::Shape::Mesh:
+    case Collider::Shape::Convex:
+        shape.kind = ColliderShape::Kind::Mesh;
+        shape.scale = scale;
+        shape.hull = collider.shape == Collider::Shape::Convex;
+        break;
+    case Collider::Shape::Sphere:
+        shape.kind = ColliderShape::Kind::Sphere;
+        shape.radius = std::max(collider.radius * maxScale, 0.001f);
+        break;
+    case Collider::Shape::Capsule:
+    {
+        shape.radius = std::max(collider.radius * std::max(s.x, s.z), 0.001f);
+        const float half = collider.height * s.y * 0.5f - shape.radius;
+        if (half > 0.0005f)
         {
-        case Collider::Shape::Mesh:
-        case Collider::Shape::Convex:
-            shape.kind = ColliderShape::Kind::Mesh;
-            shape.scale = scale;
-            shape.hull = collider.shape == Collider::Shape::Convex;
-            break;
-        case Collider::Shape::Sphere:
+            shape.kind = ColliderShape::Kind::Capsule;
+            shape.halfCylinder = half;
+        }
+        else
             shape.kind = ColliderShape::Kind::Sphere;
-            shape.radius = std::max(collider.radius * std::max(s.x, std::max(s.y, s.z)), 0.001f);
-            break;
-        case Collider::Shape::Capsule:
-        {
-            shape.radius = std::max(collider.radius * std::max(s.x, s.z), 0.001f);
-            const float half = collider.height * s.y * 0.5f - shape.radius;
-            if (half > 0.0005f)
-            {
-                shape.kind = ColliderShape::Kind::Capsule;
-                shape.halfCylinder = half;
-            }
-            else
-                shape.kind = ColliderShape::Kind::Sphere;
-            break;
-        }
-        case Collider::Shape::Box:
-        default:
-            shape.kind = ColliderShape::Kind::Box;
-            shape.halfExtents = max(collider.size * s * 0.5f, float3(0.001f));
-            break;
-        }
-        return shape;
+        break;
     }
+    case Collider::Shape::Box:
+    default:
+        shape.kind = ColliderShape::Kind::Box;
+        shape.halfExtents = max(collider.size * s * 0.5f, float3(0.001f));
+        break;
+    }
+    return shape;
+}
 }
