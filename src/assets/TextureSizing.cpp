@@ -29,75 +29,78 @@ namespace ray
         return std::min(size, current);
     }
 
-    std::vector<TextureSizing> PlanTextureSizes(const std::vector<TextureInput>& textures, const std::vector<MaterialGuess>& materials,
-        const std::vector<PrefabGuess>& prefabs, const std::vector<MeshFacts>& meshes, double target)
-    {
-        std::map<std::string, const TextureInput*> inputOf;
-        for (const TextureInput& t : textures)
-            inputOf[t.path] = &t;
-        std::map<std::string, const MeshFacts*> meshOf;
-        for (const MeshFacts& m : meshes)
-            meshOf[m.path] = &m;
-        std::map<std::string, const MaterialGuess*> materialOf;
-        for (const MaterialGuess& m : materials)
-            materialOf[m.key] = &m;
+std::vector<TextureSizing> PlanTextureSizes(const std::vector<TextureInput>& textures, const std::vector<MaterialGuess>& materials,
+    const std::vector<PrefabGuess>& prefabs, const std::vector<MeshFacts>& meshes, double target)
+{
+    std::map<std::string, const TextureInput*> inputOf;
+    for (const TextureInput& t : textures)
+        inputOf[t.path] = &t;
+    std::map<std::string, const MeshFacts*> meshOf;
+    for (const MeshFacts& m : meshes)
+        meshOf[m.path] = &m;
+    std::map<std::string, const MaterialGuess*> materialOf;
+    for (const MaterialGuess& m : materials)
+        materialOf[m.key] = &m;
 
-        std::map<std::string, TextureSizing> sizing;
-        auto entry = [&](const std::string& path) -> TextureSizing& {
-            TextureSizing& s = sizing[path];
-            if (s.path.empty())
-            {
-                s.path = path;
-                if (const auto input = inputOf.find(path); input != inputOf.end())
-                    s.width = input->second->width, s.height = input->second->height;
-            }
-            return s;
-        };
-        for (const MaterialGuess& m : materials)
-            if (m.make)
-                for (const SlotGuess& slot : m.slots)
-                    entry(slot.texture);
-        // Each prefab's slots: the material there, its textures, measured on that slot's triangles.
-        for (const PrefabGuess& p : prefabs)
+    std::map<std::string, TextureSizing> sizing;
+    auto entry = [&](const std::string& path) -> TextureSizing& {
+        TextureSizing& s = sizing[path];
+        if (s.path.empty())
         {
-            const auto mesh = meshOf.find(p.mesh);
-            if (mesh == meshOf.end())
+            s.path = path;
+            if (const auto input = inputOf.find(path); input != inputOf.end())
+                s.width = input->second->width, s.height = input->second->height;
+        }
+        return s;
+    };
+    for (const MaterialGuess& m : materials)
+        if (m.make)
+            for (const SlotGuess& slot : m.slots)
+                entry(slot.texture);
+    // Each prefab's slots: the material there, its textures, measured on that slot's triangles.
+    for (const PrefabGuess& p : prefabs)
+    {
+        const auto mesh = meshOf.find(p.mesh);
+        if (mesh == meshOf.end())
+            continue;
+        const MeshFacts& facts = *mesh->second;
+        for (const SlotMaterialGuess& slot : p.materials)
+        {
+            const auto material = materialOf.find(slot.material);
+            if (material == materialOf.end())
                 continue;
-            const MeshFacts& facts = *mesh->second;
-            for (const SlotMaterialGuess& slot : p.materials)
+            for (size_t i = 0; i < facts.slots.size() && i < facts.surfaces.size(); ++i)
             {
-                const auto material = materialOf.find(slot.material);
-                if (material == materialOf.end())
+                if (facts.slots[i] != slot.slot)
                     continue;
-                for (size_t i = 0; i < facts.slots.size() && i < facts.surfaces.size(); ++i)
+                for (const SlotGuess& texture : material->second->slots)
                 {
-                    if (facts.slots[i] != slot.slot)
-                        continue;
-                    for (const SlotGuess& texture : material->second->slots)
+                    TextureSizing& s = entry(texture.texture);
+                    // The lowest wins: shrinking lowers it on every mesh at once, so the one where it's
+                    // stretched most says how far it can go.
+                    const double density = TexelDensity(s.width, s.height, facts.surfaces[i]);
+                    if (density > 0.0 && (s.density == 0.0 || density < s.density))
                     {
-                        TextureSizing& s = entry(texture.texture);
-                        // The lowest wins: shrinking lowers it on every mesh at once, so the one where it's
-                        // stretched most says how far it can go.
-                        const double density = TexelDensity(s.width, s.height, facts.surfaces[i]);
-                        if (density > 0.0 && (s.density == 0.0 || density < s.density))
-                        {
-                            s.density = density;
-                            s.mesh = p.mesh;
-                        }
+                        s.density = density;
+                        s.mesh = p.mesh;
                     }
                 }
             }
         }
-        std::vector<TextureSizing> out;
-        for (auto& [path, s] : sizing)
-        {
-            const uint32_t side = uint32_t(std::max(s.width, s.height));
-            s.suggested = SuggestedTextureSize(side, s.density, target);
-            out.push_back(s);
-        }
-        std::stable_sort(out.begin(), out.end(), [](const TextureSizing& a, const TextureSizing& b) {
-            return std::max(a.width, a.height) > std::max(b.width, b.height);
-        });
-        return out;
     }
+    std::vector<TextureSizing> out;
+    out.reserve(sizing.size());
+    for (auto& [path, s] : sizing)
+    {
+        const uint32_t side = uint32_t(std::max(s.width, s.height));
+        s.suggested = SuggestedTextureSize(side, s.density, target);
+        out.push_back(s);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const TextureSizing& a, const TextureSizing& b) {
+        const uint32_t sideA = std::max(a.width, a.height);
+        const uint32_t sideB = std::max(b.width, b.height);
+        return sideA > sideB;
+    });
+    return out;
+}
 }
