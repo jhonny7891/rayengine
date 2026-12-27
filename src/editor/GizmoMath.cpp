@@ -109,36 +109,37 @@ namespace ray
         return affine3(float3(m[0], m[1], m[2]), float3(m[4], m[5], m[6]), float3(m[8], m[9], m[10]), float3(m[12], m[13], m[14]));
     }
 
-    SceneDocument::Placement ApplyGizmo(GizmoTool tool, const affine3& start, const affine3& now, const SceneDocument::Placement& placement)
+SceneDocument::Placement ApplyGizmo(GizmoTool tool, const affine3& start, const affine3& now, const SceneDocument::Placement& placement)
+{
+    // The frame's change since the drag began, applied to the instance as it was then.
+    const affine3 delta = inverse(start) * now;
+    SceneDocument::Placement result = placement;
+    result.position = delta.transformPoint(placement.position);
+    switch (tool)
     {
-        // The frame's change since the drag began, applied to the instance as it was then.
-        const affine3 delta = inverse(start) * now;
-        SceneDocument::Placement result = placement;
-        result.position = delta.transformPoint(placement.position);
-        switch (tool)
-        {
-        case GizmoTool::Rotate:
-        {
-            float3x3 turned = PlacementMatrix(placement).m_linear * delta.m_linear;
-            // Take the instance's own scale back out: each row is one scaled axis.
-            turned.row0 = normalize(turned.row0);
-            turned.row1 = normalize(turned.row1);
-            turned.row2 = normalize(turned.row2);
-            result.rotationDegrees = EulerDegreesFromRotation(turned, placement.rotationDegrees);
-            break;
-        }
-        case GizmoTool::Scale:
-        {
-            const float3 ratio(length(now.m_linear.row0) / std::max(length(start.m_linear.row0), 1e-6f),
-                length(now.m_linear.row1) / std::max(length(start.m_linear.row1), 1e-6f),
-                length(now.m_linear.row2) / std::max(length(start.m_linear.row2), 1e-6f));
-            result.scale = placement.scale * ratio;
-            break;
-        }
-        case GizmoTool::Move:
-        case GizmoTool::View:
-            break;
-        }
-        return result;
+    case GizmoTool::Rotate:
+    {
+        const float3x3 instanceLinear = PlacementMatrix(placement).m_linear;
+        float3x3 turned = instanceLinear * delta.m_linear;
+        // Take the instance's own scale back out: each row is one scaled axis.
+        turned.row0 = normalize(turned.row0);
+        turned.row1 = normalize(turned.row1);
+        turned.row2 = normalize(turned.row2);
+        result.rotationDegrees = EulerDegreesFromRotation(turned, placement.rotationDegrees);
+        break;
     }
+    case GizmoTool::Scale:
+    {
+        const float3 ratio(length(now.m_linear.row0) / std::max(length(start.m_linear.row0), 1e-6f),
+            length(now.m_linear.row1) / std::max(length(start.m_linear.row1), 1e-6f),
+            length(now.m_linear.row2) / std::max(length(start.m_linear.row2), 1e-6f));
+        result.scale = placement.scale * ratio;
+        break;
+    }
+    case GizmoTool::Move:
+    case GizmoTool::View:
+        break;
+    }
+    return result;
+}
 }
