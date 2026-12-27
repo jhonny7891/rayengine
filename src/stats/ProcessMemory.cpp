@@ -25,31 +25,31 @@
 
 namespace ray
 {
-    uint64_t ProcessMemoryBytes()
-    {
+uint64_t ProcessMemoryBytes()
+{
 #ifdef _WIN32
-        PROCESS_MEMORY_COUNTERS_EX counters = {};
-        if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
-            return counters.PrivateUsage;
-        return 0;
+    PROCESS_MEMORY_COUNTERS_EX counters = {};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+        return counters.PrivateUsage;
+    return 0;
 #elif defined(__APPLE__)
-        // What Activity Monitor calls Memory. (On a Mac the graphics card's share is in it: they share one memory.)
-        task_vm_info_data_t info = {};
-        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-        if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
-            return info.phys_footprint;
-        return 0;
+    // What Activity Monitor calls Memory. (On a Mac the graphics card's share is in it: they share one memory.)
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
+        return info.phys_footprint;
+    return 0;
 #else
-        // /proc/self/statm: total and resident sizes, in pages.
-        unsigned long long total = 0, resident = 0;
-        FILE* file = std::fopen("/proc/self/statm", "r");
-        if (!file)
-            return 0;
-        const int read = std::fscanf(file, "%llu %llu", &total, &resident);
-        std::fclose(file);
-        return read == 2 ? resident * uint64_t(sysconf(_SC_PAGESIZE)) : 0;
+    // /proc/self/statm: total and resident sizes, in pages.
+    unsigned long long total = 0, resident = 0;
+    FILE* file = std::fopen("/proc/self/statm", "r");
+    if (!file)
+        return 0;
+    const int read = std::fscanf(file, "%llu %llu", &total, &resident);
+    std::fclose(file);
+    return read == 2 ? resident * uint64_t(sysconf(_SC_PAGESIZE)) : 0;
 #endif
-    }
+}
 
     uint64_t HeapBytesInUse()
     {
