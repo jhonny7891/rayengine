@@ -64,35 +64,44 @@ namespace ray
         }
     }
 
-    std::vector<float> TerrainEdits::SculptAt(int otherResolution) const
-    {
-        if (resolution < 2 || otherResolution < 2 || sculpt.size() != size_t(resolution) * size_t(resolution))
-            return {};   // (none, or not the size it says: nothing rather than a read past its end)
-        if (otherResolution == resolution)
-            return sculpt;
-        std::vector<float> out(size_t(otherResolution) * size_t(otherResolution));
-        const float scale = float(resolution - 1) / float(otherResolution - 1);
-        for (int z = 0; z < otherResolution; ++z)
-            for (int x = 0; x < otherResolution; ++x)
-                out[size_t(z) * size_t(otherResolution) + size_t(x)] = Sample(sculpt, resolution, float(x) * scale, float(z) * scale);
-        return out;
-    }
+std::vector<float> TerrainEdits::SculptAt(int otherResolution) const
+{
+    if (resolution < 2 || otherResolution < 2 || sculpt.size() != size_t(resolution) * size_t(resolution))
+        return {};   // (none, or not the size it says: nothing rather than a read past its end)
+    if (otherResolution == resolution)
+        return sculpt;
 
-    std::vector<float> TerrainLayerPaint::At(int otherResolution) const
+    std::vector<float> out(size_t(otherResolution) * size_t(otherResolution));
+    const float scale = float(resolution - 1) / float(otherResolution - 1);
+    const size_t outSize = size_t(otherResolution) * size_t(otherResolution);
+
+    for (int z = 0; z < otherResolution; ++z)
     {
-        if (resolution < 1 || otherResolution < 1 || values.size() != size_t(resolution) * size_t(resolution))
-            return {};
-        if (otherResolution == resolution)
-            return values;
-        // Texel centres line up across sizes (a texel of 512 is two of 1024), not corners as height samples do.
-        std::vector<float> out(size_t(otherResolution) * size_t(otherResolution));
-        const float scale = float(resolution) / float(otherResolution);
-        for (int z = 0; z < otherResolution; ++z)
-            for (int x = 0; x < otherResolution; ++x)
-                out[size_t(z) * size_t(otherResolution) + size_t(x)] =
-                    Sample(values, resolution, (float(x) + 0.5f) * scale - 0.5f, (float(z) + 0.5f) * scale - 0.5f);
-        return out;
+        float zScaled = float(z) * scale;
+        for (int x = 0; x < otherResolution; ++x)
+        {
+            float xScaled = float(x) * scale;
+            out[size_t(z) * size_t(otherResolution) + size_t(x)] = Sample(sculpt, resolution, xScaled, zScaled);
+        }
     }
+    return out;
+}
+
+std::vector<float> TerrainLayerPaint::At(int otherResolution) const
+{
+    if (resolution < 1 || otherResolution < 1 || values.size() != size_t(resolution) * size_t(resolution))
+        return {};
+    if (otherResolution == resolution)
+        return values;
+    // Texel centres line up across sizes (a texel of 512 is two of 1024), not corners as height samples do.
+    std::vector<float> out(size_t(otherResolution) * size_t(otherResolution));
+    const float scale = float(resolution) / float(otherResolution);
+    for (int z = 0; z < otherResolution; ++z)
+        for (int x = 0; x < otherResolution; ++x)
+            out[size_t(z) * size_t(otherResolution) + size_t(x)] =
+                Sample(values, resolution, (float(x) + 0.5f) * scale - 0.5f, (float(z) + 0.5f) * scale - 0.5f);
+    return out;
+}
 
     namespace
     {
@@ -102,128 +111,131 @@ namespace ray
         }
     }
 
-    std::vector<uint8_t> WriteTerrainData(const TerrainEdits& edits)
+std::vector<uint8_t> WriteTerrainData(const TerrainEdits& edits)
+{
+    std::vector<uint8_t> out(std::begin(kMagic), std::end(kMagic));
+    PutU32(out, kTerrainDataVersion);
+    PutU32(out, uint32_t(std::max(edits.resolution, 0)));
+    PutU32(out, uint32_t(kTerrainChunkSamples));
+    // The sculpting: only squares with any change in them.
+    struct Chunk { int cx, cz; };
+    std::vector<Chunk> chunks;
+    const int n = edits.resolution;
+    const int perSide = n > 0 ? (n + kTerrainChunkSamples - 1) / kTerrainChunkSamples : 0;
+    chunks.reserve(perSide * perSide);
+    if (!edits.sculpt.empty() && edits.sculpt.size() == size_t(n) * size_t(n))
+        for (int cz = 0; cz < perSide; ++cz)
+            for (int cx = 0; cx < perSide; ++cx)
+            {
+                int x0, w, z0, h;
+                ChunkSpan(n, cx, x0, w);
+                ChunkSpan(n, cz, z0, h);
+                bool any = false;
+                for (int z = z0; z < z0 + h && !any; ++z)
+                    for (int x = x0; x < x0 + w && !any; ++x)
+                        any = edits.sculpt[size_t(z) * size_t(n) + size_t(x)] != 0.f;
+                if (any)
+                    chunks.push_back({ cx, cz });
+            }
+    // The painting: each layer's squares with any change left after rounding to the file's steps.
+    struct PaintChunk { const std::string* layer; const TerrainLayerPaint* paint; int cx, cz; };
+    std::vector<PaintChunk> paintChunks;
+    paintChunks.reserve(edits.paint.size() * perSide * perSide);
+    for (const auto& [layer, paint] : edits.paint)
     {
-        std::vector<uint8_t> out(std::begin(kMagic), std::end(kMagic));
-        PutU32(out, kTerrainDataVersion);
-        PutU32(out, uint32_t(std::max(edits.resolution, 0)));
-        PutU32(out, uint32_t(kTerrainChunkSamples));
-        // The sculpting: only squares with any change in them.
-        struct Chunk { int cx, cz; };
-        std::vector<Chunk> chunks;
-        const int n = edits.resolution;
-        const int perSide = n > 0 ? (n + kTerrainChunkSamples - 1) / kTerrainChunkSamples : 0;
-        if (!edits.sculpt.empty() && edits.sculpt.size() == size_t(n) * size_t(n))
-            for (int cz = 0; cz < perSide; ++cz)
-                for (int cx = 0; cx < perSide; ++cx)
-                {
-                    int x0, w, z0, h;
-                    ChunkSpan(n, cx, x0, w);
-                    ChunkSpan(n, cz, z0, h);
-                    bool any = false;
-                    for (int z = z0; z < z0 + h && !any; ++z)
-                        for (int x = x0; x < x0 + w && !any; ++x)
-                            any = edits.sculpt[size_t(z) * size_t(n) + size_t(x)] != 0.f;
-                    if (any)
-                        chunks.push_back({ cx, cz });
-                }
-        // The painting: each layer's squares with any change left after rounding to the file's steps.
-        struct PaintChunk { const std::string* layer; const TerrainLayerPaint* paint; int cx, cz; };
-        std::vector<PaintChunk> paintChunks;
-        for (const auto& [layer, paint] : edits.paint)
-        {
-            const int r = paint.resolution;
-            if (layer.empty() || layer.size() > kTerrainMaxLayerId || r < 1 || r > 8192 || paint.values.size() != size_t(r) * size_t(r))
-                continue;   // (one the reader would refuse: left out rather than making the whole file unreadable)
-            const int side = (r + kTerrainChunkSamples - 1) / kTerrainChunkSamples;
-            for (int cz = 0; cz < side; ++cz)
-                for (int cx = 0; cx < side; ++cx)
-                {
-                    int x0, w, z0, h;
-                    ChunkSpan(r, cx, x0, w);
-                    ChunkSpan(r, cz, z0, h);
-                    bool any = false;
-                    for (int z = z0; z < z0 + h && !any; ++z)
-                        for (int x = x0; x < x0 + w && !any; ++x)
-                            any = QuantizePaint(paint.values[size_t(z) * size_t(r) + size_t(x)]) != 0;
-                    if (any)
-                        paintChunks.push_back({ &layer, &paint, cx, cz });
-                }
-        }
-        // The trees' hand edits: one chunk per type with any.
-        std::vector<std::pair<const std::string*, const TerrainTreeEdits*>> treeChunks;
-        for (const auto& [type, trees] : edits.trees)
-            if (!type.empty() && type.size() <= kTerrainMaxLayerId && !trees.Empty() && trees.placed.size() <= kTerrainMaxPlacedTrees
-                && trees.erased.size() <= kTerrainMaxErasedTrees)
-                treeChunks.push_back({ &type, &trees });
-        PutU32(out, uint32_t(chunks.size() + paintChunks.size() + treeChunks.size() + edits.unknown.size()));
-        for (const Chunk& c : chunks)
-        {
-            int x0, w, z0, h;
-            ChunkSpan(n, c.cx, x0, w);
-            ChunkSpan(n, c.cz, z0, h);
-            PutU32(out, uint32_t(TerrainChunkKind::Sculpt));
-            PutU32(out, 0);   // flags (bit 0: compressed, later)
-            PutU32(out, uint32_t(c.cx));
-            PutU32(out, uint32_t(c.cz));
-            PutU32(out, uint32_t(w * h * 4));
-            for (int z = z0; z < z0 + h; ++z)
-                for (int x = x0; x < x0 + w; ++x)
-                    PutF32(out, edits.sculpt[size_t(z) * size_t(n) + size_t(x)]);
-        }
-        for (const PaintChunk& c : paintChunks)
-        {
-            const int r = c.paint->resolution;
-            int x0, w, z0, h;
-            ChunkSpan(r, c.cx, x0, w);
-            ChunkSpan(r, c.cz, z0, h);
-            PutU32(out, uint32_t(TerrainChunkKind::LayerPaint));
-            PutU32(out, 0);
-            PutU32(out, uint32_t(c.cx));
-            PutU32(out, uint32_t(c.cz));
-            PutU32(out, uint32_t(8 + c.layer->size() + size_t(w) * size_t(h)));
-            PutU32(out, uint32_t(r));
-            PutU32(out, uint32_t(c.layer->size()));
-            out.insert(out.end(), c.layer->begin(), c.layer->end());
-            for (int z = z0; z < z0 + h; ++z)
-                for (int x = x0; x < x0 + w; ++x)
-                    out.push_back(uint8_t(QuantizePaint(c.paint->values[size_t(z) * size_t(r) + size_t(x)])));
-        }
-        for (const auto& [type, trees] : treeChunks)
-        {
-            PutU32(out, uint32_t(TerrainChunkKind::TreeEdits));
-            PutU32(out, 0);
-            PutU32(out, 0);
-            PutU32(out, 0);
-            PutU32(out, uint32_t(4 + type->size() + 4 + trees->placed.size() * 16 + 4 + trees->erased.size() * 8));
-            PutU32(out, uint32_t(type->size()));
-            out.insert(out.end(), type->begin(), type->end());
-            PutU32(out, uint32_t(trees->placed.size()));
-            for (const TerrainTreeEdits::Placed& tree : trees->placed)
+        const int r = paint.resolution;
+        if (layer.empty() || layer.size() > kTerrainMaxLayerId || r < 1 || r > 8192 || paint.values.size() != size_t(r) * size_t(r))
+            continue;   // (one the reader would refuse: left out rather than making the whole file unreadable)
+        const int side = (r + kTerrainChunkSamples - 1) / kTerrainChunkSamples;
+        for (int cz = 0; cz < side; ++cz)
+            for (int cx = 0; cx < side; ++cx)
             {
-                PutF32(out, tree.x);
-                PutF32(out, tree.z);
-                PutF32(out, tree.scale);
-                PutF32(out, tree.yaw);
+                int x0, w, z0, h;
+                ChunkSpan(r, cx, x0, w);
+                ChunkSpan(r, cz, z0, h);
+                bool any = false;
+                for (int z = z0; z < z0 + h && !any; ++z)
+                    for (int x = x0; x < x0 + w && !any; ++x)
+                        any = QuantizePaint(paint.values[size_t(z) * size_t(r) + size_t(x)]) != 0;
+                if (any)
+                    paintChunks.push_back({ &layer, &paint, cx, cz });
             }
-            PutU32(out, uint32_t(trees->erased.size()));
-            for (uint64_t key : trees->erased)
-            {
-                PutU32(out, uint32_t(key >> 32));
-                PutU32(out, uint32_t(key & 0xffffffffu));
-            }
-        }
-        for (const TerrainRawChunk& raw : edits.unknown)
-        {
-            PutU32(out, raw.kind);
-            PutU32(out, raw.flags);
-            PutU32(out, raw.chunkX);
-            PutU32(out, raw.chunkZ);
-            PutU32(out, uint32_t(raw.payload.size()));
-            out.insert(out.end(), raw.payload.begin(), raw.payload.end());
-        }
-        return out;
     }
+    // The trees' hand edits: one chunk per type with any.
+    std::vector<std::pair<const std::string*, const TerrainTreeEdits*>> treeChunks;
+    treeChunks.reserve(edits.trees.size());
+    for (const auto& [type, trees] : edits.trees)
+        if (!type.empty() && type.size() <= kTerrainMaxLayerId && !trees.Empty() && trees.placed.size() <= kTerrainMaxPlacedTrees
+            && trees.erased.size() <= kTerrainMaxErasedTrees)
+            treeChunks.push_back({ &type, &trees });
+    PutU32(out, uint32_t(chunks.size() + paintChunks.size() + treeChunks.size() + edits.unknown.size()));
+    for (const Chunk& c : chunks)
+    {
+        int x0, w, z0, h;
+        ChunkSpan(n, c.cx, x0, w);
+        ChunkSpan(n, c.cz, z0, h);
+        PutU32(out, uint32_t(TerrainChunkKind::Sculpt));
+        PutU32(out, 0);   // flags (bit 0: compressed, later)
+        PutU32(out, uint32_t(c.cx));
+        PutU32(out, uint32_t(c.cz));
+        PutU32(out, uint32_t(w * h * 4));
+        for (int z = z0; z < z0 + h; ++z)
+            for (int x = x0; x < x0 + w; ++x)
+                PutF32(out, edits.sculpt[size_t(z) * size_t(n) + size_t(x)]);
+    }
+    for (const PaintChunk& c : paintChunks)
+    {
+        const int r = c.paint->resolution;
+        int x0, w, z0, h;
+        ChunkSpan(r, c.cx, x0, w);
+        ChunkSpan(r, c.cz, z0, h);
+        PutU32(out, uint32_t(TerrainChunkKind::LayerPaint));
+        PutU32(out, 0);
+        PutU32(out, uint32_t(c.cx));
+        PutU32(out, uint32_t(c.cz));
+        PutU32(out, uint32_t(8 + c.layer->size() + size_t(w) * size_t(h)));
+        PutU32(out, uint32_t(r));
+        PutU32(out, uint32_t(c.layer->size()));
+        out.insert(out.end(), c.layer->begin(), c.layer->end());
+        for (int z = z0; z < z0 + h; ++z)
+            for (int x = x0; x < x0 + w; ++x)
+                out.push_back(uint8_t(QuantizePaint(c.paint->values[size_t(z) * size_t(r) + size_t(x)])));
+    }
+    for (const auto& [type, trees] : treeChunks)
+    {
+        PutU32(out, uint32_t(TerrainChunkKind::TreeEdits));
+        PutU32(out, 0);
+        PutU32(out, 0);
+        PutU32(out, 0);
+        PutU32(out, uint32_t(4 + type->size() + 4 + trees->placed.size() * 16 + 4 + trees->erased.size() * 8));
+        PutU32(out, uint32_t(type->size()));
+        out.insert(out.end(), type->begin(), type->end());
+        PutU32(out, uint32_t(trees->placed.size()));
+        for (const TerrainTreeEdits::Placed& tree : trees->placed)
+        {
+            PutF32(out, tree.x);
+            PutF32(out, tree.z);
+            PutF32(out, tree.scale);
+            PutF32(out, tree.yaw);
+        }
+        PutU32(out, uint32_t(trees->erased.size()));
+        for (uint64_t key : trees->erased)
+        {
+            PutU32(out, uint32_t(key >> 32));
+            PutU32(out, uint32_t(key & 0xffffffffu));
+        }
+    }
+    for (const TerrainRawChunk& raw : edits.unknown)
+    {
+        PutU32(out, raw.kind);
+        PutU32(out, raw.flags);
+        PutU32(out, raw.chunkX);
+        PutU32(out, raw.chunkZ);
+        PutU32(out, uint32_t(raw.payload.size()));
+        out.insert(out.end(), raw.payload.begin(), raw.payload.end());
+    }
+    return out;
+}
 
     bool ReadTerrainData(const std::vector<uint8_t>& bytes, TerrainEdits& edits, std::string& error)
     {
@@ -434,42 +446,45 @@ namespace ray
         return store;
     }
 
-    TerrainEdits* TerrainEditStore::Get(const std::string& data, const std::filesystem::path& folder, std::string* warning)
+TerrainEdits* TerrainEditStore::Get(const std::string& data, const std::filesystem::path& folder, std::string* warning)
+{
+    if (data.empty())
+        return nullptr;
+    Entry& entry = m_entries[data];
+    if (!entry.loaded)
     {
-        if (data.empty())
-            return nullptr;
-        Entry& entry = m_entries[data];
-        if (!entry.loaded)
+        entry.loaded = true;
+        const std::filesystem::path file = folder / (data + ".bin");
+        std::vector<uint8_t> bytes;
+        if (!ContentFiles::ReadBytes(file, bytes))   // (a built game's from its pack)
         {
-            entry.loaded = true;
-            const std::filesystem::path file = folder / (data + ".bin");
-            std::vector<uint8_t> bytes;
-            if (ContentFiles::ReadBytes(file, bytes))   // (a built game's from its pack)
-            {
-                std::string error;
-                bool read = false;
-                try
-                {
-                    read = ReadTerrainData(bytes, entry.edits, error);
-                }
-                catch (const std::bad_alloc&)
-                {
-                    error = "too big to read";   // (a damaged file claiming huge painting)
-                }
-                if (!read)
-                {
-                    entry.edits = TerrainEdits();
-                    entry.unreadable = true;
-                    if (warning)
-                        *warning = "couldn't read the terrain data " + file.filename().string() + " (" + error
-                            + "); the terrain shows without its hand edits, and the file is left as it is";
-                }
-            }
-            else if (warning && !folder.empty())
+            if (warning && !folder.empty())
                 *warning = "its data file " + data + ".bin is missing (not committed?); the terrain shows without its hand edits";
+            return &entry.edits;
         }
-        return &entry.edits;
+
+        std::string error;
+        bool read = false;
+        try
+        {
+            read = ReadTerrainData(bytes, entry.edits, error);
+        }
+        catch (const std::bad_alloc&)
+        {
+            error = "too big to read";   // (a damaged file claiming huge painting)
+        }
+
+        if (!read)
+        {
+            entry.edits = TerrainEdits();
+            entry.unreadable = true;
+            if (warning)
+                *warning = "couldn't read the terrain data " + file.filename().string() + " (" + error
+                    + "); the terrain shows without its hand edits, and the file is left as it is";
+        }
     }
+    return &entry.edits;
+}
 
     const TerrainEdits* TerrainEditStore::Find(const std::string& data) const
     {
@@ -492,28 +507,33 @@ namespace ray
         return entry.edits;
     }
 
-    void TerrainEditStore::SetSculpt(const std::string& data, int resolution, const SampleRect& rect, const std::vector<float>& values)
+void TerrainEditStore::SetSculpt(const std::string& data, int resolution, const SampleRect& rect, const std::vector<float>& values)
+{
+    if (data.empty() || resolution < 2 || rect.Empty() || values.size() != size_t(rect.x1 - rect.x0) * size_t(rect.z1 - rect.z0))
+        return;
+    Entry& entry = m_entries[data];
+    entry.loaded = true;
+    TerrainEdits& edits = entry.edits;
+    if (edits.resolution != resolution)
     {
-        if (data.empty() || resolution < 2 || rect.Empty() || values.size() != size_t(rect.x1 - rect.x0) * size_t(rect.z1 - rect.z0))
-            return;
-        Entry& entry = m_entries[data];
-        entry.loaded = true;
-        TerrainEdits& edits = entry.edits;
-        if (edits.resolution != resolution)
-        {
-            edits.sculpt = edits.SculptAt(resolution);
-            edits.resolution = resolution;
-        }
-        if (edits.sculpt.empty())
-            edits.sculpt.assign(size_t(resolution) * size_t(resolution), 0.f);
-        const int w = rect.x1 - rect.x0;
-        for (int z = rect.z0; z < rect.z1; ++z)
-            std::copy_n(values.begin() + std::ptrdiff_t(size_t(z - rect.z0) * size_t(w)), w,
-                edits.sculpt.begin() + std::ptrdiff_t(size_t(z) * size_t(resolution) + size_t(rect.x0)));
-        ++entry.revision;
-        entry.dirty = true;
-        m_changes[data] = m_changes[data].Union(rect);
+        edits.sculpt = edits.SculptAt(resolution);
+        edits.resolution = resolution;
     }
+    if (edits.sculpt.empty())
+    {
+        edits.sculpt.reserve(size_t(resolution) * size_t(resolution));
+        edits.sculpt.assign(size_t(resolution) * size_t(resolution), 0.f);
+    }
+    const int w = rect.x1 - rect.x0;
+    for (int z = rect.z0; z < rect.z1; ++z)
+    {
+        std::copy_n(values.begin() + std::ptrdiff_t(size_t(z - rect.z0) * size_t(w)), w,
+                    edits.sculpt.begin() + std::ptrdiff_t(size_t(z) * size_t(resolution) + size_t(rect.x0)));
+    }
+    ++entry.revision;
+    entry.dirty = true;
+    m_changes[data] = m_changes[data].Union(rect);
+}
 
     std::vector<float> TerrainEditStore::Sculpt(const std::string& data, int resolution, const SampleRect& rect) const
     {
@@ -533,36 +553,46 @@ namespace ray
         return out;
     }
 
-    void TerrainEditStore::SetPaint(const std::string& data, const std::string& layer, int resolution, const SampleRect& texels,
-        const std::vector<float>& values)
+void TerrainEditStore::SetPaint(const std::string& data, const std::string& layer, int resolution, const SampleRect& texels,
+    const std::vector<float>& values)
+{
+    if (data.empty() || layer.empty() || resolution < 1 || texels.Empty() || texels.x0 < 0 || texels.z0 < 0
+        || texels.x1 > resolution || texels.z1 > resolution
+        || values.size() != size_t(texels.x1 - texels.x0) * size_t(texels.z1 - texels.z0))
+        return;
+    
+    Entry& entry = m_entries[data];
+    entry.loaded = true;
+    TerrainLayerPaint& paint = entry.edits.paint[layer];
+    
+    if (paint.resolution != resolution)
     {
-        if (data.empty() || layer.empty() || resolution < 1 || texels.Empty() || texels.x0 < 0 || texels.z0 < 0
-            || texels.x1 > resolution || texels.z1 > resolution
-            || values.size() != size_t(texels.x1 - texels.x0) * size_t(texels.z1 - texels.z0))
-            return;
-        Entry& entry = m_entries[data];
-        entry.loaded = true;
-        TerrainLayerPaint& paint = entry.edits.paint[layer];
-        if (paint.resolution != resolution)
-        {
-            paint.values = paint.At(resolution);
-            paint.resolution = resolution;
-        }
-        if (paint.values.empty())
-            paint.values.assign(size_t(resolution) * size_t(resolution), 0.f);
-        const int w = texels.x1 - texels.x0;
-        for (int z = texels.z0; z < texels.z1; ++z)
-            for (int x = texels.x0; x < texels.x1; ++x)
-                paint.values[size_t(z) * size_t(resolution) + size_t(x)] =
-                    std::clamp(values[size_t(z - texels.z0) * size_t(w) + size_t(x - texels.x0)], -1.f, 1.f);
-        entry.dirty = true;   // (Revision is the heights': painting leaves the tiles alone)
-        PaintChange& change = m_paintChanges[data];
-        change.layers.insert(layer);
-        if (change.resolution != resolution && !change.texels.Empty())
-            change.all = true;   // (painted at two sizes between takes: rare, so everything)
-        change.texels = change.texels.Union(texels);
-        change.resolution = resolution;
+        paint.values = paint.At(resolution);
+        paint.resolution = resolution;
     }
+    
+    if (paint.values.empty())
+        paint.values.assign(size_t(resolution) * size_t(resolution), 0.f);
+    
+    const int w = texels.x1 - texels.x0;
+    const size_t resolutionSize = size_t(resolution);
+    
+    for (int z = texels.z0; z < texels.z1; ++z)
+        for (int x = texels.x0; x < texels.x1; ++x)
+            paint.values[size_t(z) * resolutionSize + size_t(x)] =
+                std::clamp(values[size_t(z - texels.z0) * size_t(w) + size_t(x - texels.x0)], -1.f, 1.f);
+    
+    entry.dirty = true;   // (Revision is the heights': painting leaves the tiles alone)
+    
+    PaintChange& change = m_paintChanges[data];
+    change.layers.insert(layer);
+    
+    if (change.resolution != resolution && !change.texels.Empty())
+        change.all = true;   // (painted at two sizes between takes: rare, so everything)
+    
+    change.texels = change.texels.Union(texels);
+    change.resolution = resolution;
+}
 
     std::vector<float> TerrainEditStore::Paint(const std::string& data, const std::string& layer, int resolution,
         const SampleRect& texels) const
@@ -599,25 +629,25 @@ namespace ray
         return std::exchange(m_paintChanges, {});
     }
 
-    void TerrainEditStore::SetTrees(const std::string& data, const std::string& type, const TerrainTreeEdits& edits,
-        float x0, float z0, float x1, float z1)
-    {
-        if (data.empty() || type.empty())
-            return;
-        Entry& entry = m_entries[data];
-        entry.loaded = true;
-        if (edits.Empty())
-            entry.edits.trees.erase(type);
-        else
-            entry.edits.trees[type] = edits;
-        entry.dirty = true;
-        ++entry.revision;
-        TreeChange& change = m_treeChanges[data];
-        change.x0 = std::min(change.x0, x0);
-        change.z0 = std::min(change.z0, z0);
-        change.x1 = std::max(change.x1, x1);
-        change.z1 = std::max(change.z1, z1);
-    }
+void TerrainEditStore::SetTrees(const std::string& data, const std::string& type, const TerrainTreeEdits& edits,
+    float x0, float z0, float x1, float z1)
+{
+    if (data.empty() || type.empty())
+        return;
+    Entry& entry = m_entries[data];
+    entry.loaded = true;
+    if (edits.Empty())
+        entry.edits.trees.erase(type);
+    else
+        entry.edits.trees[type] = edits;
+    entry.dirty = true;
+    ++entry.revision;
+    TreeChange& change = m_treeChanges[data];
+    change.x0 = std::min(change.x0, x0);
+    change.z0 = std::min(change.z0, z0);
+    change.x1 = std::max(change.x1, x1);
+    change.z1 = std::max(change.z1, z1);
+}
 
     TerrainTreeEdits TerrainEditStore::Trees(const std::string& data, const std::string& type) const
     {
@@ -639,55 +669,55 @@ namespace ray
         return it != m_entries.end() ? it->second.revision : 0;
     }
 
-    bool TerrainEditStore::Save(const std::filesystem::path& folder, const std::vector<std::string>& names, std::string& error)
+bool TerrainEditStore::Save(const std::filesystem::path& folder, const std::vector<std::string>& names, std::string& error)
+{
+    std::error_code ec;
+    const std::set<std::string> kept(names.begin(), names.end());
+    for (const std::string& name : kept)
     {
-        std::error_code ec;
-        const std::set<std::string> kept(names.begin(), names.end());
-        for (const std::string& name : kept)
+        auto it = m_entries.find(name);
+        if (it == m_entries.end() || it->second.unreadable)
+            continue;
+        const std::filesystem::path file = folder / (name + ".bin");
+        // Written when changed, and when its file is gone though its edits aren't (a deleted
+        // terrain's file removed by a save, then the delete undone and saved again).
+        if (!it->second.dirty && (it->second.edits.Empty() || std::filesystem::exists(file, ec)))
+            continue;
+        std::filesystem::create_directories(folder, ec);
+        std::filesystem::path temporary = file;
+        temporary += ".tmp";
+        const std::vector<uint8_t> bytes = WriteTerrainData(it->second.edits);
         {
-            auto it = m_entries.find(name);
-            if (it == m_entries.end() || it->second.unreadable)
-                continue;
-            const std::filesystem::path file = folder / (name + ".bin");
-            // Written when changed, and when its file is gone though its edits aren't (a deleted
-            // terrain's file removed by a save, then the delete undone and saved again).
-            if (!it->second.dirty && (it->second.edits.Empty() || std::filesystem::exists(file, ec)))
-                continue;
-            std::filesystem::create_directories(folder, ec);
-            std::filesystem::path temporary = file;
-            temporary += ".tmp";
-            const std::vector<uint8_t> bytes = WriteTerrainData(it->second.edits);
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            if (!out)
             {
-                std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-                out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
-                if (!out)
-                {
-                    error = "couldn't write " + temporary.string();
-                    return false;
-                }
-            }
-            std::filesystem::rename(temporary, file, ec);
-            if (ec)
-            {
-                error = "couldn't replace " + file.string() + " (" + ec.message() + ")";
+                error = "couldn't write " + temporary.string();
                 return false;
             }
-            it->second.dirty = false;
         }
-        // Data files nothing in the scene names any more.
-        if (std::filesystem::is_directory(folder, ec))
+        std::filesystem::rename(temporary, file, ec);
+        if (ec)
         {
-            std::vector<std::filesystem::path> unused;
-            for (const auto& item : std::filesystem::directory_iterator(folder, ec))
-                if (item.path().extension() == ".bin" && !kept.count(item.path().stem().string()))
-                    unused.push_back(item.path());
-            for (const std::filesystem::path& file : unused)
-                std::filesystem::remove(file, ec);
-            if (std::filesystem::is_empty(folder, ec))
-                std::filesystem::remove(folder, ec);
+            error = "couldn't replace " + file.string() + " (" + ec.message() + ")";
+            return false;
         }
-        return true;
+        it->second.dirty = false;
     }
+    // Data files nothing in the scene names any more.
+    if (std::filesystem::is_directory(folder, ec))
+    {
+        std::vector<std::filesystem::path> unused;
+        for (const auto& item : std::filesystem::directory_iterator(folder, ec))
+            if (item.path().extension() == ".bin" && !kept.count(item.path().stem().string()))
+                unused.push_back(item.path());
+        for (const std::filesystem::path& file : unused)
+            std::filesystem::remove(file, ec);
+        if (std::filesystem::is_empty(folder, ec))
+            std::filesystem::remove(folder, ec);
+    }
+    return true;
+}
 
     bool TerrainEditStore::Unreadable(const std::string& data) const
     {
@@ -695,22 +725,23 @@ namespace ray
         return it != m_entries.end() && it->second.unreadable;
     }
 
-    void TerrainEditStore::DiscardUnsaved()
+void TerrainEditStore::DiscardUnsaved()
+{
+    for (auto it = m_entries.cbegin(); it != m_entries.cend();)
     {
-        for (auto it = m_entries.begin(); it != m_entries.end();)
+        if (!it->second.dirty)
         {
-            if (it->second.dirty)
-            {
-                if (it->second.edits.resolution > 0)
-                    m_changes[it->first] = SampleRect{ 0, 0, it->second.edits.resolution, it->second.edits.resolution };
-                m_paintChanges[it->first].all = true;
-                m_treeChanges[it->first].all = true;
-                it = m_entries.erase(it);
-            }
-            else
-                ++it;
+            ++it;
+            continue;
         }
+
+        if (it->second.edits.resolution > 0)
+            m_changes[it->first] = SampleRect{ 0, 0, it->second.edits.resolution, it->second.edits.resolution };
+        m_paintChanges[it->first].all = true;
+        m_treeChanges[it->first].all = true;
+        it = m_entries.erase(it);
     }
+}
 
     void TerrainEditStore::Clear()
     {
@@ -722,16 +753,16 @@ namespace ray
 
     // ---- Brushes ---------------------------------------------------------------------------------
 
-    float BrushWeight(const SculptBrush& brush, float distance)
-    {
-        if (!(brush.radius > 0.f) || distance >= brush.radius)
-            return 0.f;
-        const float inner = brush.radius * (1.f - std::clamp(brush.falloff, 0.f, 1.f));
-        if (distance <= inner)
-            return 1.f;
-        const float t = (distance - inner) / std::max(brush.radius - inner, 1e-6f);
-        return 1.f - t * t * (3.f - 2.f * t);
-    }
+float BrushWeight(const SculptBrush& brush, float distance)
+{
+    if (!(brush.radius > 0.f) || distance >= brush.radius)
+        return 0.f;
+    const float inner = brush.radius * (1.f - std::clamp(brush.falloff, 0.f, 1.f));
+    if (distance <= inner)
+        return 1.f;
+    const float t = (distance - inner) / std::max(brush.radius - inner, 1e-6f);
+    return 1.f - t * t * (3.f - 2.f * t);
+}
 
     SampleRect TerrainGrid::Around(float2 centre, float radius) const
     {
@@ -744,65 +775,64 @@ namespace ray
         return r;
     }
 
-    std::vector<float> ApplyBrush(const SculptBrush& brush, const TerrainGrid& grid, const std::vector<float>& base,
-        const std::vector<float>& sculpt, float2 centre, float seconds, float target, const SampleRect& rect)
-    {
-        const int n = grid.resolution;
-        const int w = rect.x1 - rect.x0;
-        std::vector<float> out(size_t(std::max(w, 0)) * size_t(std::max(rect.z1 - rect.z0, 0)), 0.f);
-        if (rect.Empty() || base.size() != size_t(n) * size_t(n))
-            return out;
-        auto sculptAt = [&](int x, int z) { return sculpt.empty() ? 0.f : sculpt[size_t(z) * size_t(n) + size_t(x)]; };
-        auto heightAt = [&](int x, int z) {
-            x = std::clamp(x, 0, n - 1);
-            z = std::clamp(z, 0, n - 1);
-            return base[size_t(z) * size_t(n) + size_t(x)] + sculptAt(x, z);
-        };
-        const float strength = std::clamp(brush.strength, 0.f, 1.f);
-        const float dt = std::max(seconds, 0.f);
-        for (int z = rect.z0; z < rect.z1; ++z)
-            for (int x = rect.x0; x < rect.x1; ++x)
-            {
-                const float h = heightAt(x, z);
-                const float d = length(float2(float(x) * grid.StepX(), float(z) * grid.StepZ()) - centre);
-                const float weight = BrushWeight(brush, d);
-                float next = h;
-                if (weight > 0.f)
-                    switch (brush.tool)
-                    {
-                    case SculptTool::Raise:
-                    {
-                        // A quarter of the radius a second at full strength: big brushes build big shapes.
-                        const float rate = std::max(brush.radius * 0.25f, 0.5f);
-                        next = h + (brush.invert ? -1.f : 1.f) * rate * strength * weight * dt;
-                        break;
-                    }
-                    case SculptTool::Smooth:
-                    {
-                        float sum = 0.f;
-                        for (int dz = -1; dz <= 1; ++dz)
-                            for (int dx = -1; dx <= 1; ++dx)
-                                sum += heightAt(x + dx, z + dz);
-                        next = h + (sum / 9.f - h) * std::min(1.f, strength * 12.f * dt) * weight;
-                        break;
-                    }
-                    case SculptTool::Flatten:
-                    case SculptTool::SetHeight:
-                    {
-                        const float goal = brush.tool == SculptTool::Flatten ? target : brush.height;
-                        next = h + (goal - h) * std::min(1.f, strength * 6.f * dt) * weight;
-                        break;
-                    }
-                    case SculptTool::Paint:
-                    case SculptTool::PaintGrass:
-                    case SculptTool::Trees:
-                        break;
-                    }
-                next = std::clamp(next, 0.f, grid.height);
-                out[size_t(z - rect.z0) * size_t(w) + size_t(x - rect.x0)] = next - base[size_t(z) * size_t(n) + size_t(x)];
-            }
+std::vector<float> ApplyBrush(const SculptBrush& brush, const TerrainGrid& grid, const std::vector<float>& base,
+    const std::vector<float>& sculpt, float2 centre, float seconds, float target, const SampleRect& rect)
+{
+    const int n = grid.resolution;
+    const int w = rect.x1 - rect.x0;
+    std::vector<float> out(size_t(std::max(w, 0)) * size_t(std::max(rect.z1 - rect.z0, 0)), 0.f);
+    if (rect.Empty() || base.size() != size_t(n) * size_t(n))
         return out;
-    }
+    auto sculptAt = [&](int x, int z) { return sculpt.empty() ? 0.f : sculpt[size_t(z) * size_t(n) + size_t(x)]; };
+    auto heightAt = [&](int x, int z) {
+        x = std::clamp(x, 0, n - 1);
+        z = std::clamp(z, 0, n - 1);
+        return base[size_t(z) * size_t(n) + size_t(x)] + sculptAt(x, z);
+    };
+    const float strength = std::clamp(brush.strength, 0.f, 1.f);
+    const float dt = std::max(seconds, 0.f);
+    const float rate = std::max(brush.radius * 0.25f, 0.5f);
+    for (int z = rect.z0; z < rect.z1; ++z)
+        for (int x = rect.x0; x < rect.x1; ++x)
+        {
+            const float h = heightAt(x, z);
+            const float d = length(float2(float(x) * grid.StepX(), float(z) * grid.StepZ()) - centre);
+            const float weight = BrushWeight(brush, d);
+            float next = h;
+            if (weight > 0.f)
+                switch (brush.tool)
+                {
+                case SculptTool::Raise:
+                {
+                    next = h + (brush.invert ? -1.f : 1.f) * rate * strength * weight * dt;
+                    break;
+                }
+                case SculptTool::Smooth:
+                {
+                    float sum = 0.f;
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            sum += heightAt(x + dx, z + dz);
+                    next = h + (sum / 9.f - h) * std::min(1.f, strength * 12.f * dt) * weight;
+                    break;
+                }
+                case SculptTool::Flatten:
+                case SculptTool::SetHeight:
+                {
+                    const float goal = brush.tool == SculptTool::Flatten ? target : brush.height;
+                    next = h + (goal - h) * std::min(1.f, strength * 6.f * dt) * weight;
+                    break;
+                }
+                case SculptTool::Paint:
+                case SculptTool::PaintGrass:
+                case SculptTool::Trees:
+                    break;
+                }
+            next = std::clamp(next, 0.f, grid.height);
+            out[size_t(z - rect.z0) * size_t(w) + size_t(x - rect.x0)] = next - base[size_t(z) * size_t(n) + size_t(x)];
+        }
+    return out;
+}
 
     SampleRect PaintTexels(float sizeX, float sizeZ, int resolution, float2 centre, float radius)
     {
@@ -817,53 +847,57 @@ namespace ray
         return r;
     }
 
-    std::vector<std::pair<int, PaintDirection>> PaintPlan(int painted, int count, bool less, bool clear)
+std::vector<std::pair<int, PaintDirection>> PaintPlan(int painted, int count, bool less, bool clear)
+{
+    std::vector<std::pair<int, PaintDirection>> plan;
+    if (painted < 0 || painted >= count)
+        return plan;
+    if (clear)
     {
-        std::vector<std::pair<int, PaintDirection>> plan;
-        if (painted < 0 || painted >= count)
-            return plan;
-        if (clear)
-        {
-            for (int i = 1; i < count; ++i)
-                plan.push_back({ i, PaintDirection::Clear });
-            return plan;
-        }
-        if (painted > 0)
-            plan.push_back({ painted, less ? PaintDirection::Less : PaintDirection::More });
-        if (!less)
-            for (int i = painted + 1; i < count; ++i)
-                plan.push_back({ i, PaintDirection::Less });
+        plan.reserve(count - 1); // Pre-allocate space for the worst case
+        for (int i = 1; i < count; ++i)
+            plan.push_back({ i, PaintDirection::Clear });
         return plan;
     }
-
-    std::vector<float> ApplyPaint(const SculptBrush& brush, float sizeX, float sizeZ, int resolution,
-        const std::vector<float>& current, float2 centre, float seconds, const SampleRect& texels, PaintDirection direction)
+    if (painted > 0)
+        plan.push_back({ painted, less ? PaintDirection::Less : PaintDirection::More });
+    if (!less)
     {
-        const int w = std::max(texels.x1 - texels.x0, 0);
-        std::vector<float> out = current;
-        if (resolution < 1 || texels.Empty() || current.size() != size_t(w) * size_t(texels.z1 - texels.z0))
-            return out;
-        const float sx = sizeX / float(resolution), sz = sizeZ / float(resolution);
-        // Two a second at full strength: a layer painted fully in half a second, gently at low strength.
-        const float rate = 2.f * std::clamp(brush.strength, 0.f, 1.f) * std::max(seconds, 0.f);
-        for (int z = texels.z0; z < texels.z1; ++z)
-            for (int x = texels.x0; x < texels.x1; ++x)
-            {
-                const float d = length(float2((float(x) + 0.5f) * sx, (float(z) + 0.5f) * sz) - centre);
-                const float amount = rate * BrushWeight(brush, d);
-                if (amount <= 0.f)
-                    continue;
-                float& v = out[size_t(z - texels.z0) * size_t(w) + size_t(x - texels.x0)];
-                switch (direction)
-                {
-                case PaintDirection::More: v += amount; break;
-                case PaintDirection::Less: v -= amount; break;
-                case PaintDirection::Clear: v = v > 0.f ? std::max(v - amount, 0.f) : std::min(v + amount, 0.f); break;
-                }
-                v = std::clamp(v, -1.f, 1.f);
-            }
-        return out;
+        for (int i = painted + 1; i < count; ++i)
+            plan.push_back({ i, PaintDirection::Less });
     }
+    return plan;
+}
+
+std::vector<float> ApplyPaint(const SculptBrush& brush, float sizeX, float sizeZ, int resolution,
+    const std::vector<float>& current, float2 centre, float seconds, const SampleRect& texels, PaintDirection direction)
+{
+    const int w = std::max(texels.x1 - texels.x0, 0);
+    std::vector<float> out = current;
+    if (resolution < 1 || texels.Empty() || current.size() != size_t(w) * size_t(texels.z1 - texels.z0))
+        return out;
+    const float sx = sizeX / float(resolution);
+    const float sz = sizeZ / float(resolution);
+    // Two a second at full strength: a layer painted fully in half a second, gently at low strength.
+    const float rate = 2.f * std::clamp(brush.strength, 0.f, 1.f) * std::max(seconds, 0.f);
+    for (int z = texels.z0; z < texels.z1; ++z)
+        for (int x = texels.x0; x < texels.x1; ++x)
+        {
+            const float d = length(float2((float(x) + 0.5f) * sx, (float(z) + 0.5f) * sz) - centre);
+            const float amount = rate * BrushWeight(brush, d);
+            if (amount <= 0.f)
+                continue;
+            float& v = out[size_t(z - texels.z0) * size_t(w) + size_t(x - texels.x0)];
+            switch (direction)
+            {
+            case PaintDirection::More: v += amount; break;
+            case PaintDirection::Less: v -= amount; break;
+            case PaintDirection::Clear: v = v > 0.f ? std::max(v - amount, 0.f) : std::min(v + amount, 0.f); break;
+            }
+            v = std::clamp(v, -1.f, 1.f);
+        }
+    return out;
+}
 
     float HeightAt(const TerrainGrid& grid, const std::vector<float>& heights, float2 at)
     {
@@ -873,63 +907,63 @@ namespace ray
         return Sample(heights, n, at.x / grid.StepX(), at.y / grid.StepZ());
     }
 
-    std::optional<float3> RayHitTerrain(const TerrainGrid& grid, const std::vector<float>& heights, const float3& origin,
-        const float3& rayOrigin, const float3& direction, float maxDistance)
-    {
-        const int n = grid.resolution;
-        if (heights.size() != size_t(n) * size_t(n) || n < 2 || !(dot(direction, direction) > 0.f))
-            return std::nullopt;
-        const float3 o = rayOrigin - origin;
-        const float3 d = normalize(direction);
-        // The terrain's box (a little taller than its Height, so a ray grazing the top still enters).
-        const float3 lo(0.f, -1.f, 0.f), hi(grid.width, grid.height + 1.f, grid.length);
-        float tEnter = 0.f, tExit = maxDistance;
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            const float od = (&o.x)[axis], dd = (&d.x)[axis];
-            const float l = (&lo.x)[axis], h = (&hi.x)[axis];
-            if (std::abs(dd) < 1e-9f)
-            {
-                if (od < l || od > h)
-                    return std::nullopt;
-                continue;
-            }
-            float t0 = (l - od) / dd, t1 = (h - od) / dd;
-            if (t0 > t1)
-                std::swap(t0, t1);
-            tEnter = std::max(tEnter, t0);
-            tExit = std::min(tExit, t1);
-        }
-        if (tEnter > tExit)
-            return std::nullopt;
-        // Half a sample a step, then halving between the last two to place it exactly.
-        const float step = 0.5f * std::min(grid.StepX(), grid.StepZ());
-        auto below = [&](float t) {
-            const float3 p = o + d * t;
-            return p.y <= HeightAt(grid, heights, float2(p.x, p.z));
-        };
-        if (below(tEnter))
-            return origin + o + d * tEnter;
-        float previous = tEnter;
-        const int maxSteps = 200000;
-        int steps = 0;
-        for (float t = tEnter + step; t <= tExit + step && steps < maxSteps; t += step, ++steps)
-        {
-            const float tc = std::min(t, tExit);
-            if (below(tc))
-            {
-                float a = previous, b = tc;
-                for (int i = 0; i < 24; ++i)
-                {
-                    const float m = 0.5f * (a + b);
-                    (below(m) ? b : a) = m;
-                }
-                return origin + o + d * b;
-            }
-            previous = tc;
-            if (tc >= tExit)
-                break;
-        }
+std::optional<float3> RayHitTerrain(const TerrainGrid& grid, const std::vector<float>& heights, const float3& origin,
+    const float3& rayOrigin, const float3& direction, float maxDistance)
+{
+    const int n = grid.resolution;
+    if (heights.size() != size_t(n) * size_t(n) || n < 2 || !(dot(direction, direction) > 0.f))
         return std::nullopt;
+    const float3 o = rayOrigin - origin;
+    const float3 d = normalize(direction);
+    // The terrain's box (a little taller than its Height, so a ray grazing the top still enters).
+    const float3 lo(0.f, -1.f, 0.f), hi(grid.width, grid.height + 1.f, grid.length);
+    float tEnter = 0.f, tExit = maxDistance;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float od = (&o.x)[axis], dd = (&d.x)[axis];
+        const float l = (&lo.x)[axis], h = (&hi.x)[axis];
+        if (std::abs(dd) < 1e-9f)
+        {
+            if (od < l || od > h)
+                return std::nullopt;
+            continue;
+        }
+        float t0 = (l - od) / dd, t1 = (h - od) / dd;
+        if (t0 > t1)
+            std::swap(t0, t1);
+        tEnter = std::max(tEnter, t0);
+        tExit = std::min(tExit, t1);
     }
+    if (tEnter > tExit)
+        return std::nullopt;
+    // Half a sample a step, then halving between the last two to place it exactly.
+    const float step = 0.5f * std::min(grid.StepX(), grid.StepZ());
+    auto below = [&](float t) {
+        const float3 p = o + d * t;
+        return p.y <= HeightAt(grid, heights, float2(p.x, p.z));
+    };
+    if (below(tEnter))
+        return origin + o + d * tEnter;
+    float previous = tEnter;
+    const int maxSteps = 200000;
+    int steps = 0;
+    for (float t = tEnter + step; t <= tExit + step && steps < maxSteps; t += step, ++steps)
+    {
+        const float tc = std::min(t, tExit);
+        if (below(tc))
+        {
+            float a = previous, b = tc;
+            for (int i = 0; i < 24; ++i)
+            {
+                const float m = 0.5f * (a + b);
+                (below(m) ? b : a) = m;
+            }
+            return origin + o + d * b;
+        }
+        previous = tc;
+        if (tc >= tExit)
+            break;
+    }
+    return std::nullopt;
+}
 }
