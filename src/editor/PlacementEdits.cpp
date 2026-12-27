@@ -41,40 +41,40 @@ namespace ray
             summary.shown = document.GetPlacement(instance);
     }
 
-    std::vector<SetPlacementCommand::Change> PlacementAxisEdit(const SceneDocument& document, const std::vector<std::string>& ids,
-        int row, int axis, float value)
+std::vector<SetPlacementCommand::Change> PlacementAxisEdit(const SceneDocument& document, const std::vector<std::string>& ids,
+    int row, int axis, float value)
+{
+    std::vector<SetPlacementCommand::Change> changes;
+    changes.reserve(ids.size());
+    for (const std::string& id : ids)
     {
-        std::vector<SetPlacementCommand::Change> changes;
-        changes.reserve(ids.size());
-        for (const std::string& id : ids)
-        {
-            const flecs::entity instance = document.Find(id);
-            if (!instance)
-                continue;
-            const SceneDocument::Placement before = document.GetPlacement(instance);
-            SceneDocument::Placement after = before;
-            PlacementValue(after, row, axis) = value;
-            if (!(after == before))
-                changes.push_back({ id, before, after });
-        }
-        return changes;
+        const flecs::entity instance = document.Find(id);
+        if (!instance)
+            continue;
+        const SceneDocument::Placement before = document.GetPlacement(instance);
+        SceneDocument::Placement after = before;
+        PlacementValue(after, row, axis) = value;
+        if (!(after == before))
+            changes.push_back({ id, before, after });
     }
+    return changes;
+}
 
-    float3 DropPoint(const float3& origin, const float3& direction, bool hit, float distance)
+float3 DropPoint(const float3& origin, const float3& direction, bool hit, float distance)
+{
+    if (hit)
+        return origin + direction * distance;
+    // The ground plane, if the ray meets it within a reasonable distance.
+    constexpr float kMaxGroundDistance = 1000.f;
+    if (std::abs(direction.y) > 1e-4f)
     {
-        if (hit)
-            return origin + direction * distance;
-        // The ground plane, if the ray meets it within a reasonable distance.
-        constexpr float kMaxGroundDistance = 1000.f;
-        if (std::abs(direction.y) > 1e-4f)
-        {
-            const float t = -origin.y / direction.y;
-            if (t > 0.f && t < kMaxGroundDistance)
-                return origin + direction * t;
-        }
-        constexpr float kInFront = 10.f;
-        return origin + direction * kInFront;
+        const float t = -origin.y / direction.y;
+        if (t > 0.f && t < kMaxGroundDistance)
+            return origin + direction * t;
     }
+    constexpr float kInFront = 10.f;
+    return origin + direction * kInFront;
+}
 
     SceneDocument::Placement DecalPlacementOn(const float3& point, const float3& normal, float turnDegrees)
     {
