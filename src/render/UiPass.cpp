@@ -99,138 +99,143 @@ namespace ray
         return set;
     }
 
-    void UiPass::Render(nvrhi::ICommandList* commandList, nvrhi::ITexture* target, const nvrhi::Viewport& viewport, const UiDrawList& list,
-        const std::vector<nvrhi::ITexture*>& textures)
-    {
-        if (!target || list.quads.empty())
-        {
-            m_lastDraws = 0;
-            return;
-        }
-        if (m_framebuffers.size() > 8)
-            m_framebuffers.clear();   // (targets remade as the panel grows)
-        auto& framebuffer = m_framebuffers[target];
-        if (!framebuffer)
-            framebuffer = m_device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target));
-        Render(commandList, framebuffer, viewport, list, textures);
-    }
-
-    void UiPass::Render(nvrhi::ICommandList* commandList, nvrhi::IFramebuffer* framebuffer, const nvrhi::Viewport& viewport,
-        const UiDrawList& list, const std::vector<nvrhi::ITexture*>& textures)
+void UiPass::Render(nvrhi::ICommandList* commandList, nvrhi::ITexture* target, const nvrhi::Viewport& viewport, const UiDrawList& list,
+    const std::vector<nvrhi::ITexture*>& textures)
+{
+    if (!target || list.quads.empty())
     {
         m_lastDraws = 0;
-        if (!Ready() || !framebuffer || list.quads.empty() || viewport.width() <= 0.f || viewport.height() <= 0.f)
-            return;
-        if (!m_whiteFilled)
-        {
-            const uint32_t white = 0xffffffffu;
-            commandList->writeTexture(m_white, 0, 0, &white, 4);
-            m_whiteFilled = true;
-        }
-        const nvrhi::Format format = framebuffer->getFramebufferInfo().colorFormats.empty() ? nvrhi::Format::UNKNOWN
-                                                                                           : framebuffer->getFramebufferInfo().colorFormats[0];
-        nvrhi::GraphicsPipelineHandle& m_pipeline = m_pipelines[uint32_t(format)];
-        if (!m_pipeline)
-        {
-            nvrhi::GraphicsPipelineDesc desc;
-            desc.VS = m_vertex;
-            desc.PS = m_pixel;
-            desc.primType = nvrhi::PrimitiveType::TriangleList;
-            desc.bindingLayouts = { m_layout };
-            // Premultiplied over what's there; the picture's alpha kept.
-            desc.renderState.blendState.targets[0]
-                .enableBlend()
-                .setSrcBlend(nvrhi::BlendFactor::One)
-                .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
-                .setBlendOp(nvrhi::BlendOp::Add)
-                .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
-                .setDestBlendAlpha(nvrhi::BlendFactor::One)
-                .setBlendOpAlpha(nvrhi::BlendOp::Add);
-            desc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
-            desc.renderState.rasterState.setCullNone();
-            m_pipeline = m_device->createGraphicsPipeline(desc, framebuffer->getFramebufferInfo());
-            if (!m_pipeline)
-                return;
-        }
-
-        // The quads, as the shader reads them.
-        std::vector<shader::UiQuad> quads(list.quads.size(), Zeroed<shader::UiQuad>());
-        for (size_t i = 0; i < list.quads.size(); ++i)
-        {
-            const UiDrawQuad& q = list.quads[i];
-            shader::UiQuad& o = quads[i];
-            o.rect = { q.x0, q.y0, q.x1, q.y1 };
-            o.colour = { q.colour[0], q.colour[1], q.colour[2], q.colour[3] };
-            o.borderColour = { q.borderColour[0], q.borderColour[1], q.borderColour[2], q.borderColour[3] };
-            o.radius = q.radius;
-            o.border = q.border;
-            o.shadowSize = q.shadowSize;
-            o.shadowOffset = q.shadowOffset;
-            o.shadowOpacity = q.shadowOpacity;
-            o.textured = q.glyph ? 2u : q.texture >= 0 ? 1u : 0u;
-            o.pixelsPerTexel = q.pixelsPerTexel;
-            o.spread = float(kUiGlyphSpread);
-            o.uv = { q.u0, q.v0, q.u1, q.v1 };
-            o.slant = q.slant;
-            o.baseline = q.baseline;
-            // (Not cut: a box far outside any picture.)
-            o.clip = q.clipped ? donut::math::float4(q.clipX0, q.clipY0, q.clipX1, q.clipY1) : donut::math::float4(-1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);
-            o.clipRadius = q.clipped ? q.clipRadius : 0.f;
-        }
-        if (!m_quads || quads.size() > m_quadRoom)
-        {
-            m_quadRoom = std::max<size_t>(std::max<size_t>(quads.size(), 64), m_quadRoom * 2);
-            nvrhi::BufferDesc desc;
-            desc.byteSize = m_quadRoom * sizeof(shader::UiQuad);
-            desc.structStride = sizeof(shader::UiQuad);
-            desc.initialState = nvrhi::ResourceStates::ShaderResource;
-            desc.keepInitialState = true;
-            desc.debugName = "UiQuads";
-            m_quads = m_device->createBuffer(desc);
-        }
-        commandList->writeBuffer(m_quads, quads.data(), quads.size() * sizeof(shader::UiQuad));
-
-        // A draw for each run of quads that can share one picture (Panels share any); quads whose
-        // picture isn't loaded yet are left out of their run.
-        size_t at = 0;
-        while (at < list.quads.size())
-        {
-            nvrhi::ITexture* image = nullptr;
-            size_t end = at;
-            for (; end < list.quads.size(); ++end)
-            {
-                const int t = list.quads[end].texture;
-                if (t < 0)
-                    continue;
-                nvrhi::ITexture* wanted = size_t(t) < textures.size() ? textures[size_t(t)] : nullptr;
-                if (!wanted)
-                    break;   // (not loaded: drawn alone below, as nothing)
-                if (image && wanted != image)
-                    break;
-                image = wanted;
-            }
-            if (end == at)
-            {
-                ++at;   // a picture not loaded yet: skipped
-                continue;
-            }
-            shader::UiConstants constants = Zeroed<shader::UiConstants>();
-            constants.size = { viewport.width(), viewport.height() };
-            constants.firstQuad = uint32_t(at);
-            commandList->writeBuffer(m_constants, &constants, sizeof(constants));
-            nvrhi::GraphicsState state;
-            state.pipeline = m_pipeline;
-            state.framebuffer = framebuffer;
-            state.bindings = { SetFor(image ? image : m_white.Get()) };
-            state.viewport.addViewport(viewport);
-            state.viewport.addScissorRect(nvrhi::Rect(viewport));
-            commandList->setGraphicsState(state);
-            nvrhi::DrawArguments args;
-            args.vertexCount = 6;
-            args.instanceCount = uint32_t(end - at);
-            commandList->draw(args);
-            ++m_lastDraws;
-            at = end;
-        }
+        return;
     }
+
+    if (m_framebuffers.size() > 8)
+        m_framebuffers.clear();   // (targets remade as the panel grows)
+
+    auto& framebuffer = m_framebuffers[target];
+    if (!framebuffer)
+        framebuffer = m_device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target));
+
+    Render(commandList, framebuffer, viewport, list, textures);
+}
+
+void UiPass::Render(nvrhi::ICommandList* commandList, nvrhi::IFramebuffer* framebuffer, const nvrhi::Viewport& viewport,
+    const UiDrawList& list, const std::vector<nvrhi::ITexture*>& textures)
+{
+    m_lastDraws = 0;
+    if (!Ready() || !framebuffer || list.quads.empty() || viewport.width() <= 0.f || viewport.height() <= 0.f)
+        return;
+    if (!m_whiteFilled)
+    {
+        const uint32_t white = 0xffffffffu;
+        commandList->writeTexture(m_white, 0, 0, &white, 4);
+        m_whiteFilled = true;
+    }
+    const nvrhi::Format format = framebuffer->getFramebufferInfo().colorFormats.empty() ? nvrhi::Format::UNKNOWN
+                                                                                           : framebuffer->getFramebufferInfo().colorFormats[0];
+    nvrhi::GraphicsPipelineHandle& m_pipeline = m_pipelines[uint32_t(format)];
+    if (!m_pipeline)
+    {
+        nvrhi::GraphicsPipelineDesc desc;
+        desc.VS = m_vertex;
+        desc.PS = m_pixel;
+        desc.primType = nvrhi::PrimitiveType::TriangleList;
+        desc.bindingLayouts = { m_layout };
+        // Premultiplied over what's there; the picture's alpha kept.
+        desc.renderState.blendState.targets[0]
+            .enableBlend()
+            .setSrcBlend(nvrhi::BlendFactor::One)
+            .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+            .setBlendOp(nvrhi::BlendOp::Add)
+            .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
+            .setDestBlendAlpha(nvrhi::BlendFactor::One)
+            .setBlendOpAlpha(nvrhi::BlendOp::Add);
+        desc.renderState.depthStencilState.disableDepthTest().disableDepthWrite().disableStencil();
+        desc.renderState.rasterState.setCullNone();
+        m_pipeline = m_device->createGraphicsPipeline(desc, framebuffer->getFramebufferInfo());
+        if (!m_pipeline)
+            return;
+    }
+
+    // The quads, as the shader reads them.
+    std::vector<shader::UiQuad> quads(list.quads.size(), Zeroed<shader::UiQuad>());
+    for (size_t i = 0; i < list.quads.size(); ++i)
+    {
+        const UiDrawQuad& q = list.quads[i];
+        shader::UiQuad& o = quads[i];
+        o.rect = { q.x0, q.y0, q.x1, q.y1 };
+        o.colour = { q.colour[0], q.colour[1], q.colour[2], q.colour[3] };
+        o.borderColour = { q.borderColour[0], q.borderColour[1], q.borderColour[2], q.borderColour[3] };
+        o.radius = q.radius;
+        o.border = q.border;
+        o.shadowSize = q.shadowSize;
+        o.shadowOffset = q.shadowOffset;
+        o.shadowOpacity = q.shadowOpacity;
+        o.textured = q.glyph ? 2u : q.texture >= 0 ? 1u : 0u;
+        o.pixelsPerTexel = q.pixelsPerTexel;
+        o.spread = float(kUiGlyphSpread);
+        o.uv = { q.u0, q.v0, q.u1, q.v1 };
+        o.slant = q.slant;
+        o.baseline = q.baseline;
+        // (Not cut: a box far outside any picture.)
+        o.clip = q.clipped ? donut::math::float4(q.clipX0, q.clipY0, q.clipX1, q.clipY1) : donut::math::float4(-1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);
+        o.clipRadius = q.clipped ? q.clipRadius : 0.f;
+    }
+    if (!m_quads || quads.size() > m_quadRoom)
+    {
+        m_quadRoom = std::max<size_t>(std::max<size_t>(quads.size(), 64), m_quadRoom * 2);
+        nvrhi::BufferDesc desc;
+        desc.byteSize = m_quadRoom * sizeof(shader::UiQuad);
+        desc.structStride = sizeof(shader::UiQuad);
+        desc.initialState = nvrhi::ResourceStates::ShaderResource;
+        desc.keepInitialState = true;
+        desc.debugName = "UiQuads";
+        m_quads = m_device->createBuffer(desc);
+    }
+    commandList->writeBuffer(m_quads, quads.data(), quads.size() * sizeof(shader::UiQuad));
+
+    // A draw for each run of quads that can share one picture (Panels share any); quads whose
+    // picture isn't loaded yet are left out of their run.
+    size_t at = 0;
+    while (at < list.quads.size())
+    {
+        nvrhi::ITexture* image = nullptr;
+        size_t end = at;
+        for (; end < list.quads.size(); ++end)
+        {
+            const int t = list.quads[end].texture;
+            if (t < 0)
+                continue;
+            if (size_t(t) >= textures.size())
+                break;
+            nvrhi::ITexture* wanted = textures[size_t(t)];
+            if (!wanted)
+                break;   // (not loaded: drawn alone below, as nothing)
+            if (image && wanted != image)
+                break;
+            image = wanted;
+        }
+        if (end == at)
+        {
+            ++at;   // a picture not loaded yet: skipped
+            continue;
+        }
+        shader::UiConstants constants = Zeroed<shader::UiConstants>();
+        constants.size = { viewport.width(), viewport.height() };
+        constants.firstQuad = uint32_t(at);
+        commandList->writeBuffer(m_constants, &constants, sizeof(constants));
+        nvrhi::GraphicsState state;
+        state.pipeline = m_pipeline;
+        state.framebuffer = framebuffer;
+        state.bindings = { SetFor(image ? image : m_white.Get()) };
+        state.viewport.addViewport(viewport);
+        state.viewport.addScissorRect(nvrhi::Rect(viewport));
+        commandList->setGraphicsState(state);
+        nvrhi::DrawArguments args;
+        args.vertexCount = 6;
+        args.instanceCount = uint32_t(end - at);
+        commandList->draw(args);
+        ++m_lastDraws;
+        at = end;
+    }
+}
 }
