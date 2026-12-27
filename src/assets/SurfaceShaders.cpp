@@ -36,16 +36,28 @@ namespace ray
     const Guid kMistShader = *Guid::Parse("5e0c7d3ab1f24986a4d2f7c81b6e930d");
     const Guid kTerrainShader = *Guid::Parse("6f3b2a9c1d7e4f0a8b5c2e9d4a7f1b3c");
 
-    Guid ComponentOwnShader(const std::string& componentType)
-    {
-        return componentType == "Sky" ? kSkyAtmosphereShader
-            : componentType == "Clouds" ? kCloudsSimpleShader   // (2026-10-26: the flat one; the volumetric Clouds a choice)
-            : componentType == "Water" ? kWaterSimpleShader
-            : componentType == "ParticleEmitter" ? kParticlesSharpShader
-            : componentType == "Terrain" ? kTerrainShader
-            : componentType == "SurfaceEffect" ? kWeatherShader   // (rain and snow: what most scenes want one for)
-                                       : Guid();
+Guid ComponentOwnShader(const std::string& componentType)
+{
+    if (componentType == "Sky") {
+        return kSkyAtmosphereShader;
     }
+    if (componentType == "Clouds") {
+        return kCloudsSimpleShader;   // (2026-10-26: the flat one; the volumetric Clouds a choice)
+    }
+    if (componentType == "Water") {
+        return kWaterSimpleShader;
+    }
+    if (componentType == "ParticleEmitter") {
+        return kParticlesSharpShader;
+    }
+    if (componentType == "Terrain") {
+        return kTerrainShader;
+    }
+    if (componentType == "SurfaceEffect") {
+        return kWeatherShader;   // (rain and snow: what most scenes want one for)
+    }
+    return Guid();
+}
 
     namespace
     {
@@ -75,22 +87,29 @@ namespace ray
         return value;
     }
 
-    MaterialValue ValueOf(const MaterialValues& values, const ShaderProperty& property)
-    {
-        const auto found = values.find(property.name);
-        if (found == values.end())
-            return DefaultValue(property);
+MaterialValue ValueOf(const MaterialValues& values, const ShaderProperty& property)
+{
+    const auto found = values.find(property.name);
+    if (found == values.end())
+        return DefaultValue(property);
+    
+    if (found->second.type != property.type) {
         auto number = [](ShaderPropertyType t) { return t == ShaderPropertyType::Float || t == ShaderPropertyType::Toggle; };
-        if (found->second.type != property.type && !(number(found->second.type) && number(property.type)))
+        if (!(number(found->second.type) && number(property.type)))
             return DefaultValue(property);   // (a same-named property of another type, from another shader)
-        MaterialValue value = found->second;
-        value.type = property.type;
-        if (property.type == ShaderPropertyType::Float && property.hasRange)
-            value.number.x = std::clamp(value.number.x, property.min, property.max);
-        if (property.type == ShaderPropertyType::Toggle)
-            value.number.x = value.number.x != 0.f ? 1.f : 0.f;
-        return value;
     }
+    
+    MaterialValue value = found->second;
+    value.type = property.type;
+    
+    if (property.type == ShaderPropertyType::Float && property.hasRange)
+        value.number.x = std::clamp(value.number.x, property.min, property.max);
+    
+    if (property.type == ShaderPropertyType::Toggle)
+        value.number.x = value.number.x != 0.f ? 1.f : 0.f;
+    
+    return value;
+}
 
     namespace
     {
@@ -107,145 +126,150 @@ namespace ray
         // `lean` and `deform` against the functions the file has: a keyword without its function
         // would break every pass's compile (the generated code calls it), so it's dropped, with a
         // warning; a function without its keyword isn't used, and the Console says so.
-        void CheckMovingFunctions(const std::string& who, const std::string& text, ShaderHeader& header, std::vector<std::string>& warnings)
+void CheckMovingFunctions(const std::string& who, const std::string& text, ShaderHeader& header, std::vector<std::string>& warnings)
+{
+    struct Moving { const char* function; const char* keyword; bool* flag; };
+    for (const Moving& m : { Moving{ "Lean", "lean", &header.lean }, Moving{ "Deform", "deform", &header.deform } })
+    {
+        const bool has = DefinesFunction(text, m.function);
+        if (!*m.flag && has)
         {
-            struct Moving { const char* function; const char* keyword; bool* flag; };
-            for (const Moving& m : { Moving{ "Lean", "lean", &header.lean }, Moving{ "Deform", "deform", &header.deform } })
-            {
-                const bool has = DefinesFunction(text, m.function);
-                if (!*m.flag && has)
-                    warnings.push_back(who + ": it has a " + m.function + " function, but no `" + m.keyword + "` on its [Shader] line, so it isn't used");
-                if (*m.flag && !has)
-                {
-                    warnings.push_back(who + ": `" + m.keyword + "` is on its [Shader] line, but it has no " + m.function + " function; it is ignored");
-                    *m.flag = false;
-                }
-            }
+            warnings.push_back(who + ": it has a " + m.function + " function, but no `" + m.keyword + "` on its [Shader] line, so it isn't used");
         }
+        if (*m.flag && !has)
+        {
+            warnings.push_back(who + ": `" + m.keyword + "` is on its [Shader] line, but it has no " + m.function + " function; it is ignored");
+            *m.flag = false;
+        }
+    }
+}
     }
 
-    void SurfaceShaderLibrary::Load(const std::filesystem::path& folder, const std::string& includePrefix, std::vector<std::string>& warnings)
+void SurfaceShaderLibrary::Load(const std::filesystem::path& folder, const std::string& includePrefix, std::vector<std::string>& warnings)
+{
+    m_shaders.clear();
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec))
     {
-        m_shaders.clear();
-        std::vector<std::filesystem::path> files;
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(folder, ec))
-        {
-            const std::string name = entry.path().filename().string();
-            if (entry.is_regular_file(ec) && name.size() > 13 && name.substr(name.size() - 13) == ".surface.hlsl")
-                files.push_back(entry.path());
-        }
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.filename().string() < b.filename().string(); });
-        for (const std::filesystem::path& file : files)
-        {
-            std::ifstream in(file, std::ios::binary);
-            std::stringstream text;
-            text << in.rdbuf();
-            SurfaceShader shader;
-            std::vector<std::string> errors;
-            if (!ParseShaderHeader(text.str(), shader.header, errors))
-            {
-                for (const std::string& error : errors)
-                    warnings.push_back(file.filename().string() + ", " + error);
-                continue;
-            }
-            std::vector<uint32_t> words;
-            if (!PropertyWords(shader.header, words))
-            {
-                warnings.push_back(file.filename().string() + ": its properties take more than "
-                    + std::to_string(kSurfaceBlockWords - kSurfaceEngineWords) + " numbers (a color is 3); left out");
-                continue;
-            }
-            CheckMovingFunctions(file.filename().string(), text.str(), shader.header, warnings);
-            shader.include = includePrefix + file.filename().string();
-            m_shaders.push_back(std::move(shader));
-        }
-        std::stable_sort(m_shaders.begin(), m_shaders.end(),
-            [](const SurfaceShader& a, const SurfaceShader& b) { return LibraryRank(a.header.id) < LibraryRank(b.header.id); });
+        const std::string name = entry.path().filename().string();
+        if (entry.is_regular_file(ec) && name.size() > 13 && name.substr(name.size() - 13) == ".surface.hlsl")
+            files.push_back(entry.path());
     }
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.filename().string() < b.filename().string(); });
+    m_shaders.reserve(files.size());
+    for (const std::filesystem::path& file : files)
+    {
+        std::ifstream in(file, std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        SurfaceShader shader;
+        std::vector<std::string> errors;
+        if (!ParseShaderHeader(text.str(), shader.header, errors))
+        {
+            for (const std::string& error : errors)
+                warnings.push_back(file.filename().string() + ", " + error);
+            continue;
+        }
+        std::vector<uint32_t> words;
+        if (!PropertyWords(shader.header, words))
+        {
+            warnings.push_back(file.filename().string() + ": its properties take more than "
+                + std::to_string(kSurfaceBlockWords - kSurfaceEngineWords) + " numbers (a color is 3); left out");
+            continue;
+        }
+        CheckMovingFunctions(file.filename().string(), text.str(), shader.header, warnings);
+        shader.include = includePrefix + file.filename().string();
+        m_shaders.push_back(std::move(shader));
+    }
+    std::stable_sort(m_shaders.begin(), m_shaders.end(),
+        [](const SurfaceShader& a, const SurfaceShader& b) { return LibraryRank(a.header.id) < LibraryRank(b.header.id); });
+}
 
-    void SurfaceShaderLibrary::AddProjectShaders(const std::vector<ProjectShaderFile>& files, std::vector<std::string>& warnings)
+void SurfaceShaderLibrary::AddProjectShaders(const std::vector<ProjectShaderFile>& files, std::vector<std::string>& warnings)
+{
+    std::vector<ProjectShaderFile> sorted = files;
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.asset < b.asset; });
+    for (const ProjectShaderFile& file : sorted)
     {
-        std::vector<ProjectShaderFile> sorted = files;
-        std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.asset < b.asset; });
-        for (const ProjectShaderFile& file : sorted)
+        std::string text;
+        ContentFiles::ReadText(file.file, text);   // (a built game's from its pack)
+        SurfaceShader shader;
+        std::vector<std::string> errors;
+        if (!ParseShaderHeader(text, shader.header, errors))
         {
-            std::string text;
-            ContentFiles::ReadText(file.file, text);   // (a built game's from its pack)
-            SurfaceShader shader;
-            std::vector<std::string> errors;
-            if (!ParseShaderHeader(text, shader.header, errors))
-            {
-                for (const std::string& error : errors)
-                    warnings.push_back(file.asset + ", " + error);
-                continue;
-            }
-            std::vector<uint32_t> words;
-            if (!PropertyWords(shader.header, words))
-            {
-                warnings.push_back(file.asset + ": its properties take more than " + std::to_string(kSurfaceBlockWords - kSurfaceEngineWords)
-                    + " numbers (a colour is 3); left out");
-                continue;
-            }
-            CheckMovingFunctions(file.asset, text, shader.header, warnings);
-            shader.header.id = file.guid;
-            shader.asset = file.asset;
-            shader.include = file.file.generic_string();
-            m_shaders.push_back(std::move(shader));
+            for (const std::string& error : errors)
+                warnings.push_back(file.asset + ", " + error);
+            continue;
         }
+        std::vector<uint32_t> words;
+        if (!PropertyWords(shader.header, words))
+        {
+            warnings.push_back(file.asset + ": its properties take more than " + std::to_string(kSurfaceBlockWords - kSurfaceEngineWords)
+                + " numbers (a colour is 3); left out");
+            continue;
+        }
+        CheckMovingFunctions(file.asset, text, shader.header, warnings);
+        shader.header.id = file.guid;
+        shader.asset = file.asset;
+        shader.include = file.file.generic_string();
+        m_shaders.push_back(std::move(shader));
     }
+}
 
     std::string DuplicateShaderText(const std::string& text, const std::string& name)
     {
         return ShaderTextWithName(text, name, false);
     }
 
-    std::string ShaderTextWithName(const std::string& text, const std::string& name, bool keepId)
+std::string ShaderTextWithName(const std::string& text, const std::string& name, bool keepId)
+{
+    std::string out;
+    size_t start = 0;
+    bool done = false;
+    while (start < text.size())
     {
-        std::string out;
-        size_t start = 0;
-        bool done = false;
-        while (start < text.size())
+        size_t end = text.find('\n', start);
+        end = end == std::string::npos ? text.size() : end + 1;
+        std::string line = text.substr(start, end - start);
+        start = end;
+        const size_t tag = line.find("[Shader]");
+        if (tag == std::string::npos || line.find("//") >= tag)
         {
-            size_t end = text.find('\n', start);
-            end = end == std::string::npos ? text.size() : end + 1;
-            std::string line = text.substr(start, end - start);
-            start = end;
-            const size_t tag = line.find("[Shader]");
-            if (!done && tag != std::string::npos && line.find("//") < tag)
-            {
-                // Rebuild the line: the new name, no id, the rest (the model) as it was.
-                std::string eol;
-                while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
-                {
-                    eol.insert(eol.begin(), line.back());
-                    line.pop_back();
-                }
-                std::string rest = line.substr(tag + 8);
-                auto removeQuoted = [&](const std::string& key) {
-                    const size_t at = rest.find(key + " \"");
-                    if (at == std::string::npos)
-                        return;
-                    const size_t close = rest.find('"', at + key.size() + 2);
-                    if (close != std::string::npos)
-                        rest.erase(at, close + 1 - at);
-                };
-                removeQuoted("name");
-                if (!keepId)
-                    removeQuoted("id");
-                std::string tail;
-                for (size_t i = 0; i < rest.size(); ++i)
-                    if (!(rest[i] == ' ' && (tail.empty() || tail.back() == ' ')))
-                        tail += rest[i];
-                while (!tail.empty() && tail.back() == ' ')
-                    tail.pop_back();
-                line = line.substr(0, tag) + "[Shader] name \"" + name + "\"" + (tail.empty() ? "" : " " + tail) + eol;
-                done = true;
-            }
             out += line;
+            continue;
         }
-        return out;
+        // Rebuild the line: the new name, no id, the rest (the model) as it was.
+        std::string eol;
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+        {
+            eol.insert(eol.begin(), line.back());
+            line.pop_back();
+        }
+        std::string rest = line.substr(tag + 8);
+        auto removeQuoted = [&](const std::string& key) {
+            const size_t at = rest.find(key + " \"");
+            if (at == std::string::npos)
+                return;
+            const size_t close = rest.find('"', at + key.size() + 2);
+            if (close != std::string::npos)
+                rest.erase(at, close + 1 - at);
+        };
+        removeQuoted("name");
+        if (!keepId)
+            removeQuoted("id");
+        std::string tail;
+        for (size_t i = 0; i < rest.size(); ++i)
+            if (!(rest[i] == ' ' && (tail.empty() || tail.back() == ' ')))
+                tail += rest[i];
+        while (!tail.empty() && tail.back() == ' ')
+            tail.pop_back();
+        line = line.substr(0, tag) + "[Shader] name \"" + name + "\"" + (tail.empty() ? "" : " " + tail) + eol;
+        done = true;
+        out += line;
     }
+    return out;
+}
 
     int SurfaceShaderLibrary::IndexOf(const Guid& id) const
     {
@@ -278,58 +302,62 @@ namespace ray
         return next <= kSurfaceBlockWords;
     }
 
-    SurfaceBlock SkyMapBlock(const ShaderHeader& header, const SurfaceBlock& block)
-    {
-        SurfaceBlock map = block;
-        std::vector<uint32_t> words;
-        if (!PropertyWords(header, words))
-            return map;
-        for (size_t i = 0; i < header.properties.size(); ++i)
-            if (header.properties[i].detail)
-                for (uint32_t w = 0; w < (header.properties[i].type == ShaderPropertyType::Color ? 3u : 1u); ++w)
-                    map[words[i] + w] = 0;
+SurfaceBlock SkyMapBlock(const ShaderHeader& header, const SurfaceBlock& block)
+{
+    SurfaceBlock map = block;
+    std::vector<uint32_t> words;
+    words.reserve(header.properties.size());
+    if (!PropertyWords(header, words))
         return map;
-    }
-
-    SurfaceBlock FillSurfaceBlock(int shaderIndex, const ShaderHeader& header, const MaterialValues& values,
-        const std::function<int(const ShaderProperty&, const MaterialValue&)>& textureIndex)
-    {
-        SurfaceBlock block{};
-        block[0] = uint32_t(std::max(shaderIndex, 0));
-        std::vector<uint32_t> words;
-        if (!PropertyWords(header, words))
-            return block;
-        auto put = [&](uint32_t word, float value) { std::memcpy(&block[word], &value, sizeof(float)); };
-        for (size_t i = 0; i < header.properties.size(); ++i)
+    for (size_t i = 0; i < header.properties.size(); ++i)
+        if (header.properties[i].detail)
         {
-            const ShaderProperty& p = header.properties[i];
-            const MaterialValue value = ValueOf(values, p);
-            const uint32_t w = words[i];
-            switch (p.type)
-            {
-            case ShaderPropertyType::Texture:
-            {
-                const int index = value.texture.IsNull() || !textureIndex ? -1 : textureIndex(p, value);
-                const int32_t word = p.channel ? TextureWord(index, value.channel, value.invert) : TextureWord(index);
-                std::memcpy(&block[w], &word, sizeof(int32_t));
-                break;
-            }
-            case ShaderPropertyType::Color:
-                put(w, value.number.x);
-                put(w + 1, value.number.y);
-                put(w + 2, value.number.z);
-                break;
-            case ShaderPropertyType::Toggle:
-                block[w] = value.number.x != 0.f ? 1u : 0u;
-                break;
-            case ShaderPropertyType::Float:
-            default:
-                put(w, value.number.x);
-                break;
-            }
+            uint32_t typeMultiplier = header.properties[i].type == ShaderPropertyType::Color ? 3u : 1u;
+            for (uint32_t w = 0; w < typeMultiplier; ++w)
+                map[words[i] + w] = 0;
         }
+    return map;
+}
+
+SurfaceBlock FillSurfaceBlock(int shaderIndex, const ShaderHeader& header, const MaterialValues& values,
+    const std::function<int(const ShaderProperty&, const MaterialValue&)>& textureIndex)
+{
+    SurfaceBlock block{};
+    block[0] = uint32_t(std::max(shaderIndex, 0));
+    std::vector<uint32_t> words;
+    if (!PropertyWords(header, words))
         return block;
+    auto put = [&](uint32_t word, float value) { std::memcpy(&block[word], &value, sizeof(float)); };
+    for (size_t i = 0; i < header.properties.size(); ++i)
+    {
+        const ShaderProperty& p = header.properties[i];
+        const MaterialValue value = ValueOf(values, p);
+        const uint32_t w = words[i];
+        switch (p.type)
+        {
+        case ShaderPropertyType::Texture:
+        {
+            const int index = value.texture.IsNull() || !textureIndex ? -1 : textureIndex(p, value);
+            const int32_t word = p.channel ? TextureWord(index, value.channel, value.invert) : TextureWord(index);
+            std::memcpy(&block[w], &word, sizeof(int32_t));
+            break;
+        }
+        case ShaderPropertyType::Color:
+            put(w, value.number.x);
+            put(w + 1, value.number.y);
+            put(w + 2, value.number.z);
+            break;
+        case ShaderPropertyType::Toggle:
+            block[w] = value.number.x != 0.f ? 1u : 0u;
+            break;
+        case ShaderPropertyType::Float:
+        default:
+            put(w, value.number.x);
+            break;
+        }
     }
+    return block;
+}
 
     std::vector<SurfaceBlock> PlaceSurfaceBlocks(const std::vector<std::pair<uint32_t, SurfaceBlock>>& numbered)
     {
@@ -342,70 +370,75 @@ namespace ray
         return placed;
     }
 
-    bool UpdateBlockInPlace(int shaderIndex, const ShaderHeader& header, const MaterialValues& current,
-        const MaterialValues& next, SurfaceBlock& block)
-    {
-        if (block[0] != uint32_t(std::max(shaderIndex, 0)) || MaterialEmits(header, current) != MaterialEmits(header, next))
-            return false;
-        std::vector<uint32_t> words;
-        if (!PropertyWords(header, words))
-            return false;
-        // A texture, or the channel a single-value map reads, changed: the full update (which also
-        // decides again what's packed, TexturePack.h). Unchanged, its word is kept as it is (a packed
-        // map's points at the packed texture's channel, not the one the material names).
-        for (const ShaderProperty& p : header.properties)
-            if (p.type == ShaderPropertyType::Texture)
-            {
-                const MaterialValue a = ValueOf(current, p), b = ValueOf(next, p);
-                if (a.texture != b.texture || (p.channel && (a.channel != b.channel || a.invert != b.invert)))
-                    return false;
-            }
-        const SurfaceBlock old = block;
-        block = FillSurfaceBlock(shaderIndex, header, next, [&](const ShaderProperty& p, const MaterialValue&) {
-            for (size_t i = 0; i < header.properties.size(); ++i)
-                if (header.properties[i].name == p.name)
-                {
-                    int32_t word;
-                    std::memcpy(&word, &old[words[i]], sizeof(word));
-                    return TextureWordIndex(word);
-                }
-            return -1;
-        });
-        for (size_t i = 0; i < header.properties.size(); ++i)
+bool UpdateBlockInPlace(int shaderIndex, const ShaderHeader& header, const MaterialValues& current,
+    const MaterialValues& next, SurfaceBlock& block)
+{
+    if (block[0] != uint32_t(std::max(shaderIndex, 0)) || MaterialEmits(header, current) != MaterialEmits(header, next))
+        return false;
+    std::vector<uint32_t> words;
+    if (!PropertyWords(header, words))
+        return false;
+    // A texture, or the channel a single-value map reads, changed: the full update (which also
+    // decides again what's packed, TexturePack.h). Unchanged, its word is kept as it is (a packed
+    // map's points at the packed texture's channel, not the one the material names).
+    for (const ShaderProperty& p : header.properties)
+        if (p.type == ShaderPropertyType::Texture)
         {
-            const ShaderProperty& p = header.properties[i];
-            if (p.type == ShaderPropertyType::Texture)
-                block[words[i]] = old[words[i]];   // (as it was: index, channel and invert)
-            // A number its map takes over, while the map is set: as it was (a packed uniform metallic's
-            // value stands in it, TexturePack.h; the Inspector greys the number out meanwhile).
-            else if (!p.ignoredWith.empty() && p.type == ShaderPropertyType::Float)
-                if (const ShaderProperty* map = header.Find(p.ignoredWith); map && !ValueOf(next, *map).texture.IsNull())
-                    block[words[i]] = old[words[i]];
+            const MaterialValue a = ValueOf(current, p), b = ValueOf(next, p);
+            if (a.texture != b.texture || (p.channel && (a.channel != b.channel || a.invert != b.invert)))
+                return false;
         }
-        block[1] = old[1];   // (the Alpha Clip and Ignore Surface Effect: the material's, not properties)
-        return true;
+    const SurfaceBlock old = block;
+    block = FillSurfaceBlock(shaderIndex, header, next, [&](const ShaderProperty& p, const MaterialValue&) {
+        for (size_t i = 0; i < header.properties.size(); ++i)
+            if (header.properties[i].name == p.name)
+            {
+                int32_t word;
+                std::memcpy(&word, &old[words[i]], sizeof(word));
+                return TextureWordIndex(word);
+            }
+        return -1;
+    });
+    const size_t propertyCount = header.properties.size();
+    for (size_t i = 0; i < propertyCount; ++i)
+    {
+        const ShaderProperty& p = header.properties[i];
+        if (p.type == ShaderPropertyType::Texture)
+            block[words[i]] = old[words[i]];   // (as it was: index, channel and invert)
+        // A number its map takes over, while the map is set: as it was (a packed uniform metallic's
+        // value stands in it, TexturePack.h; the Inspector greys the number out meanwhile).
+        else if (!p.ignoredWith.empty() && p.type == ShaderPropertyType::Float)
+        {
+            const ShaderProperty* map = header.Find(p.ignoredWith);
+            if (map && !ValueOf(next, *map).texture.IsNull())
+                block[words[i]] = old[words[i]];
+        }
     }
+    block[1] = old[1];   // (the Alpha Clip and Ignore Surface Effect: the material's, not properties)
+    return true;
+}
 
     namespace
     {
         // Every property `marked` above zero (and at least one marked).
-        bool AllMarkedAbove(const ShaderHeader& header, const MaterialValues& values, bool ShaderProperty::*marked)
-        {
-            bool any = false;
-            for (const ShaderProperty& p : header.properties)
-            {
-                if (!(p.*marked))
-                    continue;
-                any = true;
-                const MaterialValue value = ValueOf(values, p);
-                const bool above = p.type == ShaderPropertyType::Color
-                    ? (value.number.x > 0.f || value.number.y > 0.f || value.number.z > 0.f)
-                    : value.number.x > 0.f;
-                if (!above)
-                    return false;
-            }
-            return any;
-        }
+bool AllMarkedAbove(const ShaderHeader& header, const MaterialValues& values, bool ShaderProperty::*marked)
+{
+    bool any = false;
+    for (const ShaderProperty& p : header.properties)
+    {
+        if (!(p.*marked))
+            continue;
+        any = true;
+        const MaterialValue value = ValueOf(values, p);
+        const bool isColor = p.type == ShaderPropertyType::Color;
+        const bool above = isColor
+            ? (value.number.x > 0.f || value.number.y > 0.f || value.number.z > 0.f)
+            : value.number.x > 0.f;
+        if (!above)
+            return false;
+    }
+    return any;
+}
     }
 
     bool ParticlesLit(const ShaderHeader& header, const MaterialValues& values)
@@ -413,23 +446,24 @@ namespace ray
         return header.model == ShadingModel::Particles && AllMarkedAbove(header, values, &ShaderProperty::lit);
     }
 
-    bool MaterialEmits(const ShaderHeader& header, const MaterialValues& values)
+bool MaterialEmits(const ShaderHeader& header, const MaterialValues& values)
+{
+    bool any = false;
+    for (const ShaderProperty& p : header.properties)
     {
-        bool any = false;
-        for (const ShaderProperty& p : header.properties)
-        {
-            if (!p.emission)
-                continue;
-            any = true;
-            const MaterialValue value = ValueOf(values, p);
-            const bool above = p.type == ShaderPropertyType::Color
-                ? (value.number.x > 0.f || value.number.y > 0.f || value.number.z > 0.f)
-                : value.number.x > 0.f;
-            if (!above)
-                return false;
-        }
-        return any;
+        if (!p.emission)
+            continue;
+        any = true;
+        const MaterialValue value = ValueOf(values, p);
+        const bool isColor = p.type == ShaderPropertyType::Color;
+        const bool above = isColor
+            ? (value.number.x > 0.f || value.number.y > 0.f || value.number.z > 0.f)
+            : value.number.x > 0.f;
+        if (!above)
+            return false;
     }
+    return any;
+}
 
     namespace
     {
@@ -444,119 +478,137 @@ namespace ray
             return s;
         }
 
-        std::string Fallback(TextureFallback fallback)
-        {
-            switch (fallback)
-            {
-            case TextureFallback::Black: return "float4(0.0, 0.0, 0.0, 1.0)";
-            case TextureFallback::FlatNormal: return "float4(0.5, 0.5, 1.0, 1.0)";
-            case TextureFallback::White:
-            default: return "float4(1.0, 1.0, 1.0, 1.0)";
-            }
-        }
+std::string Fallback(TextureFallback fallback)
+{
+    switch (fallback)
+    {
+    case TextureFallback::Black: return "float4(0.0, 0.0, 0.0, 1.0)";
+    case TextureFallback::FlatNormal: return "float4(0.5, 0.5, 1.0, 1.0)";
+    case TextureFallback::White:
+    default: return "float4(1.0, 1.0, 1.0, 1.0)";
+    }
+}
 
-        const char* ModelMacro(ShadingModel model)
-        {
-            switch (model)
-            {
-            case ShadingModel::Translucent: return "SHADING_MODEL_TRANSLUCENT";
-            case ShadingModel::Cloth: return "SHADING_MODEL_CLOTH";
-            case ShadingModel::Hair: return "SHADING_MODEL_HAIR";
-            case ShadingModel::HairSimple: return "SHADING_MODEL_HAIR_SIMPLE";
-            case ShadingModel::Skin: return "SHADING_MODEL_SKIN";
-            case ShadingModel::Transparent: return "SHADING_MODEL_TRANSPARENT";
-            case ShadingModel::Standard:
-            default: return "SHADING_MODEL_STANDARD";
-            }
-        }
+const char* ModelMacro(ShadingModel model)
+{
+    switch (model)
+    {
+    case ShadingModel::Translucent: return "SHADING_MODEL_TRANSLUCENT";
+    case ShadingModel::Cloth: return "SHADING_MODEL_CLOTH";
+    case ShadingModel::Hair: return "SHADING_MODEL_HAIR";
+    case ShadingModel::HairSimple: return "SHADING_MODEL_HAIR_SIMPLE";
+    case ShadingModel::Skin: return "SHADING_MODEL_SKIN";
+    case ShadingModel::Transparent: return "SHADING_MODEL_TRANSPARENT";
+    case ShadingModel::Standard:
+    default: return "SHADING_MODEL_STANDARD";
+    }
+}
     }
 
-    bool ShaderMoves(const ShaderHeader& header, const MaterialValues& values)
+bool ShaderMoves(const ShaderHeader& header, const MaterialValues& values)
+{
+    if (!header.animated)
+        return false;
+    for (const ShaderProperty& property : header.properties)
     {
-        if (!header.animated)
+        if (!property.motion)
+            continue;
+        float value = ValueOf(values, property).number.x;
+        if (value == 0.f)
             return false;
-        for (const ShaderProperty& property : header.properties)
-            if (property.motion && ValueOf(values, property).number.x == 0.f)
-                return false;
-        return true;
     }
+    return true;
+}
 
-    int MeshShaderIndex(const SurfaceShaderLibrary& library, const Guid& shader)
-    {
-        const int index = library.IndexOf(shader);
-        // (A Decal shader's material keeps its own: Decal components read its block; a mesh with it is
-        // drawn plain, RunSurfaceShader below.)
-        if (index < 0 || (!IsSurfaceModel(library.Shaders()[size_t(index)].header.model)
-                             && library.Shaders()[size_t(index)].header.model != ShadingModel::Decal))
-            return library.StandardIndex();
-        return index;
-    }
+int MeshShaderIndex(const SurfaceShaderLibrary& library, const Guid& shader)
+{
+    const int index = library.IndexOf(shader);
+    if (index < 0) 
+        return library.StandardIndex();
+    
+    const auto& shaderData = library.Shaders()[size_t(index)];
+    if (!IsSurfaceModel(shaderData.header.model) && shaderData.header.model != ShadingModel::Decal)
+        return library.StandardIndex();
+        
+    return index;
+}
 
-    std::vector<ComputeTextureSlot> ComputeTextureSlots(const std::vector<SurfaceShader>& shaders, std::vector<std::string>* warnings)
+std::vector<ComputeTextureSlot> ComputeTextureSlots(const std::vector<SurfaceShader>& shaders, std::vector<std::string>* warnings)
+{
+    std::vector<ComputeTextureSlot> slots;
+    slots.reserve(shaders.size() * 4); // Pre-allocate vector with reserve
+
+    for (size_t i = 0; i < shaders.size(); ++i)
     {
-        std::vector<ComputeTextureSlot> slots;
-        for (size_t i = 0; i < shaders.size(); ++i)
+        if (shaders[i].header.model != ShadingModel::Compute)
+            continue;
+
+        const auto& textures = shaders[i].header.computeTextures; // Pass by const reference
+        const std::string shaderName = shaders[i].header.name; // Hoist invariant calculation
+
+        for (size_t t = 0; t < textures.size(); ++t)
         {
-            if (shaders[i].header.model != ShadingModel::Compute)
+            if (textures[t].format == ComputeFormat::R32UI)
                 continue;
-            const std::vector<ComputeTexture>& textures = shaders[i].header.computeTextures;
-            for (size_t t = 0; t < textures.size(); ++t)
-            {
-                if (textures[t].format == ComputeFormat::R32UI)
-                    continue;
-                bool taken = false;
-                for (const ComputeTextureSlot& slot : slots)
-                    taken = taken || slot.name == textures[t].name;
-                if (taken)
-                {
-                    if (warnings)
-                        warnings->push_back("Compute shader " + shaders[i].header.name + ": another Compute shader has a texture called "
-                            + textures[t].name + "; ComputeTexture(" + textures[t].name + ") reads that one (give this one another name)");
-                    continue;
-                }
-                if (slots.size() == kComputeBufferWord)
-                {
-                    if (warnings)
-                        warnings->push_back("Compute shaders: more than " + std::to_string(kComputeBufferWord)
-                            + " textures; the rest can't be read with ComputeTexture");
-                    return slots;
-                }
-                slots.push_back({ i, t, textures[t].name });
-            }
-        }
-        return slots;
-    }
 
-    std::vector<ComputeTextureSlot> ComputeBufferSlots(const std::vector<SurfaceShader>& shaders, std::vector<std::string>* warnings)
-    {
-        constexpr size_t most = kSurfaceBlockWords - kComputeBufferWord;
-        std::vector<ComputeTextureSlot> slots;
-        for (size_t i = 0; i < shaders.size(); ++i)
-        {
-            if (shaders[i].header.model != ShadingModel::Compute)
-                continue;
-            const std::vector<ComputeBuffer>& buffers = shaders[i].header.computeBuffers;
-            for (size_t b = 0; b < buffers.size(); ++b)
+            const std::string textureName = textures[t].name; // Hoist invariant calculation
+            bool taken = false;
+
+            for (const ComputeTextureSlot& slot : slots)
+                taken = taken || slot.name == textureName;
+
+            if (taken)
             {
-                if (std::any_of(slots.begin(), slots.end(), [&](const ComputeTextureSlot& slot) { return slot.name == buffers[b].name; }))
-                {
-                    if (warnings)
-                        warnings->push_back("Compute shader " + shaders[i].header.name + ": another Compute shader has a buffer called "
-                            + buffers[b].name + "; ComputeBuffer(" + buffers[b].name + ", ...) reads that one (give this one another name)");
-                    continue;
-                }
-                if (slots.size() == most)
-                {
-                    if (warnings)
-                        warnings->push_back("Compute shaders: more than " + std::to_string(most)
-                            + " buffers; the rest can't be read with ComputeBuffer");
-                    return slots;
-                }
-                slots.push_back({ i, b, buffers[b].name });
+                if (warnings)
+                    warnings->push_back("Compute shader " + shaderName + ": another Compute shader has a texture called "
+                        + textureName + "; ComputeTexture(" + textureName + ") reads that one (give this one another name)");
+                continue;
             }
+
+            if (slots.size() == kComputeBufferWord)
+            {
+                if (warnings)
+                    warnings->push_back("Compute shaders: more than " + std::to_string(kComputeBufferWord)
+                        + " textures; the rest can't be read with ComputeTexture");
+                return slots;
+            }
+
+            slots.push_back({ i, t, textureName });
         }
-        return slots;
     }
+    return slots;
+}
+
+std::vector<ComputeTextureSlot> ComputeBufferSlots(const std::vector<SurfaceShader>& shaders, std::vector<std::string>* warnings)
+{
+    constexpr size_t most = kSurfaceBlockWords - kComputeBufferWord;
+    std::vector<ComputeTextureSlot> slots;
+    for (size_t i = 0; i < shaders.size(); ++i)
+    {
+        if (shaders[i].header.model != ShadingModel::Compute)
+            continue;
+        const std::vector<ComputeBuffer>& buffers = shaders[i].header.computeBuffers;
+        for (size_t b = 0; b < buffers.size(); ++b)
+        {
+            if (std::any_of(slots.begin(), slots.end(), [&](const ComputeTextureSlot& slot) { return slot.name == buffers[b].name; }))
+            {
+                if (warnings)
+                    warnings->push_back("Compute shader " + shaders[i].header.name + ": another Compute shader has a buffer called "
+                        + buffers[b].name + "; ComputeBuffer(" + buffers[b].name + ", ...) reads that one (give this one another name)");
+                continue;
+            }
+            if (slots.size() == most)
+            {
+                if (warnings)
+                    warnings->push_back("Compute shaders: more than " + std::to_string(most)
+                        + " buffers; the rest can't be read with ComputeBuffer");
+                return slots;
+            }
+            slots.push_back({ i, b, buffers[b].name });
+        }
+    }
+    return slots;
+}
 
     std::string GenerateSurfaceShaders(const std::vector<SurfaceShader>& shaders)
     {
