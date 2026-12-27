@@ -58,35 +58,40 @@ namespace ray
         return mesh;
     }
 
-    MeshData MakeOceanFar()
+MeshData MakeOceanFar()
+{
+    MeshData mesh;
+    constexpr int kQuads = kOceanFarQuads;
+    mesh.positions.reserve(4 * 4 * (kQuads + 1) * (kQuads + 1));
+    mesh.indices.reserve(4 * 4 * kQuads * kQuads * 6);
+    for (int level = kOceanLevels; level < kOceanLevels + kOceanFarLevels; ++level)
     {
-        MeshData mesh;
-        constexpr int kQuads = kOceanFarQuads;
-        for (int level = kOceanLevels; level < kOceanLevels + kOceanFarLevels; ++level)
-        {
-            const float size = OceanTileSize(level);
-            for (int tz = 0; tz < 4; ++tz)
-                for (int tx = 0; tx < 4; ++tx)
-                {
-                    if ((tx == 1 || tx == 2) && (tz == 1 || tz == 2))
-                        continue;   // (the ring before covers it)
-                    const float2 centre((float(tx) - 1.5f) * size, (float(tz) - 1.5f) * size);
-                    const uint32_t first = uint32_t(mesh.positions.size());
-                    for (int z = 0; z <= kQuads; ++z)
-                        for (int x = 0; x <= kQuads; ++x)
-                            mesh.positions.push_back(float3(centre.x + (float(x) / kQuads - 0.5f) * size, 0.f,
-                                centre.y + (float(z) / kQuads - 0.5f) * size));
-                    for (int z = 0; z < kQuads; ++z)
-                        for (int x = 0; x < kQuads; ++x)
-                        {
-                            const uint32_t a = first + uint32_t(z * (kQuads + 1) + x), b = a + 1, c = a + kQuads + 2, d = a + kQuads + 1;
-                            mesh.indices.insert(mesh.indices.end(), { a, c, b, a, d, c });
-                        }
-                }
-        }
-        Finish(mesh);
-        return mesh;
+        const float size = OceanTileSize(level);
+        for (int tz = 0; tz < 4; ++tz)
+            for (int tx = 0; tx < 4; ++tx)
+            {
+                if ((tx == 1 || tx == 2) && (tz == 1 || tz == 2))
+                    continue;   // (the ring before covers it)
+                const float2 centre((float(tx) - 1.5f) * size, (float(tz) - 1.5f) * size);
+                const uint32_t first = uint32_t(mesh.positions.size());
+                for (int z = 0; z <= kQuads; ++z)
+                    for (int x = 0; x <= kQuads; ++x)
+                    {
+                        const float xPos = centre.x + (float(x) / kQuads - 0.5f) * size;
+                        const float zPos = centre.y + (float(z) / kQuads - 0.5f) * size;
+                        mesh.positions.push_back(float3(xPos, 0.f, zPos));
+                    }
+                for (int z = 0; z < kQuads; ++z)
+                    for (int x = 0; x < kQuads; ++x)
+                    {
+                        const uint32_t a = first + uint32_t(z * (kQuads + 1) + x), b = a + 1, c = a + kQuads + 2, d = a + kQuads + 1;
+                        mesh.indices.insert(mesh.indices.end(), { a, c, b, a, d, c });
+                    }
+            }
     }
+    Finish(mesh);
+    return mesh;
+}
 
     float OceanFarExtent()
     {
@@ -103,23 +108,28 @@ namespace ray
         return 2.f * OceanTileSize(kOceanLevels - 1);
     }
 
-    std::vector<OceanTile> OceanTiles()
+std::vector<OceanTile> OceanTiles()
+{
+    std::vector<OceanTile> tiles;
+    tiles.reserve(4 * kOceanLevels * 16);
+    for (int level = 0; level < kOceanLevels; ++level)
     {
-        std::vector<OceanTile> tiles;
-        for (int level = 0; level < kOceanLevels; ++level)
+        const float size = OceanTileSize(level);
+        for (int z = 0; z < 4; ++z)
         {
-            const float size = OceanTileSize(level);
-            for (int z = 0; z < 4; ++z)
-                for (int x = 0; x < 4; ++x)
-                {
-                    const bool inside = (x == 1 || x == 2) && (z == 1 || z == 2);
-                    if (level > 0 && inside)
-                        continue;   // (the ring before covers it)
-                    tiles.push_back({ level, float2((float(x) - 1.5f) * size, (float(z) - 1.5f) * size) });
-                }
+            const float zOffset = (float(z) - 1.5f) * size;
+            for (int x = 0; x < 4; ++x)
+            {
+                const bool inside = (x == 1 || x == 2) && (z == 1 || z == 2);
+                if (level > 0 && inside)
+                    continue;   // (the ring before covers it)
+                const float xOffset = (float(x) - 1.5f) * size;
+                tiles.push_back({ level, float2(xOffset, zOffset) });
+            }
         }
-        return tiles;
     }
+    return tiles;
+}
 
     float2 OceanCentre(const float3& camera)
     {
