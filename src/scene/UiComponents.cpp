@@ -10,15 +10,20 @@ namespace ray
 {
     namespace
     {
-        donut::math::float3 Colour(const ValueType& type, const Json::Value& fields, const char* name)
-        {
-            const Json::Value* v = fields.isObject() ? fields.find(name, name + std::strlen(name)) : nullptr;
-            std::string error;
-            if (v && CheckValueField(type, name, *v, error))
-                return { (*v)[0].asFloat(), (*v)[1].asFloat(), (*v)[2].asFloat() };
-            const ValueField* field = FindValueField(type, name);
-            return field ? donut::math::float3(field->defaults[0], field->defaults[1], field->defaults[2]) : donut::math::float3(0.f);
+donut::math::float3 Colour(const ValueType& type, const Json::Value& fields, const char* name)
+{
+    const Json::Value* v = fields.isObject() ? fields.find(name, name + std::strlen(name)) : nullptr;
+    std::string error;
+    if (v) {
+        bool isValid = CheckValueField(type, name, *v, error);
+        if (isValid) {
+            const Json::Value& value = *v;
+            return { value[0].asFloat(), value[1].asFloat(), value[2].asFloat() };
         }
+    }
+    const ValueField* field = FindValueField(type, name);
+    return field ? donut::math::float3(field->defaults[0], field->defaults[1], field->defaults[2]) : donut::math::float3(0.f);
+}
 
         constexpr const char* kStacking = "stack=Row|Column";
 
@@ -164,15 +169,23 @@ namespace ray
             entity.set<UiTextField>(f);
         }
 
-        donut::math::float3 Vec3Field(const Json::Value& fields, const char* name)
-        {
-            const Json::Value& v = fields[name];
-            donut::math::float3 out(0.f);
-            if (v.isArray() && v.size() == 3)
-                for (int i = 0; i < 3; ++i)
-                    out[i] = v[i].isNumeric() && std::isfinite(v[i].asFloat()) ? v[i].asFloat() : 0.f;
-            return out;
-        }
+donut::math::float3 Vec3Field(const Json::Value& fields, const char* name)
+{
+    const Json::Value& v = fields[name];
+    donut::math::float3 out(0.f);
+
+    if (!v.isArray() || v.size() != 3)
+        return out;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        const Json::Value& val = v[i];
+        if (val.isNumeric() && std::isfinite(val.asFloat()))
+            out[i] = val.asFloat();
+    }
+
+    return out;
+}
 
         void SetUiFollow(flecs::entity entity, const Json::Value& fields, bool present)
         {
@@ -270,16 +283,16 @@ namespace ray
         }
     }
 
-    bool UiTextureDue(uint8_t redraw, float timesASecond, bool changed, double secondsSinceDrawn)
-    {
-        if (secondsSinceDrawn < 0.0)
-            return true;
-        if (redraw == 1)
-            return true;
-        if (redraw == 2)
-            return changed && secondsSinceDrawn >= 1.0 / double(std::clamp(timesASecond, 0.1f, 240.f));
-        return changed;
-    }
+bool UiTextureDue(uint8_t redraw, float timesASecond, bool changed, double secondsSinceDrawn)
+{
+    if (secondsSinceDrawn < 0.0)
+        return true;
+    if (redraw == 1)
+        return true;
+    if (redraw == 2)
+        return changed && secondsSinceDrawn >= 1.0 / double(std::clamp(timesASecond, 0.1f, 240.f));
+    return changed;
+}
 
     const ValueType& ScreenType()
     {
