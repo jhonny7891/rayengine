@@ -57,21 +57,26 @@ namespace ray
         donut::log::Callback g_previous;
     }
 
-    ConsoleLog::Capture::Capture(ConsoleLog& log)
-    {
-        g_capturing = &log;
-        g_previous = donut::log::GetCallback();
-        donut::log::SetCallback([](donut::log::Severity severity, const char* text) {
-            if (g_previous)
-                g_previous(severity, text);   // the terminal, the debugger, error boxes, as before
-            if (!g_capturing || severity == donut::log::Severity::Debug)
-                return;
-            const Level level = severity >= donut::log::Severity::Error ? Level::Error
-                : severity == donut::log::Severity::Warning             ? Level::Warning
-                                                                        : Level::Info;
-            g_capturing->Add(level, text);
-        });
-    }
+ConsoleLog::Capture::Capture(ConsoleLog& log)
+{
+    g_capturing = &log;
+    g_previous = donut::log::GetCallback();
+    donut::log::SetCallback([](donut::log::Severity severity, const char* text) {
+        if (g_previous)
+            g_previous(severity, text);   // the terminal, the debugger, error boxes, as before
+        if (!g_capturing || severity == donut::log::Severity::Debug)
+            return;
+        Level level;
+        if (severity >= donut::log::Severity::Error) {
+            level = Level::Error;
+        } else if (severity == donut::log::Severity::Warning) {
+            level = Level::Warning;
+        } else {
+            level = Level::Info;
+        }
+        g_capturing->Add(level, text);
+    });
+}
 
     ConsoleLog::Capture::~Capture()
     {
