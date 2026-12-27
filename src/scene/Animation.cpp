@@ -39,150 +39,165 @@ namespace ray
         }
     }
 
-    std::vector<int32_t> MatchBones(const std::vector<Bone>& target, const std::vector<Bone>& source)
+std::vector<int32_t> MatchBones(const std::vector<Bone>& target, const std::vector<Bone>& source)
+{
+    std::vector<int32_t> match(target.size(), -1);
+    const size_t targetSize = target.size();
+    for (size_t b = 0; b < targetSize; ++b)
     {
-        std::vector<int32_t> match(target.size(), -1);
-        for (size_t b = 0; b < target.size(); ++b)
+        if (b == 0 && target[0].parent < 0 && !source.empty() && source[0].parent < 0)
         {
-            if (b == 0 && target[0].parent < 0 && !source.empty() && source[0].parent < 0)
-            {
-                match[0] = 0;   // (the files' roots: whatever each file calls it)
-                continue;
-            }
-            const int found = FindBone(source, target[b].name);
-            match[b] = found > 0 || (found == 0 && source[0].parent >= 0) ? found : -1;   // (not the other file's root)
+            match[0] = 0;   // (the files' roots: whatever each file calls it)
+            continue;
         }
-        return match;
+        const int found = FindBone(source, target[b].name);
+        const bool isRootMatch = found > 0 || (found == 0 && source[0].parent >= 0);
+        match[b] = isRootMatch ? found : -1;   // (not the other file's root)
     }
+    return match;
+}
 
-    void SampleClipOnto(const AnimationClip& clip, const std::vector<Bone>& source, const std::vector<Bone>& target,
-        const std::vector<int32_t>& match, float time, bool loop, std::vector<BoneTransform>& pose)
+void SampleClipOnto(const AnimationClip& clip, const std::vector<Bone>& source, const std::vector<Bone>& target,
+    const std::vector<int32_t>& match, float time, bool loop, std::vector<BoneTransform>& pose)
+{
+    thread_local std::vector<BoneTransform> sourcePose;
+    SampleClip(clip, source.size(), time, loop, sourcePose);
+    const size_t targetSize = target.size();
+    const size_t sourcePoseSize = sourcePose.size();
+    const size_t matchSize = match.size();
+    pose.resize(targetSize);
+    for (size_t b = 0; b < targetSize; ++b)
     {
-        thread_local std::vector<BoneTransform> sourcePose;
-        SampleClip(clip, source.size(), time, loop, sourcePose);
-        pose.resize(target.size());
-        for (size_t b = 0; b < target.size(); ++b)
+        const int32_t from = b < matchSize ? match[b] : -1;
+        if (from >= 0 && size_t(from) < sourcePoseSize)
         {
-            const int32_t from = b < match.size() ? match[b] : -1;
-            pose[b] = from >= 0 && size_t(from) < sourcePose.size() ? sourcePose[size_t(from)] : target[b].rest;
-        }
-    }
-
-    BlendPick PickBlend(const std::vector<AnimatorPlayback::Entry>& entries, float value)
-    {
-        BlendPick pick;
-        if (entries.empty())
-            return pick;
-        // (In order along the line, whatever order they were given in.)
-        std::vector<size_t> order(entries.size());
-        for (size_t i = 0; i < order.size(); ++i)
-            order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return entries[a].at < entries[b].at; });
-        if (value <= entries[order.front()].at)
-        {
-            pick.first = pick.second = order.front();
-            return pick;
-        }
-        if (value >= entries[order.back()].at)
-        {
-            pick.first = pick.second = order.back();
-            return pick;
-        }
-        for (size_t i = 0; i + 1 < order.size(); ++i)
-        {
-            const AnimatorPlayback::Entry& a = entries[order[i]];
-            const AnimatorPlayback::Entry& b = entries[order[i + 1]];
-            if (value >= a.at && value <= b.at)
-            {
-                pick.first = order[i];
-                pick.second = order[i + 1];
-                pick.t = b.at > a.at ? (value - a.at) / (b.at - a.at) : 0.f;
-                return pick;
-            }
-        }
-        return pick;
-    }
-
-    std::vector<float> PlaneWeights(const std::vector<std::pair<float, float>>& places, float x, float y)
-    {
-        // Gradient bands: for each clip, how far (x, y) is from its place towards each other clip's
-        // (0 at its own, 1 at the other's), and its weight 1 less the farthest of those, at least 0.
-        std::vector<float> weights(places.size(), 0.f);
-        float total = 0.f;
-        for (size_t i = 0; i < places.size(); ++i)
-        {
-            float h = 1.f;
-            for (size_t j = 0; j < places.size(); ++j)
-            {
-                if (j == i)
-                    continue;
-                const float dx = places[j].first - places[i].first, dy = places[j].second - places[i].second;
-                const float dd = dx * dx + dy * dy;
-                if (dd < 1e-12f)
-                    continue;   // (two clips at one place: each counts there)
-                const float t = ((x - places[i].first) * dx + (y - places[i].second) * dy) / dd;
-                h = std::min(h, 1.f - t);
-            }
-            weights[i] = std::max(h, 0.f);
-            total += weights[i];
-        }
-        if (total > 1e-8f)
-            for (float& w : weights)
-                w /= total;
-        else if (!places.empty())
-        {
-            // (Nowhere any band reaches: the nearest clip alone.)
-            size_t nearest = 0;
-            float best = 1e30f;
-            for (size_t i = 0; i < places.size(); ++i)
-            {
-                const float dx = x - places[i].first, dy = y - places[i].second;
-                if (dx * dx + dy * dy < best)
-                {
-                    best = dx * dx + dy * dy;
-                    nearest = i;
-                }
-            }
-            weights[nearest] = 1.f;
-        }
-        return weights;
-    }
-
-    std::vector<std::pair<size_t, float>> BlendWeights(const AnimatorTrack& track)
-    {
-        std::vector<std::pair<size_t, float>> out;
-        if (track.clips.empty())
-            return out;
-        if (track.clips.size() == 1)
-            return { { 0, 1.f } };
-        if (!track.twoD)
-        {
-            const BlendPick pick = PickBlend(track.clips, track.value);
-            if (pick.first == pick.second || pick.t <= 0.f)
-                return { { pick.first, 1.f } };
-            if (pick.t >= 1.f)
-                return { { pick.second, 1.f } };
-            out = { { pick.first, 1.f - pick.t }, { pick.second, pick.t } };
+            pose[b] = sourcePose[size_t(from)];
         }
         else
         {
-            std::vector<std::pair<float, float>> places;
-            for (const AnimatorTrack::Entry& entry : track.clips)
-                places.push_back({ entry.at, entry.atY });
-            const std::vector<float> weights = PlaneWeights(places, track.value, track.valueY);
-            float total = 0.f;
-            for (size_t i = 0; i < weights.size(); ++i)
-                if (weights[i] > 1e-4f)
-                {
-                    out.push_back({ i, weights[i] });
-                    total += weights[i];
-                }
-            for (auto& [i, w] : out)
-                w /= total;
+            pose[b] = target[b].rest;
         }
-        std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        return out;
     }
+}
+
+BlendPick PickBlend(const std::vector<AnimatorPlayback::Entry>& entries, float value)
+{
+    BlendPick pick;
+    if (entries.empty())
+        return pick;
+    // (In order along the line, whatever order they were given in.)
+    std::vector<size_t> order(entries.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return entries[a].at < entries[b].at; });
+    if (value <= entries[order.front()].at)
+    {
+        pick.first = pick.second = order.front();
+        return pick;
+    }
+    if (value >= entries[order.back()].at)
+    {
+        pick.first = pick.second = order.back();
+        return pick;
+    }
+    for (size_t i = 0; i + 1 < order.size(); ++i)
+    {
+        const AnimatorPlayback::Entry& a = entries[order[i]];
+        const AnimatorPlayback::Entry& b = entries[order[i + 1]];
+        if (value >= a.at && value <= b.at)
+        {
+            pick.first = order[i];
+            pick.second = order[i + 1];
+            pick.t = b.at > a.at ? (value - a.at) / (b.at - a.at) : 0.f;
+            return pick;
+        }
+    }
+    return pick;
+}
+
+std::vector<float> PlaneWeights(const std::vector<std::pair<float, float>>& places, float x, float y)
+{
+    // Gradient bands: for each clip, how far (x, y) is from its place towards each other clip's
+    // (0 at its own, 1 at the other's), and its weight 1 less the farthest of those, at least 0.
+    std::vector<float> weights;
+    weights.reserve(places.size());
+    float total = 0.f;
+    for (size_t i = 0; i < places.size(); ++i)
+    {
+        float h = 1.f;
+        for (size_t j = 0; j < places.size(); ++j)
+        {
+            if (j == i)
+                continue;
+            const float dx = places[j].first - places[i].first, dy = places[j].second - places[i].second;
+            const float dd = dx * dx + dy * dy;
+            if (dd < 1e-12f)
+                continue;   // (two clips at one place: each counts there)
+            const float t = ((x - places[i].first) * dx + (y - places[i].second) * dy) / dd;
+            h = std::min(h, 1.f - t);
+        }
+        weights.push_back(std::max(h, 0.f));
+        total += weights.back();
+    }
+    if (total > 1e-8f)
+        for (float& w : weights)
+            w /= total;
+    else if (!places.empty())
+    {
+        // (Nowhere any band reaches: the nearest clip alone.)
+        size_t nearest = 0;
+        float best = 1e30f;
+        for (size_t i = 0; i < places.size(); ++i)
+        {
+            const float dx = x - places[i].first, dy = y - places[i].second;
+            if (dx * dx + dy * dy < best)
+            {
+                best = dx * dx + dy * dy;
+                nearest = i;
+            }
+        }
+        weights[nearest] = 1.f;
+    }
+    return weights;
+}
+
+std::vector<std::pair<size_t, float>> BlendWeights(const AnimatorTrack& track)
+{
+    std::vector<std::pair<size_t, float>> out;
+    if (track.clips.empty())
+        return out;
+    if (track.clips.size() == 1)
+        return { { 0, 1.f } };
+    if (!track.twoD)
+    {
+        const BlendPick pick = PickBlend(track.clips, track.value);
+        if (pick.first == pick.second || pick.t <= 0.f)
+            return { { pick.first, 1.f } };
+        if (pick.t >= 1.f)
+            return { { pick.second, 1.f } };
+        out = { { pick.first, 1.f - pick.t }, { pick.second, pick.t } };
+    }
+    else
+    {
+        std::vector<std::pair<float, float>> places;
+        for (const AnimatorTrack::Entry& entry : track.clips)
+            places.push_back({ entry.at, entry.atY });
+        const std::vector<float> weights = PlaneWeights(places, track.value, track.valueY);
+        const float epsilon = 1e-4f;
+        float total = 0.f;
+        out.reserve(2); // Pre-allocate for two weights
+        for (size_t i = 0; i < weights.size(); ++i)
+            if (weights[i] > epsilon)
+            {
+                out.push_back({ i, weights[i] });
+                total += weights[i];
+            }
+        for (auto& [i, w] : out)
+            w /= total;
+    }
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return out;
+}
 
     AnimatorPlayback StartPlayback(const Animator& animator)
     {
@@ -232,243 +247,273 @@ namespace ray
         }
     }
 
-    const std::vector<int32_t>& AnimationSystem::Match(const std::vector<Bone>& target, const ClipSource& clip, const std::string& meshName)
-    {
-        std::vector<int32_t>& match = m_matches[{ &target, clip.bones }];
-        if (match.size() == target.size())
-            return match;
-        match = MatchBones(target, *clip.bones);
-        const size_t matched = size_t(std::count_if(match.begin(), match.end(), [](int32_t m) { return m >= 0; }));
-        // (Bones of the skeleton the clip doesn't move: said once, so a twisted character can be explained.)
-        if (matched < match.size())
-        {
-            std::string missing;
-            size_t listed = 0;
-            for (size_t b = 0; b < match.size(); ++b)
-                if (match[b] < 0 && listed++ < 6)
-                    missing += (missing.empty() ? "" : ", ") + target[b].name;
-            if (match.size() - matched > 6)
-                missing += ", ...";
-            Say("Animator: clip " + clip.clip->name + " (" + clip.file + ") moves " + std::to_string(matched) + " of the "
-                + std::to_string(match.size()) + " bones of " + meshName + "; the others keep their rest pose (" + missing + ")"
-                + (matched <= 1 ? ". None of its bones' names match: is it made for another skeleton?" : "."));
-        }
+const std::vector<int32_t>& AnimationSystem::Match(const std::vector<Bone>& target, const ClipSource& clip, const std::string& meshName)
+{
+    std::vector<int32_t>& match = m_matches[{ &target, clip.bones }];
+    if (match.size() == target.size())
         return match;
-    }
-
-    void FiredBetween(const std::vector<MetaEvent>& events, float length, float from, float raw, bool loop, bool start,
-        std::vector<std::string>& fired)
+    
+    match = MatchBones(target, *clip.bones);
+    const size_t matched = size_t(std::count_if(match.begin(), match.end(), [](int32_t m) { return m >= 0; }));
+    
+    if (matched < match.size())
     {
-        // The stretch of the clip the step crossed (seconds into it, `from` to `raw` before wrapping
-        // round), each event in it fired once; an event at the very start too when the clip has just
-        // started. One time round at most: a step longer than the clip fires each event once.
-        if (events.empty() || !(length > 0.f) || !std::isfinite(raw))
-            return;
-        auto inside = [&](float t, float a, float b, bool withA) { return (withA ? t >= a : t > a) && t <= b; };
-        for (const MetaEvent& event : events)
+        std::string missing;
+        size_t listed = 0;
+        const size_t targetSize = target.size();
+        for (size_t b = 0; b < targetSize; ++b)
         {
-            const float t = event.time;
-            bool hit = false;
-            if (raw >= from)
-            {
-                if (!loop || raw <= length)
-                    hit = inside(t, from, std::min(raw, length), start);
-                else
-                    hit = inside(t, from, length, start) || inside(t, 0.f, raw - length * std::floor(raw / length), true)
-                        || raw - from >= length;
-            }
-            else
-            {
-                // (Backwards: the same stretch the other way.)
-                if (!loop || raw >= 0.f)
-                    hit = (t < from || (start && t == from)) && t >= std::max(raw, 0.f);
-                else
-                {
-                    const float wrapped = raw - length * std::floor(raw / length);
-                    hit = (t < from && t >= 0.f) || (t >= wrapped && t <= length) || from - raw >= length;
-                }
-            }
-            if (hit)
-                fired.push_back(event.name);
+            if (match[b] < 0 && listed++ < 6)
+                missing += (missing.empty() ? "" : ", ") + target[b].name;
         }
+        if (targetSize - matched > 6)
+            missing += ", ...";
+        
+        Say("Animator: clip " + clip.clip->name + " (" + clip.file + ") moves " + std::to_string(matched) + " of the "
+            + std::to_string(targetSize) + " bones of " + meshName + "; the others keep their rest pose (" + missing + ")"
+            + (matched <= 1 ? ". None of its bones' names match: is it made for another skeleton?" : "."));
     }
+    
+    return match;
+}
 
-    void AnimationSystem::Advance(AnimatorTrack& playback, float seconds, const AnimationSources& sources, bool events)
+void FiredBetween(const std::vector<MetaEvent>& events, float length, float from, float raw, bool loop, bool start,
+    std::vector<std::string>& fired)
+{
+    // The stretch of the clip the step crossed (seconds into it, `from` to `raw` before wrapping
+    // round), each event in it fired once; an event at the very start too when the clip has just
+    // started. One time round at most: a step longer than the clip fires each event once.
+    if (events.empty() || !(length > 0.f) || !std::isfinite(raw))
+        return;
+
+    const float floorRaw = std::floor(raw / length);
+    auto inside = [&](float t, float a, float b, bool withA) { return (withA ? t >= a : t > a) && t <= b; };
+
+    for (const MetaEvent& event : events)
     {
-        playback.fired.clear();
-        const bool start = playback.firedChange != playback.change;
-        playback.firedChange = playback.change;
-        playback.stepFrom = playback.stepRaw = playback.time;
-        if (!playback.hold && !playback.clips.empty())
+        const float t = event.time;
+        bool hit = false;
+
+        if (raw >= from)
         {
-            const float step = seconds * playback.speed;
-            if (playback.clips.size() == 1)
-            {
-                const ClipSource clip = sources.clip ? sources.clip(playback.clips[0].clip) : ClipSource();
-                const float duration = Duration(clip);
-                const float from = playback.time;
-                playback.time += step;
-                const float raw = playback.time;
-                playback.stepFrom = from;
-                playback.stepRaw = raw;
-                if (!playback.loop)
-                    playback.time = std::clamp(playback.time, 0.f, duration);
-                else if (duration > 0.f)
-                {
-                    playback.time = std::fmod(playback.time, duration);
-                    if (playback.time < 0.f)
-                        playback.time += duration;
-                }
-                if (events && clip.events && (step != 0.f || start))
-                    FiredBetween(*clip.events, duration, from, raw, playback.loop, start, playback.fired);
-            }
+            if (!loop || raw <= length)
+                hit = inside(t, from, std::min(raw, length), start);
             else
-            {
-                // (A6d: the values eased towards game code's, over its smoothing time.)
-                if (playback.valueSeconds > 0.f && seconds > 0.f)
-                {
-                    // (Most of the way, 95%, in valueSeconds; the rest after, never overshooting.)
-                    const float keep = std::exp(-3.f * seconds / playback.valueSeconds);
-                    playback.value = playback.targetValue + (playback.value - playback.targetValue) * keep;
-                    playback.valueY = playback.targetValueY + (playback.valueY - playback.targetValueY) * keep;
-                }
-                // (A blend's cycle lasts as long as its clips' lengths, blended by their weights.)
-                const std::vector<std::pair<size_t, float>> weights = BlendWeights(playback);
-                float cycle = 0.f;
-                for (const auto& [i, w] : weights)
-                    cycle += w * (sources.clip ? Duration(sources.clip(playback.clips[i].clip)) : 0.f);
-                const float from = playback.time;
-                if (cycle > 0.f)
-                    playback.time += step / cycle;
-                const float raw = playback.time;
-                playback.stepFrom = from;
-                playback.stepRaw = raw;
-                if (!playback.loop)
-                    playback.time = std::clamp(playback.time, 0.f, 1.f);
-                else
-                {
-                    playback.time = std::fmod(playback.time, 1.f);
-                    if (playback.time < 0.f)
-                        playback.time += 1.f;
-                }
-                // (The events of the clip that weighs most, at the same point of its cycle: a walk and a
-                // run blended give one set of footsteps, not two.)
-                const ClipSource most = !weights.empty() && sources.clip ? sources.clip(playback.clips[weights[0].first].clip) : ClipSource();
-                const float length = Duration(most);
-                if (events && most.events && length > 0.f && (raw != from || start))
-                    FiredBetween(*most.events, length, from * length, raw * length, playback.loop, start, playback.fired);
-            }
-        }
-        if (!std::isfinite(playback.time))
-            playback.time = 0.f;
-    }
-
-    RootPlace RootPlaceOf(const std::vector<Bone>& bones, const HumanoidMap& humanoid, const std::vector<BoneTransform>& pose)
-    {
-        RootPlace place;
-        if (bones.empty())
-            return place;
-        thread_local std::vector<affine3> now;
-        PoseToMesh(bones, pose, now);
-        float3 forward;
-        if (humanoid.IsHumanoid())
-        {
-            place.bone = humanoid[HumanPart::Hips];
-            // (Facing: across from the right thigh to the left, turned a quarter about up.)
-            const float3 across = now[size_t(humanoid[HumanPart::LeftUpperLeg])].m_translation
-                - now[size_t(humanoid[HumanPart::RightUpperLeg])].m_translation;
-            forward = cross(across, float3(0.f, 1.f, 0.f));
+                hit = inside(t, from, length, start) || inside(t, 0.f, raw - length * floorRaw, true) || raw - from >= length;
         }
         else
         {
-            place.bone = 0;
-            forward = now[0].m_linear.row2;
+            // (Backwards: the same stretch the other way.)
+            if (!loop || raw >= 0.f)
+                hit = (t < from || (start && t == from)) && t >= std::max(raw, 0.f);
+            else
+            {
+                const float wrapped = raw - length * floorRaw;
+                hit = (t < from && t >= 0.f) || (t >= wrapped && t <= length) || from - raw >= length;
+            }
         }
-        place.position = now[size_t(place.bone)].m_translation;
-        place.yaw = std::abs(forward.x) + std::abs(forward.z) > 1e-8f ? std::atan2(forward.x, forward.z) : 0.f;
+
+        if (hit)
+            fired.push_back(event.name);
+    }
+}
+
+void AnimationSystem::Advance(AnimatorTrack& playback, float seconds, const AnimationSources& sources, bool events)
+{
+    playback.fired.clear();
+    const bool start = playback.firedChange != playback.change;
+    playback.firedChange = playback.change;
+    playback.stepFrom = playback.stepRaw = playback.time;
+    if (!playback.hold && !playback.clips.empty())
+    {
+        const float step = seconds * playback.speed;
+        if (playback.clips.size() == 1)
+        {
+            const ClipSource& clip = sources.clip ? sources.clip(playback.clips[0].clip) : ClipSource();
+            const float duration = Duration(clip);
+            const float from = playback.time;
+            playback.time += step;
+            const float raw = playback.time;
+            playback.stepFrom = from;
+            playback.stepRaw = raw;
+            if (!playback.loop)
+            {
+                playback.time = std::clamp(playback.time, 0.f, duration);
+            }
+            else if (duration > 0.f)
+            {
+                playback.time = std::fmod(playback.time, duration);
+                if (playback.time < 0.f)
+                {
+                    playback.time += duration;
+                }
+            }
+            if (events && clip.events && (step != 0.f || start))
+            {
+                FiredBetween(*clip.events, duration, from, raw, playback.loop, start, playback.fired);
+            }
+        }
+        else
+        {
+            // (A6d: the values eased towards game code's, over its smoothing time.)
+            if (playback.valueSeconds > 0.f && seconds > 0.f)
+            {
+                // (Most of the way, 95%, in valueSeconds; the rest after, never overshooting.)
+                const float keep = std::exp(-3.f * seconds / playback.valueSeconds);
+                playback.value = playback.targetValue + (playback.value - playback.targetValue) * keep;
+                playback.valueY = playback.targetValueY + (playback.valueY - playback.targetValueY) * keep;
+            }
+            // (A blend's cycle lasts as long as its clips' lengths, blended by their weights.)
+            const std::vector<std::pair<size_t, float>> weights = BlendWeights(playback);
+            float cycle = 0.f;
+            for (const auto& [i, w] : weights)
+            {
+                cycle += w * (sources.clip ? Duration(sources.clip(playback.clips[i].clip)) : 0.f);
+            }
+            const float from = playback.time;
+            if (cycle > 0.f)
+            {
+                playback.time += step / cycle;
+            }
+            const float raw = playback.time;
+            playback.stepFrom = from;
+            playback.stepRaw = raw;
+            if (!playback.loop)
+            {
+                playback.time = std::clamp(playback.time, 0.f, 1.f);
+            }
+            else
+            {
+                playback.time = std::fmod(playback.time, 1.f);
+                if (playback.time < 0.f)
+                {
+                    playback.time += 1.f;
+                }
+            }
+            // (The events of the clip that weighs most, at the same point of its cycle: a walk and a
+            // run blended give one set of footsteps, not two.)
+            const ClipSource& most = !weights.empty() && sources.clip ? sources.clip(playback.clips[weights[0].first].clip) : ClipSource();
+            const float length = Duration(most);
+            if (events && most.events && length > 0.f && (raw != from || start))
+            {
+                FiredBetween(*most.events, length, from * length, raw * length, playback.loop, start, playback.fired);
+            }
+        }
+    }
+    if (!std::isfinite(playback.time))
+    {
+        playback.time = 0.f;
+    }
+}
+
+RootPlace RootPlaceOf(const std::vector<Bone>& bones, const HumanoidMap& humanoid, const std::vector<BoneTransform>& pose)
+{
+    RootPlace place;
+    if (bones.empty())
         return place;
-    }
-
-    void AnimationSystem::TakeRootMotion(const AnimatorTrack& track, const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
-        const std::string& meshName, const AnimationSources& sources, flecs::entity owner, flecs::entity mesh)
+    thread_local std::vector<affine3> now;
+    PoseToMesh(bones, pose, now);
+    float3 forward;
+    if (humanoid.IsHumanoid())
     {
-        const HumanoidMap& map = humanoid ? *humanoid : Guessed(skeleton);
-        // The base track at another time (held at its ends, not wrapped).
-        auto placeAt = [&](float time) {
-            AnimatorTrack at = track;
-            at.time = time;
-            at.loop = false;
-            if (!Sample(at, skeleton, humanoid, meshName, sources, m_rootPose))
-                RestPose(skeleton, m_rootPose);
-            return RootPlaceOf(skeleton, map, m_rootPose);
-        };
-        auto wrap = [](float angle) {
-            while (angle > 3.14159265f)
-                angle -= 6.2831853f;
-            while (angle < -3.14159265f)
-                angle += 6.2831853f;
-            return angle;
-        };
-        const RootPlace start = placeAt(0.f);
-        const RootPlace now = RootPlaceOf(skeleton, map, m_pose);
-        if (now.bone < 0 || size_t(now.bone) >= m_pose.size())
-            return;
-
-        // In place: the root bone put back over where it started, along the ground, turned back as far
-        // as it has turned (about up, through itself); its height and the rest of its motion stay.
-        {
-            const float turn = wrap(now.yaw - start.yaw);
-            const float3 slide = float3(now.position.x - start.position.x, 0.f, now.position.z - start.position.z);
-            thread_local std::vector<affine3> global;
-            PoseToMesh(skeleton, m_pose, global);
-            const size_t b = size_t(now.bone);
-            affine3 back = affine3::identity();
-            back.m_linear = BoneMatrix({ float3(0.f), float4(0.f, std::sin(-turn * 0.5f), 0.f, std::cos(-turn * 0.5f)), float3(1.f) }).m_linear;
-            const affine3 there = translation(-now.position) * back * translation(now.position - slide);
-            const affine3 moved = global[b] * there;
-            const int32_t parent = skeleton[b].parent;
-            const BoneTransform local = MatrixToBone(parent >= 0 ? moved * inverse(global[size_t(parent)]) : moved);
-            m_pose[b].translation = local.translation;
-            m_pose[b].rotation = local.rotation;
-        }
-
-        if (!owner)
-            return;
-        // How far it went this step: from where it was to where it is (round the end of a loop: to
-        // the end, then from the start), along the ground, as seen from the way it faced at the
-        // start; then into the world by the mesh's place (its turn and scale).
-        const float length = track.clips.size() > 1 ? 1.f : [&] {
-            const ClipSource clip = sources.clip ? sources.clip(track.clips[0].clip) : ClipSource();
-            return clip.clip ? clip.clip->Duration() : 0.f;
-        }();
-        if (!(length > 0.f) || track.stepRaw == track.stepFrom)
-            return;
-        const RootPlace from = placeAt(std::clamp(track.stepFrom, 0.f, length));
-        float3 move;
-        float turn;
-        if (!track.loop || (track.stepRaw >= 0.f && track.stepRaw <= length))
-        {
-            move = now.position - from.position;
-            turn = wrap(now.yaw - from.yaw);
-        }
-        else
-        {
-            const RootPlace end = placeAt(length);
-            const bool forwards = track.stepRaw > length;
-            move = forwards ? (end.position - from.position) + (now.position - start.position)
-                            : (start.position - from.position) + (now.position - end.position);
-            turn = forwards ? wrap(end.yaw - from.yaw) + wrap(now.yaw - start.yaw) : wrap(start.yaw - from.yaw) + wrap(now.yaw - end.yaw);
-        }
-        move.y = 0.f;
-        // (Seen from the way it faced at the start of the clip: turned back by how far it had turned.)
-        const float facing = -wrap(from.yaw - start.yaw);
-        move = float3(move.x * std::cos(facing) + move.z * std::sin(facing), 0.f, -move.x * std::sin(facing) + move.z * std::cos(facing));
-        const WorldTransform* place = mesh.try_get<WorldTransform>();
-        const float3 world = place ? move * place->value.m_linear : move;
-        AnimatorPlayback& playback = owner.get_mut<AnimatorPlayback>();
-        playback.rootMove = float3(world.x, 0.f, world.z);
-        playback.rootTurn = turn * 57.2957795f;
+        place.bone = humanoid[HumanPart::Hips];
+        // (Facing: across from the right thigh to the left, turned a quarter about up.)
+        const float3 across = now[size_t(humanoid[HumanPart::LeftUpperLeg])].m_translation
+            - now[size_t(humanoid[HumanPart::RightUpperLeg])].m_translation;
+        forward = cross(across, float3(0.f, 1.f, 0.f));
     }
+    else
+    {
+        place.bone = 0;
+        forward = now[0].m_linear.row2;
+    }
+    place.position = now[size_t(place.bone)].m_translation;
+    place.yaw = std::abs(forward.x) + std::abs(forward.z) > 1e-8f ? std::atan2(forward.x, forward.z) : 0.f;
+    return place;
+}
+
+void AnimationSystem::TakeRootMotion(const AnimatorTrack& track, const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
+    const std::string& meshName, const AnimationSources& sources, flecs::entity owner, flecs::entity mesh)
+{
+    const HumanoidMap& map = humanoid ? *humanoid : Guessed(skeleton);
+    // The base track at another time (held at its ends, not wrapped).
+    auto placeAt = [&](float time) {
+        AnimatorTrack at = track;
+        at.time = time;
+        at.loop = false;
+        if (!Sample(at, skeleton, humanoid, meshName, sources, m_rootPose))
+            RestPose(skeleton, m_rootPose);
+        return RootPlaceOf(skeleton, map, m_rootPose);
+    };
+    auto wrap = [](float angle) {
+        static const float pi = 3.14159265f;
+        static const float two_pi = 6.2831853f;
+        while (angle > pi)
+            angle -= two_pi;
+        while (angle < -pi)
+            angle += two_pi;
+        return angle;
+    };
+    const RootPlace start = placeAt(0.f);
+    const RootPlace now = RootPlaceOf(skeleton, map, m_pose);
+    if (now.bone < 0 || size_t(now.bone) >= m_pose.size())
+        return;
+
+    // In place: the root bone put back over where it started, along the ground, turned back as far
+    // as it has turned (about up, through itself); its height and the rest of its motion stay.
+    {
+        const float turn = wrap(now.yaw - start.yaw);
+        const float3 slide = float3(now.position.x - start.position.x, 0.f, now.position.z - start.position.z);
+        thread_local std::vector<affine3> global;
+        PoseToMesh(skeleton, m_pose, global);
+        const size_t b = size_t(now.bone);
+        affine3 back = affine3::identity();
+        back.m_linear = BoneMatrix({ float3(0.f), float4(0.f, std::sin(-turn * 0.5f), 0.f, std::cos(-turn * 0.5f)), float3(1.f) }).m_linear;
+        const affine3 there = translation(-now.position) * back * translation(now.position - slide);
+        const affine3 moved = global[b] * there;
+        const int32_t parent = skeleton[b].parent;
+        const BoneTransform local = MatrixToBone(parent >= 0 ? moved * inverse(global[size_t(parent)]) : moved);
+        m_pose[b].translation = local.translation;
+        m_pose[b].rotation = local.rotation;
+    }
+
+    if (!owner)
+        return;
+    // How far it went this step: from where it was to where it is (round the end of a loop: to
+    // the end, then from the start), along the ground, as seen from the way it faced at the
+    // start; then into the world by the mesh's place (its turn and scale).
+    const float length = track.clips.size() > 1 ? 1.f : [&] {
+        const ClipSource clip = sources.clip ? sources.clip(track.clips[0].clip) : ClipSource();
+        return clip.clip ? clip.clip->Duration() : 0.f;
+    }();
+    if (!(length > 0.f) || track.stepRaw == track.stepFrom)
+        return;
+    const RootPlace from = placeAt(std::clamp(track.stepFrom, 0.f, length));
+    float3 move;
+    float turn;
+    if (!track.loop || (track.stepRaw >= 0.f && track.stepRaw <= length))
+    {
+        move = now.position - from.position;
+        turn = wrap(now.yaw - from.yaw);
+    }
+    else
+    {
+        const RootPlace end = placeAt(length);
+        const bool forwards = track.stepRaw > length;
+        move = forwards ? (end.position - from.position) + (now.position - start.position)
+                        : (start.position - from.position) + (now.position - end.position);
+        turn = forwards ? wrap(end.yaw - from.yaw) + wrap(now.yaw - start.yaw) : wrap(start.yaw - from.yaw) + wrap(now.yaw - end.yaw);
+    }
+    move.y = 0.f;
+    // (Seen from the way it faced at the start of the clip: turned back by how far it had turned.)
+    const float facing = -wrap(from.yaw - start.yaw);
+    move = float3(move.x * std::cos(facing) + move.z * std::sin(facing), 0.f, -move.x * std::sin(facing) + move.z * std::cos(facing));
+    const WorldTransform* place = mesh.try_get<WorldTransform>();
+    const float3 world = place ? move * place->value.m_linear : move;
+    AnimatorPlayback& playback = owner.get_mut<AnimatorPlayback>();
+    playback.rootMove = float3(world.x, 0.f, world.z);
+    playback.rootTurn = turn * 57.2957795f;
+}
 
     void ApplyRootMotion(SceneWorld& world, const std::function<bool(flecs::entity, const float3&)>& moveCharacter)
     {
@@ -515,45 +560,47 @@ namespace ray
         return it->second;
     }
 
-    void AnimationSystem::SampleOne(const ClipSource& clip, const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
-        const std::string& meshName, float time, bool loop, std::vector<BoneTransform>& pose)
+void AnimationSystem::SampleOne(const ClipSource& clip, const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
+    const std::string& meshName, float time, bool loop, std::vector<BoneTransform>& pose)
+{
+    const HumanoidMap& target = humanoid ? *humanoid : Guessed(skeleton);
+    const HumanoidMap& source = clip.humanoid ? *clip.humanoid : Guessed(*clip.bones);
+    Plan& plan = m_plans[{ &skeleton, clip.bones }];
+    if (!plan.made || !(plan.target == target) || !(plan.source == source))
     {
-        const HumanoidMap& target = humanoid ? *humanoid : Guessed(skeleton);
-        const HumanoidMap& source = clip.humanoid ? *clip.humanoid : Guessed(*clip.bones);
-        Plan& plan = m_plans[{ &skeleton, clip.bones }];
-        if (!plan.made || !(plan.target == target) || !(plan.source == source))
-        {
-            plan.made = true;
-            plan.target = target;
-            plan.source = source;
-            plan.retarget = target.IsHumanoid() && source.IsHumanoid() && !SameRig(skeleton, target, *clip.bones, source);
-            plan.retargeting = plan.retarget ? MakeRetargeting(skeleton, target, *clip.bones, source) : Retargeting();
-            if (plan.retarget)
-            {
-                char numbers[160];
-                std::snprintf(numbers, sizeof(numbers), "its legs %.0f%% as long%s", plan.retargeting.scale * 100.f,
-                    plan.retargeting.frameDegrees > 1.f ? ", the clip's file turned to match" : "");
-                Say("Animator: clip " + clip.clip->name + " (" + clip.file + ") plays on " + meshName
-                    + " through their humanoid body parts, as another rig (" + numbers + ").");
-            }
-            m_matches.erase({ &skeleton, clip.bones });
-            // (A humanoid on one side only: said, as the name matching may not do.)
-            if (target.IsHumanoid() != source.IsHumanoid())
-            {
-                const bool clipSide = !source.IsHumanoid();
-                Say("Animator: " + (clipSide ? "clip " + clip.clip->name + "'s file (" + clip.file + ")" : meshName)
-                    + " isn't recognised as a humanoid (no " + (clipSide ? source : target).MissingRequired()
-                    + "), so the clip plays by bone names only. Pick the missing body parts' bones in its file's Inspector, under Humanoid.");
-            }
-        }
+        plan.made = true;
+        plan.target = target;
+        plan.source = source;
+        plan.retarget = target.IsHumanoid() && source.IsHumanoid() && !SameRig(skeleton, target, *clip.bones, source);
+        plan.retargeting = plan.retarget ? MakeRetargeting(skeleton, target, *clip.bones, source) : Retargeting();
         if (plan.retarget)
         {
-            SampleClip(*clip.clip, clip.bones->size(), time, loop, m_sourcePose);
-            RetargetPose(plan.retargeting, skeleton, target, *clip.bones, source, m_sourcePose, pose);
-            return;
+            char numbers[160];
+            std::snprintf(numbers, sizeof(numbers), "its legs %.0f%% as long%s", plan.retargeting.scale * 100.f,
+                plan.retargeting.frameDegrees > 1.f ? ", the clip's file turned to match" : "");
+            Say("Animator: clip " + clip.clip->name + " (" + clip.file + ") plays on " + meshName
+                + " through their humanoid body parts, as another rig (" + numbers + ").");
         }
-        SampleClipOnto(*clip.clip, *clip.bones, skeleton, Match(skeleton, clip, meshName), time, loop, pose);
+        m_matches.erase({ &skeleton, clip.bones });
+        // (A humanoid on one side only: said, as the name matching may not do.)
+        if (target.IsHumanoid() != source.IsHumanoid())
+        {
+            const bool clipSide = !source.IsHumanoid();
+            Say("Animator: " + (clipSide ? "clip " + clip.clip->name + "'s file (" + clip.file + ")" : meshName)
+                + " isn't recognised as a humanoid (no " + (clipSide ? source : target).MissingRequired()
+                + "), so the clip plays by bone names only. Pick the missing body parts' bones in its file's Inspector, under Humanoid.");
+        }
     }
+
+    if (plan.retarget)
+    {
+        SampleClip(*clip.clip, clip.bones->size(), time, loop, m_sourcePose);
+        RetargetPose(plan.retargeting, skeleton, target, *clip.bones, source, m_sourcePose, pose);
+        return;
+    }
+
+    SampleClipOnto(*clip.clip, *clip.bones, skeleton, Match(skeleton, clip, meshName), time, loop, pose);
+}
 
     bool AnimationSystem::Sample(const AnimatorTrack& playback, const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
         const std::string& meshName, const AnimationSources& sources, std::vector<BoneTransform>& pose)
@@ -829,21 +876,37 @@ namespace ray
         }
     }
 
-    const std::vector<float>& AnimationSystem::Mask(const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
-        const AnimatorLayer& layer, const std::string& meshName)
-    {
-        const std::string key = std::to_string(layer.maskParts) + "/" + layer.maskBone;
-        std::vector<float>& mask = m_masks[{ &skeleton, key }];
-        if (mask.size() == skeleton.size())
-            return mask;
+const std::vector<float>& AnimationSystem::Mask(const std::vector<Bone>& skeleton, const HumanoidMap* humanoid,
+    const AnimatorLayer& layer, const std::string& meshName)
+{
+    const std::string key = std::to_string(layer.maskParts) + "/" + layer.maskBone;
+    std::vector<float>& mask = m_masks[{ &skeleton, key }];
+    if (mask.size() == skeleton.size())
+        return mask;
+
+    if (layer.maskBone.empty()) {
         mask = MaskWeights(skeleton, humanoid ? *humanoid : Guessed(skeleton), layer.maskParts, layer.maskBone);
-        if (!layer.maskBone.empty() && FindBone(skeleton, layer.maskBone) < 0)
-            Say("Animator: a layer's mask names bone \"" + layer.maskBone + "\", which " + meshName + "'s skeleton hasn't.");
-        if (layer.maskParts != 0 && !(humanoid ? *humanoid : Guessed(skeleton)).IsHumanoid())
-            Say("Animator: a layer's mask names body parts, but " + meshName + " isn't recognised as a humanoid (no "
-                + (humanoid ? *humanoid : Guessed(skeleton)).MissingRequired() + "): pick them in its file's Inspector, under Humanoid.");
         return mask;
     }
+
+    int boneIndex = FindBone(skeleton, layer.maskBone);
+    if (boneIndex < 0) {
+        Say("Animator: a layer's mask names bone \"" + layer.maskBone + "\", which " + meshName + "'s skeleton hasn't.");
+        mask = MaskWeights(skeleton, humanoid ? *humanoid : Guessed(skeleton), layer.maskParts, layer.maskBone);
+        return mask;
+    }
+
+    if (layer.maskParts != 0) {
+        const HumanoidMap& humanoidMap = humanoid ? *humanoid : Guessed(skeleton);
+        if (!humanoidMap.IsHumanoid()) {
+            Say("Animator: a layer's mask names body parts, but " + meshName + " isn't recognised as a humanoid (no "
+                + humanoidMap.MissingRequired() + "): pick them in its file's Inspector, under Humanoid.");
+        }
+        mask = MaskWeights(skeleton, humanoidMap, layer.maskParts, layer.maskBone);
+    }
+
+    return mask;
+}
 
     std::vector<float> MaskWeights(const std::vector<Bone>& bones, const HumanoidMap& humanoid, uint32_t parts, const std::string& bone)
     {
@@ -901,27 +964,28 @@ namespace ray
         return mask;
     }
 
-    flecs::entity SocketMesh(flecs::entity socket, const AnimationSources& sources)
-    {
-        const flecs::entity parent = SceneWorld::ParentOf(socket);
-        if (!parent || !sources.skeleton)
-            return {};
-        // The object it hangs under, then what's below that (the socket's own subtree left out), depth first.
-        std::vector<flecs::entity> stack = { parent };
-        while (!stack.empty())
-        {
-            const flecs::entity e = stack.back();
-            stack.pop_back();
-            if (e == socket)
-                continue;
-            if (const MeshAsset* mesh = e.try_get<MeshAsset>(); mesh && sources.skeleton(mesh->mesh))
-                return e;
-            std::vector<flecs::entity> children;
-            SceneWorld::ForEachChild(e, [&](flecs::entity child) { children.push_back(child); });
-            stack.insert(stack.end(), children.rbegin(), children.rend());
-        }
+flecs::entity SocketMesh(flecs::entity socket, const AnimationSources& sources)
+{
+    const flecs::entity parent = SceneWorld::ParentOf(socket);
+    if (!parent || !sources.skeleton)
         return {};
+    // The object it hangs under, then what's below that (the socket's own subtree left out), depth first.
+    std::vector<flecs::entity> stack = { parent };
+    while (!stack.empty())
+    {
+        const flecs::entity e = stack.back();
+        stack.pop_back();
+        if (e == socket)
+            continue;
+        if (const MeshAsset* mesh = e.try_get<MeshAsset>(); mesh && sources.skeleton(mesh->mesh))
+            return e;
+        std::vector<flecs::entity> children;
+        children.reserve(8); // Pre-allocate vector to avoid multiple reallocations
+        SceneWorld::ForEachChild(e, [&](flecs::entity child) { children.push_back(child); });
+        stack.insert(stack.end(), children.rbegin(), children.rend());
     }
+    return {};
+}
 
     const std::vector<affine3>& AnimationSystem::RestToMesh(const std::vector<Bone>& bones)
     {
@@ -935,58 +999,58 @@ namespace ray
         return rest;
     }
 
-    void AnimationSystem::UpdateSockets(SceneWorld& world, const AnimationSources& sources)
-    {
-        m_stats.sockets = 0;
-        std::vector<flecs::entity> sockets, loose;
-        world.World().each([&](flecs::entity entity, const Socket& socket) {
-            if (socket.present && socket.enabled && world.InCurrentStage(entity))
-                sockets.push_back(entity);
-            else if (entity.has<BoneAttachment>())
-                loose.push_back(entity);
-        });
-        world.World().each([&](flecs::entity entity, const BoneAttachment&) {
-            const Socket* socket = entity.try_get<Socket>();
-            if (!socket)
-                loose.push_back(entity);
-        });
-        for (flecs::entity entity : loose)
-            world.SetAttachment(entity, nullptr);   // (its Socket gone or switched off: an ordinary child again)
+void AnimationSystem::UpdateSockets(SceneWorld& world, const AnimationSources& sources)
+{
+    m_stats.sockets = 0;
+    std::vector<flecs::entity> sockets, loose;
+    world.World().each([&](flecs::entity entity, const Socket& socket) {
+        if (socket.present && socket.enabled && world.InCurrentStage(entity))
+            sockets.push_back(entity);
+        else if (entity.has<BoneAttachment>())
+            loose.push_back(entity);
+    });
+    world.World().each([&](flecs::entity entity, const BoneAttachment&) {
+        const Socket* socket = entity.try_get<Socket>();
+        if (!socket)
+            loose.push_back(entity);
+    });
+    for (flecs::entity entity : loose)
+        world.SetAttachment(entity, nullptr);   // (its Socket gone or switched off: an ordinary child again)
 
-        for (flecs::entity entity : sockets)
+    for (flecs::entity entity : sockets)
+    {
+        const Socket& socket = entity.get<Socket>();
+        const flecs::entity mesh = SocketMesh(entity, sources);
+        const std::vector<Bone>* bones = mesh ? sources.skeleton(mesh.get<MeshAsset>().mesh) : nullptr;
+        const int bone = bones && !socket.bone.empty() ? FindBone(*bones, socket.bone) : -1;
+        if (bone < 0)
         {
-            const Socket& socket = entity.get<Socket>();
-            const flecs::entity mesh = SocketMesh(entity, sources);
-            const std::vector<Bone>* bones = mesh ? sources.skeleton(mesh.get<MeshAsset>().mesh) : nullptr;
-            const int bone = bones && !socket.bone.empty() ? FindBone(*bones, socket.bone) : -1;
-            if (bone < 0)
-            {
-                if (!socket.bone.empty())
-                    Say("Socket on " + MeshName(entity) + ": " + (bones ? "its skeleton has no bone \"" + socket.bone + "\""
+            if (!socket.bone.empty())
+                Say("Socket on " + MeshName(entity) + ": " + (bones ? "its skeleton has no bone \"" + socket.bone + "\""
                                                                        : std::string("no skinned mesh on the object it hangs under, or below that")) + ".");
-                world.SetAttachment(entity, nullptr);
-                continue;
-            }
-            ++m_stats.sockets;
-            const SkinPose* pose = mesh.try_get<SkinPose>();
-            affine3 boneToMesh = pose && size_t(bone) < pose->boneToMesh.size() ? pose->boneToMesh[size_t(bone)] : RestToMesh(*bones)[size_t(bone)];
-            // (Its place and turn only: a file's units, centimetres scaled to metres in its root bone,
-            // would otherwise shrink whatever the socket holds.)
-            for (float3* row : { &boneToMesh.m_linear.row0, &boneToMesh.m_linear.row1, &boneToMesh.m_linear.row2 })
-                if (dot(*row, *row) > 1e-20f)
-                    *row = normalize(*row);
-            // From the mesh's space to the space of the object the socket hangs under (the same when
-            // the mesh is on that object).
-            affine3 attach = boneToMesh;
-            const flecs::entity parent = SceneWorld::ParentOf(entity);
-            if (mesh != parent)
-            {
-                const WorldTransform* meshWorld = mesh.try_get<WorldTransform>();
-                const WorldTransform* parentWorld = parent.try_get<WorldTransform>();
-                if (meshWorld && parentWorld)
-                    attach = boneToMesh * meshWorld->value * inverse(parentWorld->value);
-            }
-            world.SetAttachment(entity, &attach);
+            world.SetAttachment(entity, nullptr);
+            continue;
         }
+        ++m_stats.sockets;
+        const SkinPose* pose = mesh.try_get<SkinPose>();
+        affine3 boneToMesh = pose && size_t(bone) < pose->boneToMesh.size() ? pose->boneToMesh[size_t(bone)] : RestToMesh(*bones)[size_t(bone)];
+        // Normalize rows of boneToMesh once
+        for (float3* row : { &boneToMesh.m_linear.row0, &boneToMesh.m_linear.row1, &boneToMesh.m_linear.row2 })
+            if (dot(*row, *row) > 1e-20f)
+                *row = normalize(*row);
+
+        // From the mesh's space to the space of the object the socket hangs under (the same when
+        // the mesh is on that object).
+        affine3 attach = boneToMesh;
+        const flecs::entity parent = SceneWorld::ParentOf(entity);
+        if (mesh != parent)
+        {
+            const WorldTransform* meshWorld = mesh.try_get<WorldTransform>();
+            const WorldTransform* parentWorld = parent.try_get<WorldTransform>();
+            if (meshWorld && parentWorld)
+                attach = boneToMesh * meshWorld->value * inverse(parentWorld->value);
+        }
+        world.SetAttachment(entity, &attach);
     }
+}
 }
