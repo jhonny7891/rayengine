@@ -53,9 +53,13 @@ static Device* g_newest = nullptr;
 
 bool VideoMemory(uint64_t& used, uint64_t& budget)
 {
-    nri::VideoMemoryInfo info = {};
-    if (!g_newest || g_newest->pretend || g_newest->helper.QueryVideoMemoryInfo(*g_newest->device, nri::MemoryLocation::DEVICE, info) != nri::Result::SUCCESS)
+    if (!g_newest || g_newest->pretend)
         return false;
+
+    nri::VideoMemoryInfo info = {};
+    if (g_newest->helper.QueryVideoMemoryInfo(*g_newest->device, nri::MemoryLocation::DEVICE, info) != nri::Result::SUCCESS)
+        return false;
+
     used = info.usageSize;
     budget = info.budgetSize;
     return budget > 0;
@@ -67,12 +71,7 @@ bool Device::Create(Gpu gpu)
     unsent = gpu == Gpu::MetalUnsent;
     nri::AdapterDesc adapter = {};
     uint32_t adapterCount = 1;
-    nri::DeviceCreationDesc desc = {};
-    desc.graphicsAPI = api;
-    desc.enableNRIValidation = true;
-    desc.callbackInterface.MessageCallback = Forward;
-    desc.callbackInterface.AbortExecution = StopUnlessMakingPipeline;
-    desc.callbackInterface.userArg = messages;
+    const nri::DeviceCreationDesc desc = { api, true, { Forward, StopUnlessMakingPipeline, messages }, nullptr };
     if (api != nri::GraphicsAPI::NONE)
     {
         if (!Ok(nri::nriEnumerateAdapters(&adapter, adapterCount), "list the GPUs"))
@@ -98,7 +97,7 @@ Device::~Device()
     if (queue)
         waitForIdle();
     m_clearLayout = nullptr;
-    for (const auto& [instance, view] : m_retired)
+    for (const std::pair<InstanceType, ViewType>& [instance, view] : m_retired)
         core.DestroyDescriptor(view);
     DestroyTimers();
     DestroyClassic();
@@ -163,8 +162,15 @@ static nri::TextureDesc NriDescOf(const nvrhi::TextureDesc& desc)
 {
     using D = nvrhi::TextureDimension;
     nri::TextureDesc nriDesc = {};
-    nriDesc.type = desc.dimension == D::Texture3D ? nri::TextureType::TEXTURE_3D
-        : desc.dimension == D::Texture1D || desc.dimension == D::Texture1DArray ? nri::TextureType::TEXTURE_1D : nri::TextureType::TEXTURE_2D;
+    
+    if (desc.dimension == D::Texture3D) {
+        nriDesc.type = nri::TextureType::TEXTURE_3D;
+    } else if (desc.dimension == D::Texture1D || desc.dimension == D::Texture1DArray) {
+        nriDesc.type = nri::TextureType::TEXTURE_1D;
+    } else {
+        nriDesc.type = nri::TextureType::TEXTURE_2D;
+    }
+    
     nriDesc.usage = UsageOf(desc);
     nriDesc.format = ToNri(desc.format);
     nriDesc.width = nri::Dim_t(desc.width);
@@ -207,16 +213,22 @@ nvrhi::StagingTextureHandle Device::createStagingTexture(const nvrhi::TextureDes
     const nvrhi::FormatInfo& format = nvrhi::getFormatInfo(desc.format);
     if (access != nvrhi::CpuAccessMode::Read || desc.mipLevels != 1 || desc.arraySize != 1 || desc.depth != 1 || format.blockSize != 1)
         Missing("createStagingTexture of anything but one readable, uncompressed 2D image");
+
     auto align = [](uint32_t value, uint32_t to) { return to ? (value + to - 1) / to * to : value; };
     const auto& alignment = core.GetDeviceDesc(*device).memoryAlignment;
+
     StagingTexture* result = new StagingTexture(*this, desc);
     nvrhi::StagingTextureHandle handle = nvrhi::StagingTextureHandle::Create(result);
+
     result->layout.rowPitch = align(desc.width * format.bytesPerBlock, alignment.uploadBufferTextureRow);
     result->layout.slicePitch = align(result->layout.rowPitch * desc.height, alignment.uploadBufferTextureSlice);
+
     nri::BufferDesc bufferDesc = {};
     bufferDesc.size = result->layout.slicePitch;
+
     if (!Ok(core.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_READBACK, 0.0f, bufferDesc, result->buffer), "create a staging texture"))
         return nullptr;
+
     return handle;
 }
 
@@ -224,6 +236,7 @@ void* Device::mapStagingTexture(nvrhi::IStagingTexture* t, const nvrhi::TextureS
 {
     if (slice.x || slice.y || slice.z || slice.mipLevel || slice.arraySlice)
         Missing("mapStagingTexture of part of a texture");
+
     StagingTexture* staging = checked_cast<StagingTexture*>(t);
     WaitFor(staging->lastInstance); // the copy into it may still be running
     *rowPitch = staging->layout.rowPitch;
@@ -273,6 +286,8 @@ nvrhi::FramebufferHandle Device::createFramebuffer(const nvrhi::FramebufferDesc&
         result->textures.push_back(texture);
         return target;
     };
+
+    result->colors.reserve(desc.colorAttachments.size());
     for (const nvrhi::FramebufferAttachment& attachment : desc.colorAttachments)
     {
         nri::Descriptor* color = add(attachment, nri::TextureView::COLOR_ATTACHMENT);
@@ -280,8 +295,11 @@ nvrhi::FramebufferHandle Device::createFramebuffer(const nvrhi::FramebufferDesc&
             return nullptr;
         result->colors.push_back(color);
     }
+
+    result->textures.reserve(desc.colorAttachments.size() + (desc.depthAttachment.texture ? 1 : 0));
     if (desc.depthAttachment.texture && !(result->depth = add(desc.depthAttachment, nri::TextureView::DEPTH_STENCIL_ATTACHMENT)))
         return nullptr;
+
     return handle;
 }
 
@@ -314,7 +332,7 @@ static nri::StencilDesc ToNri(const nvrhi::DepthStencilState& state, const nvrhi
     return { ToNri(face.stencilFunc), ToNri(face.failOp), ToNri(face.passOp), ToNri(face.depthFailOp), state.stencilWriteMask, state.stencilReadMask };
 }
 
-nvrhi::GraphicsPipelineHandle Device::createGraphicsPipeline(const nvrhi::GraphicsPipelineDesc& desc, nvrhi::FramebufferInfo const& info)
+nvrhi::GraphicsPipelineHandle Device::createGraphicsPipeline(const nvrhi::GraphicsPipelineDesc& desc, const nvrhi::FramebufferInfo& info)
 {
     const nvrhi::RasterState& raster = desc.renderState.rasterState;
     const nvrhi::DepthStencilState& depthStencil = desc.renderState.depthStencilState;
@@ -388,7 +406,7 @@ nvrhi::GraphicsPipelineHandle Device::createGraphicsPipeline(const nvrhi::Graphi
     if (info.depthFormat != nvrhi::Format::UNKNOWN)
     {
         nriDesc.outputMerger.depthStencilFormat = ToNri(info.depthFormat);
-        if (depthStencil.depthTestEnable) // (with the test off nothing is written either, as in D3D12)
+        if (depthStencil.depthTestEnable)
         {
             nriDesc.outputMerger.depth.compareOp = ToNri(depthStencil.depthFunc);
             nriDesc.outputMerger.depth.write = depthStencil.depthWriteEnable;
@@ -467,11 +485,18 @@ uint64_t Device::executeCommandLists(nvrhi::ICommandList* const* lists, size_t c
     signal.stages = nri::StageBits::ALL;
     std::vector<nri::CommandBuffer*> buffers;
     bool classic = false;
+    size_t totalBufferCount = 0;
+    for (size_t i = 0; i < count; i++)
+    {
+        const Recording& recording = checked_cast<CommandList*>(lists[i])->Recorded();
+        totalBufferCount += recording.partsUsed;
+        classic = classic || !recording.classic.empty();
+    }
+    buffers.reserve(totalBufferCount);
     for (size_t i = 0; i < count; i++)
     {
         const Recording& recording = checked_cast<CommandList*>(lists[i])->Recorded();
         buffers.insert(buffers.end(), recording.parts.begin(), recording.parts.begin() + recording.partsUsed);
-        classic = classic || !recording.classic.empty();
     }
     if (classic && count > 1)
         Missing("executeCommandLists of several lists, one with classic Metal work in it");
