@@ -231,91 +231,94 @@ namespace ray
         return out;
     }
 
-    bool EncodeOggVorbis(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate, int quality,
-        std::vector<uint8_t>& out, std::string& error)
+bool EncodeOggVorbis(const std::vector<float>& samples, uint32_t channels, uint32_t sampleRate, int quality,
+    std::vector<uint8_t>& out, std::string& error)
+{
+    out.clear();
+    if (channels == 0 || channels > 255 || sampleRate == 0)
     {
-        out.clear();
-        if (channels == 0 || channels > 255 || sampleRate == 0)
-        {
-            error = "no audio to compress";
-            return false;
-        }
-        vorbis_info info;
-        vorbis_info_init(&info);
-        if (vorbis_encode_init_vbr(&info, long(channels), long(sampleRate), float(std::clamp(quality, 0, 10)) / 10.f) != 0)
-        {
-            vorbis_info_clear(&info);
-            error = "the Ogg Vorbis encoder doesn't take " + std::to_string(channels) + " channels at " + std::to_string(sampleRate) + " Hz";
-            return false;
-        }
-        vorbis_comment comment;
-        vorbis_comment_init(&comment);
-        vorbis_comment_add_tag(&comment, "ENCODER", "RayEngine");
-        vorbis_dsp_state dsp;
-        vorbis_block block;
-        vorbis_analysis_init(&dsp, &info);
-        vorbis_block_init(&dsp, &block);
-        ogg_stream_state stream;
-        ogg_stream_init(&stream, 0x52617945);   // (one stream: any serial number)
-        ogg_page page;
-        ogg_packet packet;
-        auto write = [&](const ogg_page& p) {
-            out.insert(out.end(), p.header, p.header + p.header_len);
-            out.insert(out.end(), p.body, p.body + p.body_len);
-        };
-        {
-            ogg_packet header, headerComment, headerCode;
-            vorbis_analysis_headerout(&dsp, &comment, &header, &headerComment, &headerCode);
-            ogg_stream_packetin(&stream, &header);
-            ogg_stream_packetin(&stream, &headerComment);
-            ogg_stream_packetin(&stream, &headerCode);
-            while (ogg_stream_flush(&stream, &page) != 0)
-                write(page);
-        }
-        const size_t frames = samples.size() / channels;
-        constexpr size_t kChunk = 4096;
-        bool ended = false;
-        for (size_t at = 0; !ended;)
-        {
-            const size_t count = std::min(kChunk, frames - at);
-            if (count == 0)
-                vorbis_analysis_wrote(&dsp, 0);   // (the end)
-            else
-            {
-                float** buffer = vorbis_analysis_buffer(&dsp, int(count));
-                for (size_t f = 0; f < count; ++f)
-                    for (uint32_t c = 0; c < channels; ++c)
-                        buffer[c][f] = samples[(at + f) * channels + c];
-                vorbis_analysis_wrote(&dsp, int(count));
-                at += count;
-            }
-            while (vorbis_analysis_blockout(&dsp, &block) == 1)
-            {
-                vorbis_analysis(&block, nullptr);
-                vorbis_bitrate_addblock(&block);
-                while (vorbis_bitrate_flushpacket(&dsp, &packet))
-                {
-                    ogg_stream_packetin(&stream, &packet);
-                    while (ogg_stream_pageout(&stream, &page) != 0)
-                    {
-                        write(page);
-                        if (ogg_page_eos(&page))
-                            ended = true;
-                    }
-                }
-            }
-            if (count == 0)
-                ended = true;
-        }
+        error = "no audio to compress";
+        return false;
+    }
+    vorbis_info info;
+    vorbis_info_init(&info);
+    if (vorbis_encode_init_vbr(&info, long(channels), long(sampleRate), float(std::clamp(quality, 0, 10)) / 10.f) != 0)
+    {
+        vorbis_info_clear(&info);
+        error = "the Ogg Vorbis encoder doesn't take " + std::to_string(channels) + " channels at " + std::to_string(sampleRate) + " Hz";
+        return false;
+    }
+    vorbis_comment comment;
+    vorbis_comment_init(&comment);
+    vorbis_comment_add_tag(&comment, "ENCODER", "RayEngine");
+    vorbis_dsp_state dsp;
+    vorbis_block block;
+    vorbis_analysis_init(&dsp, &info);
+    vorbis_block_init(&dsp, &block);
+    ogg_stream_state stream;
+    ogg_stream_init(&stream, 0x52617945);   // (one stream: any serial number)
+    ogg_page page;
+    ogg_packet packet;
+    auto write = [&](const ogg_page& p) {
+        out.insert(out.end(), p.header, p.header + p.header_len);
+        out.insert(out.end(), p.body, p.body + p.body_len);
+    };
+    {
+        ogg_packet header, headerComment, headerCode;
+        vorbis_analysis_headerout(&dsp, &comment, &header, &headerComment, &headerCode);
+        ogg_stream_packetin(&stream, &header);
+        ogg_stream_packetin(&stream, &headerComment);
+        ogg_stream_packetin(&stream, &headerCode);
         while (ogg_stream_flush(&stream, &page) != 0)
             write(page);
-        ogg_stream_clear(&stream);
-        vorbis_block_clear(&block);
-        vorbis_dsp_clear(&dsp);
-        vorbis_comment_clear(&comment);
-        vorbis_info_clear(&info);
-        return !out.empty();
     }
+    const size_t frames = samples.size() / channels;
+    constexpr size_t kChunk = 4096;
+    bool ended = false;
+    for (size_t at = 0; !ended;)
+    {
+        const size_t count = std::min(kChunk, frames - at);
+        if (count == 0)
+            vorbis_analysis_wrote(&dsp, 0);   // (the end)
+        else
+        {
+            float** buffer = vorbis_analysis_buffer(&dsp, int(count));
+            for (size_t f = 0; f < count; ++f)
+            {
+                size_t frameIndex = (at + f) * channels;
+                for (uint32_t c = 0; c < channels; ++c)
+                    buffer[c][f] = samples[frameIndex + c];
+            }
+            vorbis_analysis_wrote(&dsp, int(count));
+            at += count;
+        }
+        while (vorbis_analysis_blockout(&dsp, &block) == 1)
+        {
+            vorbis_analysis(&block, nullptr);
+            vorbis_bitrate_addblock(&block);
+            while (vorbis_bitrate_flushpacket(&dsp, &packet))
+            {
+                ogg_stream_packetin(&stream, &packet);
+                while (ogg_stream_pageout(&stream, &page) != 0)
+                {
+                    write(page);
+                    if (ogg_page_eos(&page))
+                        ended = true;
+                }
+            }
+        }
+        if (count == 0)
+            ended = true;
+    }
+    while (ogg_stream_flush(&stream, &page) != 0)
+        write(page);
+    ogg_stream_clear(&stream);
+    vorbis_block_clear(&block);
+    vorbis_dsp_clear(&dsp);
+    vorbis_comment_clear(&comment);
+    vorbis_info_clear(&info);
+    return !out.empty();
+}
 
     bool PrepareSoundFile(const std::filesystem::path& source, const SoundPrepare& prepare, const std::filesystem::path& prepared,
         std::string& error)
