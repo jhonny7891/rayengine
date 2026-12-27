@@ -27,33 +27,39 @@ namespace ray
     namespace
     {
         // Where a new project goes by default: beside the open one, else Documents (or home).
-        std::filesystem::path DefaultProjectLocation(const std::filesystem::path& current)
-        {
-            if (!current.empty())
-                return current.parent_path();
+std::filesystem::path DefaultProjectLocation(const std::filesystem::path& current)
+{
+    if (!current.empty())
+        return current.parent_path();
+    
 #ifdef _WIN32
-            if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile && *profile)
-                return std::filesystem::path(profile) / "Documents";
+    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile && *profile)
+        return std::filesystem::path(profile) / "Documents";
 #else
-            if (const char* home = std::getenv("HOME"); home && *home)
-                return home;
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home);
 #endif
-            return std::filesystem::current_path();
-        }
+    
+    return std::filesystem::current_path();
+}
 
         // A folder name Windows accepts.
-        bool ValidProjectName(const std::string& name, std::string& error)
-        {
-            if (name.empty() || name.find_first_not_of(' ') == std::string::npos)
-                error = "Give the project a name.";
-            else if (name.find_first_of("<>:\"/\\|?*") != std::string::npos)
-                error = "A project's name can't have any of < > : \" / \\ | ? *";
-            else if (name.back() == '.' || name.back() == ' ')
-                error = "A project's name can't end with a dot or a space.";
-            else
-                return true;
-            return false;
-        }
+bool ValidProjectName(const std::string& name, std::string& error)
+{
+    if (name.empty() || name.find_first_not_of(' ') == std::string::npos) {
+        error = "Give the project a name.";
+        return false;
+    }
+    if (name.find_first_of("<>:\"/\\|?*") != std::string::npos) {
+        error = "A project's name can't have any of < > : \" / \\ | ? *";
+        return false;
+    }
+    if (name.back() == '.' || name.back() == ' ') {
+        error = "A project's name can't end with a dot or a space.";
+        return false;
+    }
+    return true;
+}
 
         void CopyText(char* buffer, size_t size, const std::string& text)
         {
@@ -61,24 +67,27 @@ namespace ray
         }
     }
 
-    void Editor::DrawProjectMenuItems()
+void Editor::DrawProjectMenuItems()
+{
+    if (ImGui::MenuItem("New Project..."))
+        BeginNewProject();
+    if (ImGui::MenuItem("Open Project..."))
+        BeginOpenProject();
+    const std::filesystem::path& current = m_viewer.ProjectFolder();
+    if (m_recentProjects.List().empty())
+        return;
+    if (ImGui::BeginMenu("Open Recent", true))
     {
-        if (ImGui::MenuItem("New Project..."))
-            BeginNewProject();
-        if (ImGui::MenuItem("Open Project..."))
-            BeginOpenProject();
-        const std::filesystem::path current = m_viewer.ProjectFolder();
-        if (ImGui::BeginMenu("Open Recent", !m_recentProjects.List().empty()))
+        const std::filesystem::path currentNormalized = current.lexically_normal();
+        for (const std::filesystem::path& folder : m_recentProjects.List())
         {
-            for (const std::filesystem::path& folder : m_recentProjects.List())
-            {
-                const bool open = !current.empty() && folder.lexically_normal() == current.lexically_normal();
-                if (ImGui::MenuItem(ToUtf8(folder).c_str(), nullptr, open, !open))
-                    SwitchProject(folder, false);
-            }
-            ImGui::EndMenu();
+            const bool open = !current.empty() && folder.lexically_normal() == currentNormalized;
+            if (ImGui::MenuItem(ToUtf8(folder).c_str(), nullptr, open, !open))
+                SwitchProject(folder, false);
         }
+        ImGui::EndMenu();
     }
+}
 
     void Editor::BeginOpenProject()
     {
@@ -104,38 +113,38 @@ namespace ray
         m_openProjectDialog = true;
     }
 
-    bool Editor::SwitchProject(const std::filesystem::path& folder, bool create)
+bool Editor::SwitchProject(const std::filesystem::path& folder, bool create)
+{
+    std::error_code ec;
+    if (create)
     {
-        std::error_code ec;
-        if (create)
+        if (std::filesystem::exists(folder, ec) && !std::filesystem::is_empty(folder, ec))
         {
-            if (std::filesystem::exists(folder, ec) && !std::filesystem::is_empty(folder, ec))
-            {
-                m_projectDialogError = ToUtf8(folder) + " already has files in it: choose another name or place.";
-                return false;
-            }
+            m_projectDialogError = ToUtf8(folder) + " already has files in it: choose another name or place.";
+            return false;
         }
-        else
-        {
-            std::string error;
-            if (!Project::Open(folder, error))
-            {
-                m_projectDialogError = error;
-                log::error("Couldn't open the project: %s", error.c_str());
-                m_recentProjects.Remove(folder);   // (gone, or moved)
-                return false;
-            }
-            const std::filesystem::path current = m_viewer.ProjectFolder();
-            if (!current.empty() && std::filesystem::equivalent(folder, current, ec))
-                return true;   // already open
-        }
-        // Closes the window the usual way: the unsaved-changes prompt asks first, and Cancel keeps
-        // this project open (and forgets the switch).
-        m_launchOnExit = { create ? "--new-project" : "--project", ToUtf8(folder) };
-        log::info("Opening %s: the editor restarts on it.", ToUtf8(folder).c_str());
-        glfwSetWindowShouldClose(GetDeviceManager()->GetWindow(), GLFW_TRUE);
-        return true;
     }
+    else
+    {
+        std::string error;
+        if (!Project::Open(folder, error))
+        {
+            m_projectDialogError = error;
+            log::error("Couldn't open the project: %s", error.c_str());
+            m_recentProjects.Remove(folder);   // (gone, or moved)
+            return false;
+        }
+        const std::filesystem::path current = m_viewer.ProjectFolder();
+        if (!current.empty() && std::filesystem::equivalent(folder, current, ec))
+            return true;   // already open
+    }
+    // Closes the window the usual way: the unsaved-changes prompt asks first, and Cancel keeps
+    // this project open (and forgets the switch).
+    m_launchOnExit = { create ? "--new-project" : "--project", ToUtf8(folder) };
+    log::info("Opening %s: the editor restarts on it.", ToUtf8(folder).c_str());
+    glfwSetWindowShouldClose(GetDeviceManager()->GetWindow(), GLFW_TRUE);
+    return true;
+}
 
     void Editor::DrawProjectDialogs()
     {
@@ -216,52 +225,53 @@ namespace ray
         ImGui::EndPopup();
     }
 
-    void Editor::DrawStartScreen()
+void Editor::DrawStartScreen()
+{
+    // No project open (the engine started without one): what to do first, over the empty view.
+    if (!m_viewer.ProjectFolder().empty())
+        return;
+    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+        return;   // (a menu, or a dialog it opened, is in front)
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(460.f * m_scale, 0.f));
+    ImGui::SetNextWindowFocus();
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
+        | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin("RayEngine##start", nullptr, flags))
     {
-        // No project open (the engine started without one): what to do first, over the empty view.
-        if (!m_viewer.ProjectFolder().empty())
-            return;
-        if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
-            return;   // (a menu, or a dialog it opened, is in front)
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(460.f * m_scale, 0.f));
-        ImGui::SetNextWindowFocus();
-        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize
-            | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
-        if (ImGui::Begin("RayEngine##start", nullptr, flags))
+        ImGui::TextUnformatted("No project is open.");
+        ImGui::Spacing();
+        const ImVec2 button(200.f * m_scale, 0.f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kEditorAccent));
+        if (ImGui::Button("New Project...", button))
+            BeginNewProject();
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Open Project...", button))
+            BeginOpenProject();
+        if (!m_recentProjects.List().empty())
         {
-            ImGui::TextUnformatted("No project is open.");
             ImGui::Spacing();
-            const ImVec2 button(200.f * m_scale, 0.f);
-            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kEditorAccent));
-            if (ImGui::Button("New Project...", button))
-                BeginNewProject();
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            if (ImGui::Button("Open Project...", button))
-                BeginOpenProject();
-            if (!m_recentProjects.List().empty())
+            ImGui::Separator();
+            ImGui::TextDisabled("Recent");
+            for (const std::filesystem::path& folder : m_recentProjects.List())
             {
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::TextDisabled("Recent");
-                for (const std::filesystem::path& folder : m_recentProjects.List())
-                {
-                    const std::string name = ToUtf8(folder.filename());
-                    if (ImGui::Selectable((name + "##" + ToUtf8(folder)).c_str()))
-                        SwitchProject(folder, false);
-                    ImGui::SetItemTooltip("%s", ToUtf8(folder).c_str());
-                }
-            }
-            if (!m_projectDialogError.empty() && m_projectDialog == ProjectDialog::None)
-            {
-                ImGui::Spacing();
-                ImGui::PushTextWrapPos(0.f);
-                ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", m_projectDialogError.c_str());
-                ImGui::PopTextWrapPos();
+                const std::string name = ToUtf8(folder.filename());
+                const std::string folderStr = ToUtf8(folder);
+                if (ImGui::Selectable((name + "##" + folderStr).c_str()))
+                    SwitchProject(folder, false);
+                ImGui::SetItemTooltip("%s", folderStr.c_str());
             }
         }
-        ImGui::End();
+        if (!m_projectDialogError.empty() && m_projectDialog == ProjectDialog::None)
+        {
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", m_projectDialogError.c_str());
+            ImGui::PopTextWrapPos();
+        }
     }
+    ImGui::End();
+}
 }
