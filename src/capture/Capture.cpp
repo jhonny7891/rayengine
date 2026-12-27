@@ -24,29 +24,29 @@ namespace ray
         constexpr uint32_t kTargetWarmup = 32;
     }
 
-    bool CaptureInputsFrame(Viewer& viewer, const Options& options, uint32_t frameIndex)
-    {
-        if (options.capturePath.empty() || frameIndex < options.captureSkip)
-            return true;
-        const std::filesystem::path folder(options.capturePath);
-        std::error_code error;
-        std::filesystem::create_directories(folder, error);
-        CaptureFrame frame;
-        frame.kind = "inputs";
-        frame.frame = frameIndex - options.captureSkip;
-        if (!viewer.CaptureFrameImages(frame))
-        {
-            log::error("Capture: couldn't read frame %u's images back", frame.frame);
-            return false;
-        }
-        const std::filesystem::path path = folder / CaptureFileName("inputs", frame.frame);
-        if (!WriteCaptureFile(path, frame, int(options.captureLevel)))
-        {
-            log::error("Capture: couldn't write %s", path.string().c_str());
-            return false;
-        }
+bool CaptureInputsFrame(Viewer& viewer, const Options& options, uint32_t frameIndex)
+{
+    if (options.capturePath.empty() || frameIndex < options.captureSkip)
         return true;
+    const std::filesystem::path folder(options.capturePath);
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    CaptureFrame frame;
+    frame.kind = "inputs";
+    frame.frame = frameIndex - options.captureSkip;
+    if (!viewer.CaptureFrameImages(frame))
+    {
+        log::error("Capture: couldn't read frame %u's images back", frame.frame);
+        return false;
     }
+    const std::filesystem::path path = folder / CaptureFileName("inputs", frame.frame);
+    if (!WriteCaptureFile(path, frame, int(options.captureLevel)))
+    {
+        log::error("Capture: couldn't write %s", path.string().c_str());
+        return false;
+    }
+    return true;
+}
 
     bool RunCaptureTargets(Viewer& viewer, const Options& options)
     {
