@@ -15,18 +15,20 @@ namespace ray
         const char* const kFogQualities[] = { "Low", "Medium", "High", "Ultra" };
         const char* const kTextureQualities[] = { "Full", "Half", "Quarter" };
 
-        template <size_t N> bool Named(const Json::Value& value, const char* const (&names)[N], uint32_t& out)
+template <size_t N> bool Named(const Json::Value& value, const char* const (&names)[N], uint32_t& out)
+{
+    if (!value.isString())
+        return false;
+    
+    const std::string strValue = value.asString();
+    for (uint32_t i = 0; i < N; ++i)
+        if (strValue == names[i])
         {
-            if (!value.isString())
-                return false;
-            for (uint32_t i = 0; i < N; ++i)
-                if (value.asString() == names[i])
-                {
-                    out = i;
-                    return true;
-                }
-            return false;
+            out = i;
+            return true;
         }
+    return false;
+}
     }
 
     GameGraphics PhotoGraphics(const GameGraphics& now)
@@ -70,25 +72,36 @@ namespace ray
         return json;
     }
 
-    void GraphicsFromJson(const Json::Value& json, GameGraphics& settings)
-    {
-        if (!json.isObject())
-            return;
-        if (json["display"].isString())
-            settings.display = json["display"].asString() == "Windowed" ? GameGraphics::Display::Windowed : GameGraphics::Display::Fullscreen;
-        if (json["vsync"].isBool())
-            settings.vsync = json["vsync"].asBool();
-        Named(json["resolution"], kResolutions, settings.resolution);
-        if (json["resolutionScale"].isIntegral())
-            settings.resolutionScale = uint32_t(std::clamp(json["resolutionScale"].asInt(), 50, 100));
-        if (json["bounces"].isIntegral())
-            settings.bounces = uint32_t(std::clamp(json["bounces"].asInt(), 0, 4));
-        if (json["lightPicking"].isIntegral())
-            settings.lightPicking = ClampedLightSamples(uint32_t(std::max(json["lightPicking"].asInt(), 0)));
-        Named(json["fogQuality"], kFogQualities, settings.fogQuality);
-        Named(json["textureQuality"], kTextureQualities, settings.textureQuality);
-        // (A "smokeDetail" from before 2026-11-02 is left: the smoke is always at its finest now.)
-    }
+void GraphicsFromJson(const Json::Value& json, GameGraphics& settings)
+{
+    if (!json.isObject())
+        return;
+
+    const Json::Value& displayJson = json["display"];
+    const Json::Value& resolutionJson = json["resolution"];
+
+    if (displayJson.isString())
+        settings.display = displayJson.asString() == "Windowed" ? GameGraphics::Display::Windowed : GameGraphics::Display::Fullscreen;
+
+    if (json["vsync"].isBool())
+        settings.vsync = json["vsync"].asBool();
+
+    Named(resolutionJson, kResolutions, settings.resolution);
+
+    if (json["resolutionScale"].isIntegral())
+        settings.resolutionScale = uint32_t(std::clamp(json["resolutionScale"].asInt(), 50, 100));
+
+    if (json["bounces"].isIntegral())
+        settings.bounces = uint32_t(std::clamp(json["bounces"].asInt(), 0, 4));
+
+    if (json["lightPicking"].isIntegral())
+        settings.lightPicking = ClampedLightSamples(uint32_t(std::max(json["lightPicking"].asInt(), 0)));
+
+    Named(json["fogQuality"], kFogQualities, settings.fogQuality);
+    Named(json["textureQuality"], kTextureQualities, settings.textureQuality);
+
+    // (A "smokeDetail" from before 2026-11-02 is left: the smoke is always at its finest now.)
+}
 
     std::string FormatGraphicsFile(const GameGraphics& settings)
     {
