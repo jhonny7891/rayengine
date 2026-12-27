@@ -61,127 +61,134 @@ namespace ray
     // ---- Hierarchy ------------------------------------------------------------------------------
 
     // Something of its prefab this instance (or part) changes: the blue bar on its row.
-    static bool ChangesItsPrefab(flecs::entity entity)
-    {
-        const flecs::entity owner = SceneDocument::OwnerOf(entity);
-        const InstanceDetails* details = owner.try_get<InstanceDetails>();
-        if (!details)
-            return false;
-        if (!SceneDocument::IsPart(entity))
-            return !details->overrides.empty() || !details->added.empty() || !details->removed.empty();
-        const std::string key = SceneDocument::PartKey(entity);
-        if (details->overrides.count(key) || !SceneDocument::AddedComponents(entity).empty())
-            return true;
-        const flecs::entity node = entity.target(flecs::IsA);
-        if (const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr)
-            for (const auto& [type, id] : info->componentIds)
-                if (details->overrides.count(JoinAddress(info->boundary, id)) || SceneDocument::IsRemoved(entity, id))
-                    return true;
+static bool ChangesItsPrefab(flecs::entity entity)
+{
+    const flecs::entity owner = SceneDocument::OwnerOf(entity);
+    const InstanceDetails* details = owner.try_get<InstanceDetails>();
+    if (!details)
         return false;
-    }
+    if (!SceneDocument::IsPart(entity))
+        return !details->overrides.empty() || !details->added.empty() || !details->removed.empty();
 
-    void Editor::RebuildHierarchyEntries()
-    {
-        // At 100,000 instances this takes a few tens of milliseconds, and happens only when
-        // instances come, go or move in the tree, or a prefab changes; only the rows on screen are
-        // drawn, and parts are listed only under open rows.
-        m_entries.clear();
-        m_hungOn.clear();
-        const SceneDocument& document = m_scene->Document();
-        const std::vector<flecs::entity> lines = document.InstancesInOrder();
-        m_entries.reserve(lines.size());
-        for (flecs::entity instance : lines)
-        {
-            const InstanceInfo& info = instance.get<InstanceInfo>();
-            HierarchyEntry entry;
-            entry.id = info.id;
-            const std::string name = SceneDocument::NameOf(instance);   // its own, or the prefab's
-            entry.name = !name.empty() ? name : "(unnamed)";
-            entry.groupKey = info.prefab.ToString();
-            entry.builtinGroup = info.prefab == BuiltinPrefabGuid(kGroupPrefab);
-            // (A Group is nothing but what's put on it: its components and name are its own, not
-            // changes to a prefab, so no blue bar: 2026-10-18.)
-            entry.overridden = !entry.builtinGroup && ChangesItsPrefab(instance);
-            entry.inactive = !SceneWorld::ActiveInHierarchy(instance);
-            entry.parent = document.ParentAddress(instance);
-            if (!entry.parent.empty())
-            {
-                m_hungOn.insert(entry.parent);
-                // Unity's "+": hung under a prefab instance by the scene; a Group's content isn't marked.
-                const flecs::entity parent = document.Find(entry.parent);
-                const flecs::entity owner = parent ? SceneDocument::OwnerOf(parent) : flecs::entity();
-                entry.added = !owner || owner.get<InstanceInfo>().prefab != BuiltinPrefabGuid(kGroupPrefab) || parent != owner;
-            }
-            entry.hasChildren = instance.has<Parts>();   // any part means one directly under it
-            if (const flecs::entity prefab = instance.target(flecs::IsA))
-            {
-                entry.groupLabel = BuiltinDisplayName(document.PrefabName(info.prefab));
-                // Its icon (2026-11-18): its first component's; a prefab's own, then what the
-                // instance adds (an Empty has only those). Group or Marker is settled below, with its children.
-                std::vector<std::string> types;
-                if (const PrefabInfo* own = prefab.try_get<PrefabInfo>(); own && !entry.builtinGroup)
-                    for (const std::string& id : own->componentOrder)
-                        if (!SceneDocument::IsRemoved(instance, id))
-                            types.push_back(ComponentData{ id }.Type());
-                for (const std::string& id : SceneDocument::AddedComponentOrder(SceneDocument::AddedComponents(instance)))
-                    types.push_back(ComponentData{ id }.Type());
-                entry.icon = ObjectIcon(types, !entry.builtinGroup, false);
-            }
-            else
-            {
-                const InstanceDetails* details = instance.try_get<InstanceDetails>();
-                entry.groupLabel = "Missing prefab " + (details && !details->prefabPath.empty() ? details->prefabPath : entry.groupKey);
-                entry.missing = true;
-            }
-            m_entries.push_back(std::move(entry));
-        }
-        for (HierarchyEntry& entry : m_entries)
-        {
-            entry.hasChildren = entry.hasChildren || m_hungOn.count(entry.id) != 0;
-            if (entry.icon == Icon::Marker && entry.hasChildren)
-                entry.icon = Icon::Group;   // (an Empty with nothing on it: grouping what's under it)
-        }
-        m_entriesVersion = document.StructureVersion();
-        m_entriesWorldVersion = m_scene->World().StructureVersion();
-        m_hierarchyDirty = true;
-    }
+    const std::string& key = SceneDocument::PartKey(entity);
+    if (details->overrides.count(key) || !SceneDocument::AddedComponents(entity).empty())
+        return true;
 
-    std::vector<HierarchyEntry> Editor::HierarchyPartEntries(const std::string& address)
-    {
-        std::vector<HierarchyEntry> parts;
-        const SceneDocument& document = m_scene->Document();
-        const flecs::entity entity = document.Find(address);
-        if (!entity)
-            return parts;
-        for (flecs::entity part : document.ChildParts(entity))
-        {
-            HierarchyEntry entry;
-            entry.id = document.AddressOf(part);
-            const std::string name = SceneDocument::NameOf(part);
-            entry.name = !name.empty() ? name : "(unnamed)";
-            entry.overridden = ChangesItsPrefab(part);
-            entry.inactive = !SceneWorld::ActiveInHierarchy(part);
-            entry.part = true;
-            entry.hasChildren = !document.ChildParts(part).empty() || m_hungOn.count(entry.id) != 0;
-            parts.push_back(std::move(entry));
+    const flecs::entity node = entity.target(flecs::IsA);
+    if (const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr) {
+        const auto& boundary = info->boundary;
+        for (const auto& [type, id] : info->componentIds) {
+            if (details->overrides.count(JoinAddress(boundary, id)) || SceneDocument::IsRemoved(entity, id))
+                return true;
         }
+    }
+    return false;
+}
+
+void Editor::RebuildHierarchyEntries()
+{
+    // At 100,000 instances this takes a few tens of milliseconds, and happens only when
+    // instances come, go or move in the tree, or a prefab changes; only the rows on screen are
+    // drawn, and parts are listed only under open rows.
+    m_entries.clear();
+    m_hungOn.clear();
+    const SceneDocument& document = m_scene->Document();
+    const std::vector<flecs::entity> lines = document.InstancesInOrder();
+    m_entries.reserve(lines.size());
+    for (flecs::entity instance : lines)
+    {
+        const InstanceInfo& info = instance.get<InstanceInfo>();
+        HierarchyEntry entry;
+        entry.id = info.id;
+        const std::string& name = SceneDocument::NameOf(instance);   // its own, or the prefab's
+        entry.name = !name.empty() ? name : "(unnamed)";
+        entry.groupKey = info.prefab.ToString();
+        entry.builtinGroup = info.prefab == BuiltinPrefabGuid(kGroupPrefab);
+        // (A Group is nothing but what's put on it: its components and name are its own, not
+        // changes to a prefab, so no blue bar: 2026-10-18.)
+        entry.overridden = !entry.builtinGroup && ChangesItsPrefab(instance);
+        entry.inactive = !SceneWorld::ActiveInHierarchy(instance);
+        entry.parent = document.ParentAddress(instance);
+        if (!entry.parent.empty())
+        {
+            m_hungOn.insert(entry.parent);
+            // Unity's "+": hung under a prefab instance by the scene; a Group's content isn't marked.
+            const flecs::entity parent = document.Find(entry.parent);
+            const flecs::entity owner = parent ? SceneDocument::OwnerOf(parent) : flecs::entity();
+            entry.added = !owner || owner.get<InstanceInfo>().prefab != BuiltinPrefabGuid(kGroupPrefab) || parent != owner;
+        }
+        entry.hasChildren = instance.has<Parts>();   // any part means one directly under it
+        if (const flecs::entity prefab = instance.target(flecs::IsA))
+        {
+            entry.groupLabel = BuiltinDisplayName(document.PrefabName(info.prefab));
+            // Its icon (2026-11-18): its first component's; a prefab's own, then what the
+            // instance adds (an Empty has only those). Group or Marker is settled below, with its children.
+            std::vector<std::string> types;
+            if (const PrefabInfo* own = prefab.try_get<PrefabInfo>(); own && !entry.builtinGroup)
+                for (const std::string& id : own->componentOrder)
+                    if (!SceneDocument::IsRemoved(instance, id))
+                        types.push_back(ComponentData{ id }.Type());
+            for (const std::string& id : SceneDocument::AddedComponentOrder(SceneDocument::AddedComponents(instance)))
+                types.push_back(ComponentData{ id }.Type());
+            entry.icon = ObjectIcon(types, !entry.builtinGroup, false);
+        }
+        else
+        {
+            const InstanceDetails* details = instance.try_get<InstanceDetails>();
+            entry.groupLabel = "Missing prefab " + (details && !details->prefabPath.empty() ? details->prefabPath : entry.groupKey);
+            entry.missing = true;
+        }
+        m_entries.push_back(std::move(entry));
+    }
+    for (HierarchyEntry& entry : m_entries)
+    {
+        entry.hasChildren = entry.hasChildren || m_hungOn.count(entry.id) != 0;
+        if (entry.icon == Icon::Marker && entry.hasChildren)
+            entry.icon = Icon::Group;   // (an Empty with nothing on it: grouping what's under it)
+    }
+    m_entriesVersion = document.StructureVersion();
+    m_entriesWorldVersion = m_scene->World().StructureVersion();
+    m_hierarchyDirty = true;
+}
+
+std::vector<HierarchyEntry> Editor::HierarchyPartEntries(const std::string& address)
+{
+    std::vector<HierarchyEntry> parts;
+    const SceneDocument& document = m_scene->Document();
+    const flecs::entity entity = document.Find(address);
+    if (!entity)
         return parts;
-    }
-
-    void Editor::RevealInHierarchy(const std::string& address)
+    for (flecs::entity part : document.ChildParts(entity))
     {
-        // Every row above it opens (its group too, when grouped by prefab).
-        const SceneDocument& document = m_scene->Document();
-        const flecs::entity entity = document.Find(address);
-        if (!entity)
-            return;
-        const flecs::entity owner = SceneDocument::OwnerOf(entity);
-        if (m_collapsedGroups.erase(owner.get<InstanceInfo>().prefab.ToString()))
-            m_hierarchyDirty = true;
-        for (flecs::entity parent = SceneWorld::ParentOf(entity); parent; parent = SceneWorld::ParentOf(parent))
-            if (m_expanded.insert(document.AddressOf(parent)).second)
-                m_hierarchyDirty = true;
+        HierarchyEntry entry;
+        entry.id = document.AddressOf(part);
+        const std::string name = SceneDocument::NameOf(part);
+        entry.name = !name.empty() ? name : "(unnamed)";
+        entry.overridden = ChangesItsPrefab(part);
+        entry.inactive = !SceneWorld::ActiveInHierarchy(part);
+        entry.part = true;
+        const bool hasChildren = !document.ChildParts(part).empty() || m_hungOn.count(entry.id) != 0;
+        entry.hasChildren = hasChildren;
+        parts.push_back(std::move(entry));
     }
+    return parts;
+}
+
+void Editor::RevealInHierarchy(const std::string& address)
+{
+    // Every row above it opens (its group too, when grouped by prefab).
+    const SceneDocument& document = m_scene->Document();
+    const flecs::entity entity = document.Find(address);
+    if (!entity)
+        return;
+    const flecs::entity owner = SceneDocument::OwnerOf(entity);
+    if (m_collapsedGroups.erase(owner.get<InstanceInfo>().prefab.ToString()))
+        m_hierarchyDirty = true;
+    const auto parentAddress = document.AddressOf(entity);
+    for (flecs::entity parent = SceneWorld::ParentOf(entity); parent; parent = SceneWorld::ParentOf(parent))
+        if (m_expanded.insert(parentAddress).second)
+            m_hierarchyDirty = true;
+}
 
     void Editor::PingInHierarchy(const std::string& address)
     {
@@ -191,51 +198,51 @@ namespace ray
         m_hierarchyPingScroll = true;
     }
 
-    void Editor::DrawHierarchy()
+void Editor::DrawHierarchy()
+{
+    const bool visible = ImGui::Begin("Hierarchy", nullptr, kPanelFlags);
+    KeepReachable();
+    if (!visible)
     {
-        const bool visible = ImGui::Begin("Hierarchy", nullptr, kPanelFlags);
-        KeepReachable();
-        if (!visible)
-        {
-            ImGui::End();
-            return;
-        }
-        // While an import has drafts, the Import Assistant sits at the bottom (2026-11-22: "Can the
-        // assistant actually just go into the hiearchy at the bottom directly rather than being its own tab
-        // too? ... so you cant get confused"); the Hierarchy above it is the ordinary one ("the hierarchy
-        // should look and act identical. no special rules").
-        if (m_import)
-        {
-            const float available = ImGui::GetContentRegionAvail().y;
-            const float folded = ImGui::GetFrameHeightWithSpacing() * 2.f + ImGui::GetStyle().ItemSpacing.y;
-            float& footer = m_import->footerHeight;
-            if (footer <= 0.f)
-                footer = available * 0.55f;
-            footer = m_import->footerFolded ? folded : std::clamp(footer, folded * 2.f, std::max(folded * 2.f, available - 80.f * m_scale));
-            if (ImGui::BeginChild("tree", ImVec2(0.f, available - footer - 6.f * m_scale)))
-                DrawHierarchyContents();
-            ImGui::EndChild();
-            // The divider: drag it, double-click to fold the Assistant to a line or open it again.
-            ImGui::InvisibleButton("divider", ImVec2(-FLT_MIN, 6.f * m_scale));
-            const bool over = ImGui::IsItemHovered() || ImGui::IsItemActive();
-            if (over)
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-            if (ImGui::IsItemActive() && !m_import->footerFolded)
-                footer -= ImGui::GetIO().MouseDelta.y;
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                m_import->footerFolded = !m_import->footerFolded;
-            ImGui::SetItemTooltip("Drag to make the Import Assistant bigger or smaller; double-click to fold it to a line.");
-            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, (a.y + b.y) * 0.5f), ImVec2(b.x, (a.y + b.y) * 0.5f),
-                over ? kEditorAccent : ImGui::GetColorU32(ImGuiCol_Separator), over ? 2.f : 1.f);
-            if (ImGui::BeginChild("import"))
-                DrawImportFooter();
-            ImGui::EndChild();
-        }
-        else
-            DrawHierarchyContents();
         ImGui::End();
+        return;
     }
+    // While an import has drafts, the Import Assistant sits at the bottom (2026-11-22: "Can the
+    // assistant actually just go into the hiearchy at the bottom directly rather than being its own tab
+    // too? ... so you cant get confused"); the Hierarchy above it is the ordinary one ("the hierarchy
+    // should look and act identical. no special rules").
+    if (m_import)
+    {
+        const float available = ImGui::GetContentRegionAvail().y;
+        const float folded = ImGui::GetFrameHeightWithSpacing() * 2.f + ImGui::GetStyle().ItemSpacing.y;
+        float& footer = m_import->footerHeight;
+        if (footer <= 0.f)
+            footer = available * 0.55f;
+        footer = m_import->footerFolded ? folded : std::clamp(footer, folded * 2.f, std::max(folded * 2.f, available - 80.f * m_scale));
+        if (ImGui::BeginChild("tree", ImVec2(0.f, available - footer - 6.f * m_scale)))
+            DrawHierarchyContents();
+        ImGui::EndChild();
+        // The divider: drag it, double-click to fold the Assistant to a line or open it again.
+        ImGui::InvisibleButton("divider", ImVec2(-FLT_MIN, 6.f * m_scale));
+        const bool over = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (over)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if (ImGui::IsItemActive() && !m_import->footerFolded)
+            footer -= ImGui::GetIO().MouseDelta.y;
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            m_import->footerFolded = !m_import->footerFolded;
+        ImGui::SetItemTooltip("Drag to make the Import Assistant bigger or smaller; double-click to fold it to a line.");
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x, (a.y + b.y) * 0.5f), ImVec2(b.x, (a.y + b.y) * 0.5f),
+            over ? kEditorAccent : ImGui::GetColorU32(ImGuiCol_Separator), over ? 2.f : 1.f);
+        if (ImGui::BeginChild("import"))
+            DrawImportFooter();
+        ImGui::EndChild();
+    }
+    else
+        DrawHierarchyContents();
+    ImGui::End();
+}
 
     void Editor::DrawHierarchyContents()
     {
@@ -604,125 +611,127 @@ namespace ray
         ImGui::PopID();
     }
 
-    void Editor::HierarchyRowDrop(const HierarchyEntry& entry)
+void Editor::HierarchyRowDrop(const HierarchyEntry& entry)
+{
+    if (!ImGui::BeginDragDropTarget())
+        return;
+    // Where on the row: its top or bottom quarter puts them before or after it (as its
+    // siblings); the middle hangs them under it. Parts of a prefab and the grouped view take
+    // only "under".
+    const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+    const float y = ImGui::GetMousePos().y, h = max.y - min.y;
+    const bool edgesOk = !entry.part && !m_prefs.groupByPrefab && m_appliedFilter.empty();
+    const int zone = !edgesOk ? 0 : y < min.y + h * 0.25f ? -1 : y > max.y - h * 0.25f ? 1 : 0;
+    const ImGuiDragDropFlags flags = ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
+    // The import's preview: nothing goes inside a draft (a prefab, or a material's sphere): it would become
+    // part of that prefab (2026-11-22: "do not allow dragging and dropping prefabs or materials into
+    // each other in the hierarchy"). Before and after it, as its sibling, is fine.
+    if (zone == 0 && IsImportDraftLine(entry.id))
     {
-        if (!ImGui::BeginDragDropTarget())
-            return;
-        // Where on the row: its top or bottom quarter puts them before or after it (as its
-        // siblings); the middle hangs them under it. Parts of a prefab and the grouped view take
-        // only "under".
-        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-        const float y = ImGui::GetMousePos().y, h = max.y - min.y;
-        const bool edgesOk = !entry.part && !m_prefs.groupByPrefab && m_appliedFilter.empty();
-        const int zone = !edgesOk ? 0 : y < min.y + h * 0.25f ? -1 : y > max.y - h * 0.25f ? 1 : 0;
-        const ImGuiDragDropFlags flags = ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
-        // The import's preview: nothing goes inside a draft (a prefab, or a material's sphere): it would become
-        // part of that prefab (2026-11-22: "do not allow dragging and dropping prefabs or materials into
-        // each other in the hierarchy"). Before and after it, as its sibling, is fine.
-        if (zone == 0 && IsImportDraftLine(entry.id))
+        if (ImGui::GetDragDropPayload())
+            ImGui::SetTooltip("Nothing goes inside an import's draft (it would become part of that prefab).");
+        ImGui::EndDragDropTarget();
+        return;
+    }
+    auto highlight = [&]() {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        if (zone == 0)
+            draw->AddRect(min, max, kEditorAccent, 2.f * m_scale, 1.5f * m_scale);
+        else
         {
-            if (ImGui::GetDragDropPayload())
-                ImGui::SetTooltip("Nothing goes inside an import's draft (it would become part of that prefab).");
-            ImGui::EndDragDropTarget();
-            return;
+            const float at = zone < 0 ? min.y : max.y;
+            draw->AddLine(ImVec2(min.x, at), ImVec2(max.x, at), kEditorAccent, 2.f * m_scale);
         }
-        auto highlight = [&]() {
-            ImDrawList* draw = ImGui::GetWindowDrawList();
+    };
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kInstancePayload, flags))
+    {
+        highlight();
+        if (payload->IsDelivery())
+        {
+            const std::string dragged(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+            std::vector<std::string> moving = { dragged };
+            if (m_scene->IsSelected(dragged))
+                moving = m_scene->Selection();
             if (zone == 0)
-                draw->AddRect(min, max, kEditorAccent, 2.f * m_scale, 1.5f * m_scale);
+                MoveInstances(std::move(moving), entry.id);
             else
-            {
-                const float at = zone < 0 ? min.y : max.y;
-                draw->AddLine(ImVec2(min.x, at), ImVec2(max.x, at), kEditorAccent, 2.f * m_scale);
-            }
-        };
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kInstancePayload, flags))
-        {
-            highlight();
-            if (payload->IsDelivery())
-            {
-                const std::string dragged(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-                std::vector<std::string> moving = { dragged };
-                if (m_scene->IsSelected(dragged))
-                    moving = m_scene->Selection();
-                if (zone == 0)
-                    MoveInstances(std::move(moving), entry.id);
-                else
-                    MoveInstances(std::move(moving), entry.parent, entry.id, zone > 0);
-            }
-        }
-        // A prefab from the Explorer dropped on a row: placed under it, at its pivot.
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload, flags))
-        {
-            ImGui::GetWindowDrawList()->AddRect(min, max, kEditorAccent, 2.f * m_scale, 1.5f * m_scale);
-            if (payload->IsDelivery())
-            {
-                const std::string path(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-                const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(path) : nullptr;
-                if (record && record->type == AssetType::Prefab)
-                    PlacePrefabUnder(record->guid, entry.id);
-                else
-                    DropAsset(path);   // the usual explanation for anything else
-                ImGui::SetWindowFocus();   // (the Hierarchy takes the keys: Delete deletes what was placed)
-            }
+                MoveInstances(std::move(moving), entry.parent, entry.id, zone > 0);
         }
         ImGui::EndDragDropTarget();
+        return;
     }
-
-    void Editor::HierarchyRowMenu(const HierarchyEntry& entry, bool selected)
+    // A prefab from the Explorer dropped on a row: placed under it, at its pivot.
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload, flags))
     {
-        (void)selected;
-        if (!ImGui::BeginPopup("instance"))
-            return;
-        if (ImGui::MenuItem("Copy", RAY_CTRL "+C", false, !entry.part))
-            CopySelection();
-        if (ImGui::MenuItem("Paste", RAY_CTRL "+V", false, !m_instanceClipboard.empty()))
-            PasteInstances();
-        if (ImGui::MenuItem("Duplicate", RAY_CTRL "+D", false, !entry.part))
-            DuplicateSelection();
-        if (ImGui::MenuItem("Rename", "F2", false, !IsPrefabRoot(entry.id)))
-            StartRenameInstance(entry.id);
-        if (ImGui::MenuItem("Delete", RAY_DELETE_KEY, false, !entry.part))
-            DeleteSelection();
-        ImGui::Separator();
-        // Open Prefab (Unity's "Open"): the instance's prefab, or the nested prefab this part is.
-        Guid openable;
-        if (const flecs::entity entity = m_scene->Document().Find(entry.id); entity && !IsPrefabRoot(entry.id))
+        ImGui::GetWindowDrawList()->AddRect(min, max, kEditorAccent, 2.f * m_scale, 1.5f * m_scale);
+        if (payload->IsDelivery())
         {
-            if (SceneDocument::IsPart(entity))
-            {
-                if (const PrefabInfo* info = entity.target(flecs::IsA) ? entity.target(flecs::IsA).try_get<PrefabInfo>() : nullptr)
-                    openable = info->nestedPrefab;
-            }
+            const std::string path(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+            const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(path) : nullptr;
+            if (record && record->type == AssetType::Prefab)
+                PlacePrefabUnder(record->guid, entry.id);
             else
-                openable = entity.get<InstanceInfo>().prefab;
+                DropAsset(path);   // the usual explanation for anything else
+            ImGui::SetWindowFocus();   // (the Hierarchy takes the keys: Delete deletes what was placed)
         }
-        if (!openable.IsNull() && BuiltinPrefabName(openable).empty() && ImGui::MenuItem("Open Prefab"))
-            OpenPrefab(openable);
-        // A prefab instance's own (not a part's): its changes made the prefab's, dropped, or unpacked.
-        if (const flecs::entity entity = m_scene->Document().Find(entry.id); entity && !SceneDocument::IsPart(entity)
-            && !IsPrefabRoot(entry.id) && entity.has<InstanceInfo>() && BuiltinPrefabName(entity.get<InstanceInfo>().prefab).empty()
-            && !entity.has<PrefabMissing>())
-        {
-            const bool changed = !m_scene->Document().GetEdits(entity).Empty();
-            if (ImGui::MenuItem("Apply Overrides to Prefab", nullptr, false, changed || !m_scene->Document().Descendants(entity).empty()))
-                ApplyPrefabOverrides(entry.id);
-            ImGui::SetItemTooltip("Make this instance's changes (and what's placed inside it) its prefab's, for every instance of it "
-                                  "in every scene. Its place and name stay its own.");
-            if (ImGui::MenuItem("Revert All Overrides", nullptr, false, changed))
-                RevertPrefabOverrides(entry.id);
-            if (ImGui::MenuItem("Unpack Prefab"))
-                UnpackPrefab(entry.id);
-            ImGui::SetItemTooltip("Turn this instance into plain objects (an Empty with its components, its objects under it) that "
-                                  "no longer follow the prefab. Prefabs inside it stay prefabs.");
-        }
-        if (ImGui::BeginMenu("Create"))
-        {
-            DrawCreateItems();
-            ImGui::EndMenu();
-        }
-        ImGui::EndPopup();
     }
+    ImGui::EndDragDropTarget();
+}
+
+void Editor::HierarchyRowMenu(const HierarchyEntry& entry, bool selected)
+{
+    (void)selected;
+    if (!ImGui::BeginPopup("instance"))
+        return;
+    if (ImGui::MenuItem("Copy", RAY_CTRL "+C", false, !entry.part))
+        CopySelection();
+    if (ImGui::MenuItem("Paste", RAY_CTRL "+V", false, !m_instanceClipboard.empty()))
+        PasteInstances();
+    if (ImGui::MenuItem("Duplicate", RAY_CTRL "+D", false, !entry.part))
+        DuplicateSelection();
+    if (ImGui::MenuItem("Rename", "F2", false, !IsPrefabRoot(entry.id)))
+        StartRenameInstance(entry.id);
+    if (ImGui::MenuItem("Delete", RAY_DELETE_KEY, false, !entry.part))
+        DeleteSelection();
+    ImGui::Separator();
+    // Open Prefab (Unity's "Open"): the instance's prefab, or the nested prefab this part is.
+    Guid openable;
+    const auto& entity = m_scene->Document().Find(entry.id);
+    if (!entity || IsPrefabRoot(entry.id)) {
+        ImGui::EndPopup();
+        return;
+    }
+    if (SceneDocument::IsPart(entity)) {
+        if (const PrefabInfo* info = entity.target(flecs::IsA) ? entity.target(flecs::IsA).try_get<PrefabInfo>() : nullptr)
+            openable = info->nestedPrefab;
+    } else {
+        openable = entity.get<InstanceInfo>().prefab;
+    }
+    if (!openable.IsNull() && BuiltinPrefabName(openable).empty() && ImGui::MenuItem("Open Prefab"))
+        OpenPrefab(openable);
+    // A prefab instance's own (not a part's): its changes made the prefab's, dropped, or unpacked.
+    if (!entity.has<InstanceInfo>() || IsPrefabRoot(entry.id) || entity.has<PrefabMissing>()) {
+        ImGui::EndPopup();
+        return;
+    }
+    const bool changed = !m_scene->Document().GetEdits(entity).Empty();
+    if (ImGui::MenuItem("Apply Overrides to Prefab", nullptr, false, changed || !m_scene->Document().Descendants(entity).empty()))
+        ApplyPrefabOverrides(entry.id);
+    ImGui::SetItemTooltip("Make this instance's changes (and what's placed inside it) its prefab's, for every instance of it "
+                          "in every scene. Its place and name stay its own.");
+    if (ImGui::MenuItem("Revert All Overrides", nullptr, false, changed))
+        RevertPrefabOverrides(entry.id);
+    if (ImGui::MenuItem("Unpack Prefab"))
+        UnpackPrefab(entry.id);
+    ImGui::SetItemTooltip("Turn this instance into plain objects (an Empty with its components, its objects under it) that "
+                          "no longer follow the prefab. Prefabs inside it stay prefabs.");
+    if (ImGui::BeginMenu("Create"))
+    {
+        DrawCreateItems();
+        ImGui::EndMenu();
+    }
+    ImGui::EndPopup();
+}
 
     void Editor::StartRenameInstance(const std::string& address)
     {
@@ -736,30 +745,34 @@ namespace ray
         m_scrollHierarchyToActive = true;
     }
 
-    void Editor::CreateEmptyGroup()
+void Editor::CreateEmptyGroup()
+{
+    // As Unity's Create Empty: at the world's origin, at the top level, selected, its name ready
+    // to type. "Empty", numbered when taken (the built-in Group prefab, shown as Empty).
+    if (!m_scene)
+        return;
+
+    // In prefab mode: inside the prefab (an empty child once baked).
+    if (InPrefabMode())
+        return;
+
+    auto command = std::make_unique<PlaceInstanceCommand>(BuiltinPrefabGuid(kGroupPrefab), SceneDocument::Placement{},
+        "Create Empty", InPrefabMode() ? m_prefabStage->PreviewId() : "", UniqueInstanceName(m_scene->Document(), kGroupDisplayName));
+    const PlaceInstanceCommand& placed = *command;
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    if (m_history.UndoCount() > before)
     {
-        // As Unity's Create Empty: at the world's origin, at the top level, selected, its name ready
-        // to type. "Empty", numbered when taken (the built-in Group prefab, shown as Empty).
-        if (!m_scene)
-            return;
-        // In prefab mode: inside the prefab (an empty child once baked).
-        auto command = std::make_unique<PlaceInstanceCommand>(BuiltinPrefabGuid(kGroupPrefab), SceneDocument::Placement{},
-            "Create Empty", InPrefabMode() ? m_prefabStage->PreviewId() : "", UniqueInstanceName(m_scene->Document(), kGroupDisplayName));
-        const PlaceInstanceCommand* placed = command.get();
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() > before)
+        m_scrollHierarchyToActive = true;
+        std::string placedId = placed.PlacedId();
+        if (InPrefabMode())
         {
-            m_scrollHierarchyToActive = true;
-            std::string placedId = placed->PlacedId();
-            if (InPrefabMode())
-            {
-                BakePrefabEdits(true);   // now a child of the prefab, under its own ID
-                placedId = m_prefabStage->PreviewId() + "/" + placedId;
-            }
-            StartRenameInstance(placedId);
+            BakePrefabEdits(true);   // now a child of the prefab, under its own ID
+            placedId = m_prefabStage->PreviewId() + "/" + placedId;
         }
+        StartRenameInstance(placedId);
     }
+}
 
     void Editor::DrawCreateItems()
     {
@@ -885,84 +898,90 @@ namespace ray
         }
     }
 
-    void Editor::CreateObject(const std::string& componentType, const std::string& name, const SceneDocument::Placement& placement)
+void Editor::CreateObject(const std::string& componentType, const std::string& name, const SceneDocument::Placement& placement)
+{
+    // As Create Empty Group, with the component added (one undo step), as Unity's GameObject
+    // menu makes a light or a terrain: a scene line of its own, not a prefab file.
+    if (!m_scene)
+        return;
+    
+    auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), componentType,
+        UniqueInstanceName(m_scene->Document(), name), InPrefabMode() ? m_prefabStage->PreviewId() : "", placement);
+    const CreateObjectCommand* created = command.get();
+    
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    
+    if (m_history.UndoCount() > before)
     {
-        // As Create Empty Group, with the component added (one undo step), as Unity's GameObject
-        // menu makes a light or a terrain: a scene line of its own, not a prefab file.
-        if (!m_scene)
-            return;
-        auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), componentType,
-            UniqueInstanceName(m_scene->Document(), name), InPrefabMode() ? m_prefabStage->PreviewId() : "", placement);
-        const CreateObjectCommand* created = command.get();
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() > before)
+        m_scrollHierarchyToActive = true;
+        std::string placedId = created->PlacedId();
+        
+        if (InPrefabMode())
         {
-            m_scrollHierarchyToActive = true;
-            std::string placedId = created->PlacedId();
-            if (InPrefabMode())
-            {
-                BakePrefabEdits(true);
-                placedId = m_prefabStage->PreviewId() + "/" + placedId;
-            }
-            RevealInHierarchy(placedId);
+            BakePrefabEdits(true);
+            placedId = m_prefabStage->PreviewId() + "/" + placedId;
         }
+        
+        RevealInHierarchy(placedId);
     }
+}
 
-    void Editor::CreateSocket(const std::string& bone)
+void Editor::CreateSocket(const std::string& bone)
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    // Named after the bone without its rig's prefix ("mixamorig:RightHand": "RightHand Socket").
+    const size_t cut = bone.find_last_of(":|");
+    const std::string name = (cut == std::string::npos ? bone : bone.substr(cut + 1)) + " Socket";
+    auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), "Socket",
+        UniqueInstanceName(m_scene->Document(), name), m_scene->Selection().back());
+    Json::Value fields(Json::objectValue);
+    fields["bone"] = bone;
+    command->SetFields(fields);
+    const CreateObjectCommand* created = command.get();
+    const std::string parent = m_scene->Selection().back();
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    if (m_history.UndoCount() > before)
     {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        // Named after the bone without its rig's prefix ("mixamorig:RightHand": "RightHand Socket").
-        const size_t cut = bone.find_last_of(":|");
-        const std::string name = (cut == std::string::npos ? bone : bone.substr(cut + 1)) + " Socket";
-        auto command = std::make_unique<CreateObjectCommand>(BuiltinPrefabGuid(kGroupPrefab), "Socket",
-            UniqueInstanceName(m_scene->Document(), name), m_scene->Selection().back());
-        Json::Value fields(Json::objectValue);
-        fields["bone"] = bone;
-        command->SetFields(fields);
-        const CreateObjectCommand* created = command.get();
-        const std::string parent = m_scene->Selection().back();
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() > before)
-        {
-            if (InPrefabMode())
-                BakePrefabEdits(true);
-            m_expanded.insert(parent);
-            m_hierarchyDirty = true;
-            m_scrollHierarchyToActive = true;
-            RevealInHierarchy(created->PlacedId());
-        }
+        if (InPrefabMode())
+            BakePrefabEdits(true);
+        m_expanded.insert(parent);
+        m_hierarchyDirty = true;
+        m_scrollHierarchyToActive = true;
+        RevealInHierarchy(created->PlacedId());
     }
+}
 
-    void Editor::DrawAddSocket(const std::vector<std::string>& bones)
+void Editor::DrawAddSocket(const std::vector<std::string>& bones)
+{
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 220.f * m_scale);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - width) * 0.5f);
+    if (ImGui::Button("Add Socket...", ImVec2(width, 0.f)))
     {
-        const float width = std::min(ImGui::GetContentRegionAvail().x, 220.f * m_scale);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - width) * 0.5f);
-        if (ImGui::Button("Add Socket...", ImVec2(width, 0.f)))
-        {
-            m_pickerFilter[0] = 0;
-            ImGui::OpenPopup("addSocket");
-        }
-        ImGui::SetItemTooltip("An Empty under this object that follows one of its bones (a Socket): pick the bone. Move it to "
-                              "set the grip, and put a sword, a torch or a hat under it.");
-        if (!ImGui::BeginPopup("addSocket"))
-            return;
-        ImGui::SetNextItemWidth(260.f * m_scale);
-        if (ImGui::IsWindowAppearing())
-            ImGui::SetKeyboardFocusHere();
-        ImGui::InputTextWithHint("##search", "Search bones", m_pickerFilter, sizeof(m_pickerFilter));
-        ImGui::BeginChild("bones", ImVec2(260.f * m_scale, 260.f * m_scale));
-        for (const std::string& bone : bones)
-            if (ContainsIgnoringCase(bone, m_pickerFilter) && ImGui::Selectable(bone.c_str()))
-            {
-                CreateSocket(bone);
-                ImGui::CloseCurrentPopup();
-            }
-        ImGui::EndChild();
-        ImGui::EndPopup();
+        m_pickerFilter[0] = 0;
+        ImGui::OpenPopup("addSocket");
     }
+    ImGui::SetItemTooltip("An Empty under this object that follows one of its bones (a Socket): pick the bone. Move it to "
+                          "set the grip, and put a sword, a torch or a hat under it.");
+    if (!ImGui::BeginPopup("addSocket"))
+        return;
+    ImGui::SetNextItemWidth(260.f * m_scale);
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    ImGui::InputTextWithHint("##search", "Search bones", m_pickerFilter, sizeof(m_pickerFilter));
+    ImGui::BeginChild("bones", ImVec2(260.f * m_scale, 260.f * m_scale));
+    const float childWidth = 260.f * m_scale;
+    for (const std::string& bone : bones)
+        if (ContainsIgnoringCase(bone, m_pickerFilter) && ImGui::Selectable(bone.c_str()))
+        {
+            CreateSocket(bone);
+            ImGui::CloseCurrentPopup();
+        }
+    ImGui::EndChild();
+    ImGui::EndPopup();
+}
 
     void Editor::PlacePrefabUnder(const Guid& prefab, const std::string& parent)
     {
@@ -1008,55 +1027,71 @@ namespace ray
         }
     }
 
-    void Editor::DeleteSelection()
+void Editor::DeleteSelection()
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    if (InPrefabMode() && PrefabModeDelete())
+        return;   // the prefab's own entities: an edit of the prefab
+    // Parts of a prefab (a wall's torch) can't be deleted on an instance, as in Unity.
+    size_t parts = 0;
+    for (const std::string& id : m_scene->Selection())
     {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        if (InPrefabMode() && PrefabModeDelete())
-            return;   // the prefab's own entities: an edit of the prefab
-        // Parts of a prefab (a wall's torch) can't be deleted on an instance, as in Unity.
-        size_t parts = 0;
-        for (const std::string& id : m_scene->Selection())
-            if (const flecs::entity entity = m_scene->Document().Find(id); entity && SceneDocument::IsPart(entity))
-                ++parts;
-        if (parts > 0)
-            log::warning("%zu selected part(s) of a prefab were left alone: they can't be deleted from an instance. Switch them "
-                         "off instead (" RAY_ALT "+Shift+A), or remove them from the prefab.", parts);
-        // The import's preview: its drafts stay (and what holds them, Prefabs and Materials): gone from the preview, one
-        // would still be kept at Finish with no way to see it (2026-11-22: "you can however delete the prefabs from
-        // the hierarchy which is a problem"). Leaving one out is Keep at Finish, under Selected.
-        std::vector<std::string> deleting;
-        size_t drafts = 0;
-        for (const std::string& id : m_scene->Selection())
+        if (const flecs::entity entity = m_scene->Document().Find(id); entity && SceneDocument::IsPart(entity))
         {
-            bool holdsDraft = IsImportDraftLine(id);
-            if (const flecs::entity entity = m_scene->Document().Find(id); entity && !holdsDraft)
-                for (const flecs::entity& below : m_scene->Document().Descendants(entity))
-                    holdsDraft = holdsDraft || IsImportDraftLine(m_scene->Document().AddressOf(below));
-            if (holdsDraft)
-                ++drafts;
-            else
-                deleting.push_back(id);
+            ++parts;
         }
-        if (drafts > 0)
-        {
-            m_draftDeleteNotice = true;
-            if (deleting.empty())
-                return;
-        }
-        Execute(std::make_unique<DeleteInstancesCommand>(deleting));
     }
+    if (parts > 0)
+    {
+        log::warning("%zu selected part(s) of a prefab were left alone: they can't be deleted from an instance. Switch them "
+                     "off instead (" RAY_ALT "+Shift+A), or remove them from the prefab.", parts);
+    }
+    // The import's preview: its drafts stay (and what holds them, Prefabs and Materials): gone from the preview, one
+    // would still be kept at Finish with no way to see it (2026-11-22: "you can however delete the prefabs from
+    // the hierarchy which is a problem"). Leaving one out is Keep at Finish, under Selected.
+    std::vector<std::string> deleting;
+    size_t drafts = 0;
+    for (const std::string& id : m_scene->Selection())
+    {
+        bool holdsDraft = IsImportDraftLine(id);
+        if (const flecs::entity entity = m_scene->Document().Find(id); entity && !holdsDraft)
+        {
+            for (const flecs::entity& below : m_scene->Document().Descendants(entity))
+            {
+                holdsDraft = holdsDraft || IsImportDraftLine(m_scene->Document().AddressOf(below));
+            }
+        }
+        if (holdsDraft)
+        {
+            ++drafts;
+        }
+        else
+        {
+            deleting.push_back(id);
+        }
+    }
+    if (drafts > 0)
+    {
+        m_draftDeleteNotice = true;
+        if (deleting.empty())
+            return;
+    }
+    Execute(std::make_unique<DeleteInstancesCommand>(deleting));
+}
 
-    void Editor::DuplicateSelection()
+void Editor::DuplicateSelection()
+{
+    if (InPrefabMode() && m_scene && !m_scene->Selection().empty() && PrefabModeDuplicate())
+        return;
+
+    const auto& selection = m_scene->Selection();
+    if (!selection.empty())
     {
-        if (InPrefabMode() && m_scene && !m_scene->Selection().empty() && PrefabModeDuplicate())
-            return;
-        if (m_scene && !m_scene->Selection().empty())
-        {
-            Execute(std::make_unique<DuplicateInstancesCommand>(m_scene->Selection()));
-            m_scrollHierarchyToActive = true;
-        }
+        Execute(std::make_unique<DuplicateInstancesCommand>(selection));
+        m_scrollHierarchyToActive = true;
     }
+}
 
     void Editor::ToggleActive()
     {
@@ -1065,40 +1100,45 @@ namespace ray
             Execute(std::make_unique<SetActiveCommand>(m_scene->Selection(), !SceneDocument::IsActive(active)));
     }
 
-    void Editor::CopySelection()
+void Editor::CopySelection()
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    // Each copied instance with what hangs under it (parents first); a selected part is skipped,
+    // and so is an instance already copied with its parent.
+    m_instanceClipboard.clear();
+    std::unordered_set<std::string> taken;
+    const SceneDocument& document = m_scene->Document();
+    for (const std::string& id : m_scene->Selection())
     {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        // Each copied instance with what hangs under it (parents first); a selected part is skipped,
-        // and so is an instance already copied with its parent.
-        m_instanceClipboard.clear();
-        std::unordered_set<std::string> taken;
-        const SceneDocument& document = m_scene->Document();
-        for (const std::string& id : m_scene->Selection())
-        {
-            const flecs::entity instance = document.FindInstance(id);
-            if (!instance || taken.count(id))
-                continue;
-            std::vector<flecs::entity> lines = { instance };
-            for (flecs::entity below : document.Descendants(instance))
-                lines.push_back(below);
-            for (flecs::entity line : lines)
-                if (taken.insert(line.get<InstanceInfo>().id).second)
-                    m_instanceClipboard.push_back(document.TakeSnapshot(line));
-        }
-        // A selected instance inside another selected one was copied before its parent: copied
-        // again, after it, so parents still come first.
-        std::stable_sort(m_instanceClipboard.begin(), m_instanceClipboard.end(),
-            [&](const SceneDocument::Snapshot& a, const SceneDocument::Snapshot& b) {
-                auto depth = [&](const SceneDocument::Snapshot& s) {
-                    int d = 0;
-                    for (flecs::entity e = document.FindInstance(s.data.id); e && !document.ParentAddress(e).empty(); ++d)
-                        e = SceneDocument::OwnerOf(document.Find(document.ParentAddress(e)));
-                    return d;
-                };
-                return depth(a) < depth(b);
-            });
+        const flecs::entity instance = document.FindInstance(id);
+        if (!instance || taken.count(id))
+            continue;
+        std::vector<flecs::entity> lines;
+        lines.reserve(document.Descendants(instance).size() + 1);
+        lines.push_back(instance);
+        for (flecs::entity below : document.Descendants(instance))
+            lines.push_back(below);
+        for (flecs::entity line : lines)
+            if (taken.insert(line.get<InstanceInfo>().id).second)
+                m_instanceClipboard.push_back(document.TakeSnapshot(line));
     }
+    // A selected instance inside another selected one was copied before its parent: copied
+    // again, after it, so parents still come first.
+    std::stable_sort(m_instanceClipboard.begin(), m_instanceClipboard.end(),
+        [&](const SceneDocument::Snapshot& a, const SceneDocument::Snapshot& b) {
+            auto depth = [&](const SceneDocument::Snapshot& s) {
+                int d = 0;
+                flecs::entity e = document.FindInstance(s.data.id);
+                while (e && !document.ParentAddress(e).empty()) {
+                    ++d;
+                    e = SceneDocument::OwnerOf(document.Find(document.ParentAddress(e)));
+                }
+                return d;
+            };
+            return depth(a) < depth(b);
+        });
+}
 
     void Editor::PasteInstances()
     {
@@ -1108,35 +1148,41 @@ namespace ray
         m_scrollHierarchyToActive = true;
     }
 
-    void Editor::SelectAll(bool matchingSearch)
+void Editor::SelectAll(bool matchingSearch)
+{
+    if (!m_scene)
+        return;
+    std::vector<std::string> ids;
+    if (matchingSearch && !m_appliedFilter.empty())
+        ids = VisibleInstanceIds(BuildHierarchyRows(m_entries, m_appliedFilter, {}), m_entries);   // closed groups too
+    else
     {
-        if (!m_scene)
-            return;
-        std::vector<std::string> ids;
-        if (matchingSearch && !m_appliedFilter.empty())
-            ids = VisibleInstanceIds(BuildHierarchyRows(m_entries, m_appliedFilter, {}), m_entries);   // closed groups too
-        else
-            for (flecs::entity instance : m_scene->Document().InstancesInOrder())
-                ids.push_back(instance.get<InstanceInfo>().id);
-        Execute(std::make_unique<SelectCommand>(std::move(ids)));
+        const auto& instances = m_scene->Document().InstancesInOrder();
+        ids.reserve(instances.size());
+        for (flecs::entity instance : instances)
+            ids.push_back(instance.get<InstanceInfo>().id);
     }
+    Execute(std::make_unique<SelectCommand>(std::move(ids)));
+}
 
-    void Editor::StepHierarchySelection(int step, bool extend)
+void Editor::StepHierarchySelection(int step, bool extend)
+{
+    const std::vector<std::string>& rows = VisibleInstanceIds(m_hierarchy, m_entries);
+    const std::string current = m_scene->Selection().empty() ? std::string() : m_scene->Selection().back();
+    const std::string next = StepThrough(rows, current, step);
+    if (next.empty())
+        return;
+    if (next == current && m_scene->Selection().size() == 1)
+        return;
+    if (extend)
+        Execute(std::make_unique<SelectCommand>(ClickSelection(m_scene->Selection(), rows, m_rangeAnchor, next, false, true)));
+    else
     {
-        const std::vector<std::string> rows = VisibleInstanceIds(m_hierarchy, m_entries);
-        const std::string current = m_scene->Selection().empty() ? std::string() : m_scene->Selection().back();
-        const std::string next = StepThrough(rows, current, step);
-        if (next.empty() || (next == current && m_scene->Selection().size() == 1))
-            return;
-        if (extend)
-            Execute(std::make_unique<SelectCommand>(ClickSelection(m_scene->Selection(), rows, m_rangeAnchor, next, false, true)));
-        else
-        {
-            m_rangeAnchor = next;
-            Execute(std::make_unique<SelectCommand>(std::vector<std::string>{ next }));
-        }
-        m_scrollHierarchyToActive = true;
+        m_rangeAnchor = next;
+        Execute(std::make_unique<SelectCommand>(std::vector<std::string>{ next }));
     }
+    m_scrollHierarchyToActive = true;
+}
 
     void Editor::SelectFromList(const std::string& id, bool toggle, bool range)
     {
@@ -1705,215 +1751,225 @@ namespace ray
         ImGui::End();
     }
 
-    void Editor::DrawNameField(flecs::entity entity, bool several)
+void Editor::DrawNameField(flecs::entity entity, bool several)
+{
+    if (ImFont* bold = m_boldFont ? m_boldFont->GetScaledFont() : nullptr)
+        ImGui::PushFont(bold, bold->LegacySize * 1.15f);
+    else
+        ImGui::PushFont(nullptr, 0.f);
+    if (several)
+        ImGui::Text("%zu instances", m_scene->Selection().size());
+    else
     {
-        if (ImFont* bold = m_boldFont ? m_boldFont->GetScaledFont() : nullptr)
-            ImGui::PushFont(bold, bold->LegacySize * 1.15f);
-        else
-            ImGui::PushFont(nullptr, 0.f);
-        if (several)
-            ImGui::Text("%zu instances", m_scene->Selection().size());
-        else
+        // The name, editable as in Unity: Enter or clicking elsewhere renames; "" goes back to the
+        // prefab's name.
+        const auto& address = m_scene->Document().AddressOf(entity);
+        // Shows the current name whenever it isn't being typed in (an undo or a Hierarchy rename
+        // changes it).
+        const bool shouldUpdateName = m_nameEditing != address || !m_nameFieldActive;
+        if (shouldUpdateName)
         {
-            // The name, editable as in Unity: Enter or clicking elsewhere renames; "" goes back to the
-            // prefab's name.
-            const std::string address = m_scene->Document().AddressOf(entity);
-            // Shows the current name whenever it isn't being typed in (an undo or a Hierarchy rename
-            // changes it).
-            if (m_nameEditing != address || !m_nameFieldActive)
-            {
-                std::snprintf(m_nameBuffer, sizeof(m_nameBuffer), "%s", SceneDocument::NameOf(entity).c_str());
-                m_nameEditing = address;
-            }
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputText("##name", m_nameBuffer, sizeof(m_nameBuffer));
-            m_nameFieldActive = ImGui::IsItemActive();
-            if (ImGui::IsItemDeactivatedAfterEdit())
-                Execute(std::make_unique<RenameCommand>(address, m_nameBuffer));
-            if (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape))
-                std::snprintf(m_nameBuffer, sizeof(m_nameBuffer), "%s", SceneDocument::NameOf(entity).c_str());
+            std::snprintf(m_nameBuffer, sizeof(m_nameBuffer), "%s", SceneDocument::NameOf(entity).c_str());
+            m_nameEditing = address;
         }
-        ImGui::PopFont();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputText("##name", m_nameBuffer, sizeof(m_nameBuffer));
+        m_nameFieldActive = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit())
+            Execute(std::make_unique<RenameCommand>(address, m_nameBuffer));
+        if (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape))
+            std::snprintf(m_nameBuffer, sizeof(m_nameBuffer), "%s", SceneDocument::NameOf(entity).c_str());
     }
+    ImGui::PopFont();
+}
 
-    void Editor::DrawPartField(flecs::entity part)
+void Editor::DrawPartField(flecs::entity part)
+{
+    // A part belongs to its scene line's prefab (the torch of a wall): shown, not swappable.
+    if (!widgets::BeginProperties("part"))
+        return;
+    const SceneDocument& document = m_scene->Document();
+    const flecs::entity owner = SceneDocument::OwnerOf(part);
+    const flecs::entity node = part.target(flecs::IsA);
+    const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr;
+    widgets::PropertyLabel("Part of");
+    const std::string ownerName = SceneDocument::NameOf(owner) + " (" + document.PrefabName(owner.get<InstanceInfo>().prefab) + ")";
+    ImGui::TextUnformatted(ownerName.c_str());
+    ImGui::SetItemTooltip("Parts follow their prefab. Moving, overriding or switching them off changes this instance "
+                          "only; to rearrange them, edit the prefab.");
+    if (!info || info->nestedPrefab.IsNull())
+        return;
+
+    // A nested prefab (a wall's torch): swappable on this instance, as the instance's own
+    // Prefab field (2026-10-12). A swap is an override; the prefab's own is shown on hover.
+    const std::string key = SceneDocument::PartKey(part);
+    const Guid original = document.NestedPrefabAt(owner.get<InstanceInfo>().prefab, key);
+    const bool swapped = !original.IsNull() && original != info->nestedPrefab;
+    widgets::PropertyLabel("Prefab", swapped ? widgets::Origin::Overridden : widgets::Origin::Prefab);
+    const bool labelHovered = ImGui::IsItemHovered();
+    const std::string path = m_viewer.AssetPath(info->nestedPrefab);
+    const std::string label = document.PrefabName(info->nestedPrefab);
+    const widgets::AssetFieldClick click = widgets::AssetField("nested", (label.empty() ? std::string("Missing") : label).c_str());
+    const bool fieldHovered = ImGui::IsItemHovered();
+    if (fieldHovered || labelHovered)
     {
-        // A part belongs to its scene line's prefab (the torch of a wall): shown, not swappable.
-        if (!widgets::BeginProperties("part"))
-            return;
-        const SceneDocument& document = m_scene->Document();
-        const flecs::entity owner = SceneDocument::OwnerOf(part);
-        const flecs::entity node = part.target(flecs::IsA);
-        const PrefabInfo* info = node ? node.try_get<PrefabInfo>() : nullptr;
-        widgets::PropertyLabel("Part of");
-        const std::string ownerName = SceneDocument::NameOf(owner) + " (" + document.PrefabName(owner.get<InstanceInfo>().prefab) + ")";
-        ImGui::TextUnformatted(ownerName.c_str());
-        ImGui::SetItemTooltip("Parts follow their prefab. Moving, overriding or switching them off changes this instance "
-                              "only; to rearrange them, edit the prefab.");
-        if (info && !info->nestedPrefab.IsNull())
-        {
-            // A nested prefab (a wall's torch): swappable on this instance, as the instance's own
-            // Prefab field (2026-10-12). A swap is an override; the prefab's own is shown on hover.
-            const std::string key = SceneDocument::PartKey(part);
-            const Guid original = document.NestedPrefabAt(owner.get<InstanceInfo>().prefab, key);
-            const bool swapped = !original.IsNull() && original != info->nestedPrefab;
-            widgets::PropertyLabel("Prefab", swapped ? widgets::Origin::Overridden : widgets::Origin::Prefab);
-            const bool labelHovered = ImGui::IsItemHovered();
-            const std::string path = m_viewer.AssetPath(info->nestedPrefab);
-            const std::string label = document.PrefabName(info->nestedPrefab);
-            const widgets::AssetFieldClick click = widgets::AssetField("nested", (label.empty() ? std::string("Missing") : label).c_str());
-            const bool fieldHovered = ImGui::IsItemHovered();
-            if (fieldHovered || labelHovered)
-            {
-                ImGui::BeginTooltip();
-                ImGui::TextUnformatted(path.c_str());
-                if (swapped)
-                    ImGui::TextDisabled("Swapped on this instance; the prefab has %s.", document.PrefabName(original).c_str());
-                ImGui::TextDisabled("Click to show it in the Explorer; pick or drop another prefab to swap it on this instance.");
-                ImGui::EndTooltip();
-            }
-            if (click == widgets::AssetFieldClick::Field && !path.empty())
-                RevealAsset(path);
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
-                {
-                    const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-                    const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
-                    if (record && record->type == AssetType::Prefab)
-                        SwapNestedPrefab(record->guid);
-                    else
-                        log::warning("%s can't go in Prefab: it takes a prefab.", dropped.c_str());
-                }
-                ImGui::EndDragDropTarget();
-            }
-            if (click == widgets::AssetFieldClick::Picker)
-            {
-                m_pickerFilter[0] = 0;
-                ImGui::OpenPopup("nestedPicker");
-            }
-            if (const std::optional<Guid> chosen = PrefabPicker("nestedPicker", info->nestedPrefab))
-                SwapNestedPrefab(*chosen);
-            if (!path.empty())
-            {
-                widgets::PropertyLabel("");
-                if (ImGui::SmallButton("Open Prefab"))
-                    OpenPrefab(info->nestedPrefab);
-                ImGui::SetItemTooltip("Edit %s on its own (prefab edit mode)", path.c_str());
-            }
-            // Right-click: back to the prefab's own.
-            if ((fieldHovered || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-                ImGui::OpenPopup("nestedMenu");
-            if (ImGui::BeginPopup("nestedMenu"))
-            {
-                const std::string revert = "Revert to Prefab Value (" + document.PrefabName(original) + ")";
-                if (ImGui::MenuItem(revert.c_str(), nullptr, false, swapped))
-                    SwapNestedPrefab(original);
-                ImGui::EndPopup();
-            }
-        }
-        widgets::EndProperties();
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(path.c_str());
+        if (swapped)
+            ImGui::TextDisabled("Swapped on this instance; the prefab has %s.", document.PrefabName(original).c_str());
+        ImGui::TextDisabled("Click to show it in the Explorer; pick or drop another prefab to swap it on this instance.");
+        ImGui::EndTooltip();
     }
-
-    void Editor::DrawComponentHeaderMenu(const ComponentView& component)
+    if (click == widgets::AssetFieldClick::Field && !path.empty())
+        RevealAsset(path);
+    if (ImGui::BeginDragDropTarget())
     {
-        // Right-click a header: Revert (every overridden field), Remove Component or Restore, as
-        // Unity's component menu.
-        if (!ImGui::BeginPopupContextItem("component"))
-            return;
-        if (ImGui::MenuItem("Revert", nullptr, false, component.overridden && !component.removed))
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
         {
-            // Every overridden field of this component, on every selected instance.
-            std::vector<OverrideCommand::Change> changes;
-            for (const std::string& selected : m_scene->Selection())
-            {
-                const flecs::entity other = m_scene->Document().Find(selected);
-                std::string componentId;
-                Json::Value prefabValue;
-                if (!other || !FindField(other, component.type, "", componentId, prefabValue))
-                    continue;
-                const InstanceDetails* details = SceneDocument::OwnerOf(other).try_get<InstanceDetails>();
-                if (!details)
-                    continue;
-                if (const auto fields = details->overrides.find(SceneDocument::ComponentAddress(other, componentId));
-                    fields != details->overrides.end())
-                    for (const std::string& name : fields->second.getMemberNames())
-                        changes.push_back({ selected, componentId, name, Json::Value() });
-            }
-            Execute(std::make_unique<OverrideCommand>(std::move(changes), component.label));
+            const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+            const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
+            if (record && record->type == AssetType::Prefab)
+                SwapNestedPrefab(record->guid);
+            else
+                log::warning("%s can't go in Prefab: it takes a prefab.", dropped.c_str());
         }
-        if (component.removed)
-        {
-            if (ImGui::MenuItem("Restore"))
-                RunComponentCommand(ComponentCommand::Action::Restore, component.type, component.label);
-        }
-        else if (ImGui::MenuItem("Remove Component"))
-            RunComponentCommand(ComponentCommand::Action::Remove, component.type, component.label);
-        // Copy Values, Paste Values (2026-11-18: "Copy one component's parameters into another"):
-        // every field as this object has it, onto the same kind of component on the selected objects.
-        ImGui::Separator();
-        if (ImGui::MenuItem("Copy Values", nullptr, false, !component.removed))
-        {
-            m_componentClipboard = ComponentClipboard{ component.type, component.label, {} };
-            for (const FieldView& field : component.fields)
-                if (!field.mixed && !field.value.isNull())
-                    m_componentClipboard->fields[field.name] = field.value;
-        }
-        const bool canPaste = m_componentClipboard && m_componentClipboard->type == component.type && !component.removed;
-        const std::string paste = m_componentClipboard && m_componentClipboard->type != component.type
-            ? "Paste Values (copied from a " + m_componentClipboard->label + ")" : std::string("Paste Values");
-        if (ImGui::MenuItem(paste.c_str(), nullptr, false, canPaste))
-            PasteComponentValues(component);
+        ImGui::EndDragDropTarget();
+    }
+    if (click == widgets::AssetFieldClick::Picker)
+    {
+        m_pickerFilter[0] = 0;
+        ImGui::OpenPopup("nestedPicker");
+    }
+    if (const std::optional<Guid> chosen = PrefabPicker("nestedPicker", info->nestedPrefab))
+        SwapNestedPrefab(*chosen);
+    if (!path.empty())
+    {
+        widgets::PropertyLabel("");
+        if (ImGui::SmallButton("Open Prefab"))
+            OpenPrefab(info->nestedPrefab);
+        ImGui::SetItemTooltip("Edit %s on its own (prefab edit mode)", path.c_str());
+    }
+    // Right-click: back to the prefab's own.
+    if ((fieldHovered || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        ImGui::OpenPopup("nestedMenu");
+    if (ImGui::BeginPopup("nestedMenu"))
+    {
+        const std::string revert = "Revert to Prefab Value (" + document.PrefabName(original) + ")";
+        if (ImGui::MenuItem(revert.c_str(), nullptr, false, swapped))
+            SwapNestedPrefab(original);
         ImGui::EndPopup();
     }
+    widgets::EndProperties();
+}
 
-    void Editor::FieldClipboardMenu(const FieldView& field, const std::function<void(const Json::Value&)>& set)
+void Editor::DrawComponentHeaderMenu(const ComponentView& component)
+{
+    // Right-click a header: Revert (every overridden field), Remove Component or Restore, as
+    // Unity's component menu.
+    if (!ImGui::BeginPopupContextItem("component"))
+        return;
+    if (ImGui::MenuItem("Revert", nullptr, false, component.overridden && !component.removed))
     {
-        // One field's value, onto another field it fits (2026-11-25: "copy/paste for individual fields
-        // from a component, e.g. transform position, and paste just that field in another similar component
-        // field"): the same kind of value; a Transform's rows are three numbers.
-        ImGui::Separator();
-        if (ImGui::MenuItem("Copy Value", nullptr, false, !field.mixed && !field.value.isNull()))
-            m_fieldClipboard = FieldClipboard{ field.kind, field.name, field.value };
-        const bool fits = m_fieldClipboard && FieldValuesInterchange(m_fieldClipboard->kind, m_fieldClipboard->name, field.kind, field.name);
-        if (ImGui::MenuItem("Paste Value", nullptr, false, fits))
-            set(m_fieldClipboard->value);
-    }
-
-    void Editor::PasteComponentValues(const ComponentView& component)
-    {
-        // Each copied field onto each selected object's component of the same type, against its own
-        // prefab as an edit there is (a prefab's own value removes the override); fields the other
-        // doesn't have (a material slot its mesh lacks) are skipped. One undo step.
-        if (!m_componentClipboard || !m_scene)
-            return;
-        SceneDocument& document = m_scene->Document();
+        // Every overridden field of this component, on every selected instance.
         std::vector<OverrideCommand::Change> changes;
         for (const std::string& selected : m_scene->Selection())
         {
-            const flecs::entity other = document.Find(selected);
-            if (!other)
+            const flecs::entity other = m_scene->Document().Find(selected);
+            std::string componentId;
+            Json::Value prefabValue;
+            if (!other || !FindField(other, component.type, "", componentId, prefabValue))
                 continue;
-            for (const auto& [name, value] : m_componentClipboard->fields)
-            {
-                std::string componentId;
-                Json::Value prefabValue;
-                if (!FindField(other, component.type, name, componentId, prefabValue))
-                    continue;
-                const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
-                const Json::Value now = SceneDocument::OverrideOf(other, componentId, name);
-                const Json::Value wanted = added || value != prefabValue ? value : Json::Value();
-                if (now != wanted)
-                    changes.push_back({ selected, componentId, name, wanted });
-            }
+            const InstanceDetails* details = SceneDocument::OwnerOf(other).try_get<InstanceDetails>();
+            if (!details)
+                continue;
+            const auto fields = details->overrides.find(SceneDocument::ComponentAddress(other, componentId));
+            if (fields != details->overrides.end())
+                for (const std::string& name : fields->second.getMemberNames())
+                    changes.push_back({ selected, componentId, name, Json::Value() });
         }
-        if (changes.empty())
-        {
-            log::info("Paste Values: %s already has these values.", component.label.c_str());
-            return;
-        }
-        Execute(std::make_unique<OverrideCommand>(std::move(changes), "Paste " + component.label + " Values"));
+        Execute(std::make_unique<OverrideCommand>(std::move(changes), component.label));
     }
+    if (component.removed)
+    {
+        if (ImGui::MenuItem("Restore"))
+            RunComponentCommand(ComponentCommand::Action::Restore, component.type, component.label);
+    }
+    else if (ImGui::MenuItem("Remove Component"))
+        RunComponentCommand(ComponentCommand::Action::Remove, component.type, component.label);
+    // Copy Values, Paste Values (2026-11-18: "Copy one component's parameters into another"):
+    // every field as this object has it, onto the same kind of component on the selected objects.
+    ImGui::Separator();
+    if (ImGui::MenuItem("Copy Values", nullptr, false, !component.removed))
+    {
+        m_componentClipboard = ComponentClipboard{ component.type, component.label, {} };
+        for (const FieldView& field : component.fields)
+            if (!field.mixed && !field.value.isNull())
+                m_componentClipboard->fields[field.name] = field.value;
+    }
+    const bool canPaste = m_componentClipboard && m_componentClipboard->type == component.type && !component.removed;
+    const std::string paste = m_componentClipboard && m_componentClipboard->type != component.type
+        ? "Paste Values (copied from a " + m_componentClipboard->label + ")" : std::string("Paste Values");
+    if (ImGui::MenuItem(paste.c_str(), nullptr, false, canPaste))
+        PasteComponentValues(component);
+    ImGui::EndPopup();
+}
+
+void Editor::FieldClipboardMenu(const FieldView& field, const std::function<void(const Json::Value&)>& set)
+{
+    // One field's value, onto another field it fits (2026-11-25: "copy/paste for individual fields
+    // from a component, e.g. transform position, and paste just that field in another similar component
+    // field"): the same kind of value; a Transform's rows are three numbers.
+    ImGui::Separator();
+    
+    const bool canCopy = !field.mixed && !field.value.isNull();
+    if (!canCopy) {
+        return;
+    }
+    
+    if (ImGui::MenuItem("Copy Value", nullptr, false, canCopy))
+        m_fieldClipboard = FieldClipboard{ field.kind, field.name, field.value };
+    
+    const bool fits = m_fieldClipboard && FieldValuesInterchange(m_fieldClipboard->kind, m_fieldClipboard->name, field.kind, field.name);
+    if (ImGui::MenuItem("Paste Value", nullptr, false, fits))
+        set(m_fieldClipboard->value);
+}
+
+void Editor::PasteComponentValues(const ComponentView& component)
+{
+    // Each copied field onto each selected object's component of the same type, against its own
+    // prefab as an edit there is (a prefab's own value removes the override); fields the other
+    // doesn't have (a material slot its mesh lacks) are skipped. One undo step.
+    if (!m_componentClipboard || !m_scene)
+        return;
+    SceneDocument& document = m_scene->Document();
+    std::vector<OverrideCommand::Change> changes;
+    const std::string& componentType = component.type;
+    const std::string& componentLabel = component.label;
+    for (const std::string& selected : m_scene->Selection())
+    {
+        const flecs::entity other = document.Find(selected);
+        if (!other)
+            continue;
+        for (const auto& [name, value] : m_componentClipboard->fields)
+        {
+            std::string componentId;
+            Json::Value prefabValue;
+            if (!FindField(other, componentType, name, componentId, prefabValue))
+                continue;
+            const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
+            const Json::Value now = SceneDocument::OverrideOf(other, componentId, name);
+            const Json::Value wanted = added || value != prefabValue ? value : Json::Value();
+            if (now != wanted)
+                changes.push_back({ selected, componentId, name, wanted });
+        }
+    }
+    if (changes.empty())
+    {
+        log::info("Paste Values: %s already has these values.", componentLabel.c_str());
+        return;
+    }
+    Execute(std::make_unique<OverrideCommand>(std::move(changes), "Paste " + componentLabel + " Values"));
+}
 
     // `text` in lower case (ASCII letters only: the names are English).
     static std::string LowerAscii(const std::string& text)
@@ -1925,334 +1981,350 @@ namespace ray
         return out;
     }
 
-    void Editor::DrawAddComponent()
+void Editor::DrawAddComponent()
+{
+    // Unity's Add Component button at the bottom of the Inspector: the types the selection doesn't
+    // all have yet. On an instance, an added component is a change like an override.
+    ImGui::Spacing();
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 220.f * m_scale);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - width) * 0.5f);
+    if (ImGui::Button("Add Component", ImVec2(width, 0.f)))
     {
-        // Unity's Add Component button at the bottom of the Inspector: the types the selection doesn't
-        // all have yet. On an instance, an added component is a change like an override.
-        ImGui::Spacing();
-        const float width = std::min(ImGui::GetContentRegionAvail().x, 220.f * m_scale);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - width) * 0.5f);
-        if (ImGui::Button("Add Component", ImVec2(width, 0.f)))
-        {
-            ImGui::OpenPopup("addComponent");
-            m_addComponentFilter[0] = '\0';
-        }
-        if (!ImGui::BeginPopup("addComponent"))
-            return;
-        // A search field, typed into at once (2026-11-03: "rather than displaying every single
-        // component possible in a long menu"): the names holding what's typed, any case; Enter adds the
-        // first.
-        if (ImGui::IsWindowAppearing())
-            ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(260.f * m_scale);
-        const bool enter = ImGui::InputTextWithHint("##addComponentSearch", "Search", m_addComponentFilter, sizeof(m_addComponentFilter),
-            ImGuiInputTextFlags_EnterReturnsTrue);
-        const std::string wanted = LowerAscii(m_addComponentFilter);
-        ImGui::Separator();
-        bool any = false;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(260.f * m_scale, 0.f), ImVec2(260.f * m_scale, 420.f * m_scale));
-        if (ImGui::BeginChild("##addComponentList", ImVec2(260.f * m_scale, 0.f),
-                ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_None))
-        {
-            // Browsing: under each group's header. Searching: one list of what matches, each with its
-            // group in grey on the right (2026-11-16).
-            const std::vector<std::pair<std::string, std::string>> addable = AddableComponents();
-            std::vector<std::string> groups = AddComponentGroups();
-            groups.push_back(std::string());   // (any not in a group, last)
-            const bool searching = !wanted.empty();
-            for (const std::string& group : groups)
-            {
-                bool headed = false;
-                for (const auto& [type, label] : addable)
-                {
-                    if (AddComponentGroupOf(type) != group)
-                        continue;
-                    if (searching && LowerAscii(label).find(wanted) == std::string::npos)
-                        continue;
-                    if (!searching && !headed)
-                    {
-                        // The group's header: grey, not pickable, a line above all but the first.
-                        if (&group != &groups.front())
-                            ImGui::Separator();
-                        ImGui::TextDisabled("%s", group.empty() ? "Other" : group.c_str());
-                        headed = true;
-                    }
-                    bool shown = false, removed = false;
-                    for (const ComponentView& component : m_inspected.components)
-                        if (component.type == type)
-                        {
-                            shown = !m_inspected.someHidden;
-                            removed = component.removed;
-                        }
-                    const bool first = !any && !shown;
-                    any = any || !shown;
-                    if (!searching)
-                        ImGui::Indent(10.f * m_scale);
-                    const bool picked = ImGui::MenuItem(label.c_str(), nullptr, false, !shown);
-                    if (shown)
-                        ImGui::SetItemTooltip(removed ? "Removed here: right-click its header > Restore" : "Already there");
-                    if (searching && !group.empty())
-                    {
-                        // Its group, in grey, at the row's right.
-                        ImGui::SameLine();
-                        const float width = ImGui::CalcTextSize(group.c_str()).x;
-                        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - width));
-                        ImGui::TextDisabled("%s", group.c_str());
-                    }
-                    if (!searching)
-                        ImGui::Unindent(10.f * m_scale);
-                    if (picked || (enter && first))
-                    {
-                        RunComponentCommand(ComponentCommand::Action::Add, type, label);
-                        ImGui::CloseCurrentPopup();
-                    }
-                }
-            }
-            if (!any)
-                ImGui::TextDisabled("No component to add by that name");
-        }
-        ImGui::EndChild();
-        ImGui::EndPopup();
+        ImGui::OpenPopup("addComponent");
+        m_addComponentFilter[0] = '\0';
     }
-
-    void Editor::RunComponentCommand(ComponentCommand::Action action, const std::string& type, const std::string& label)
+    if (!ImGui::BeginPopup("addComponent"))
+        return;
+    // A search field, typed into at once (2026-11-03: "rather than displaying every single
+    // component possible in a long menu"): the names holding what's typed, any case; Enter adds the
+    // first.
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(260.f * m_scale);
+    const bool enter = ImGui::InputTextWithHint("##addComponentSearch", "Search", m_addComponentFilter, sizeof(m_addComponentFilter),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    const std::string wanted = LowerAscii(m_addComponentFilter);
+    ImGui::Separator();
+    bool any = false;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(260.f * m_scale, 0.f), ImVec2(260.f * m_scale, 420.f * m_scale));
+    if (ImGui::BeginChild("##addComponentList", ImVec2(260.f * m_scale, 0.f),
+            ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_None))
     {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        auto command = std::make_unique<ComponentCommand>(action, m_scene->Selection(), type, label);
-        const ComponentCommand* run = command.get();
-        std::string refused;
-        command->ReportTo(&refused);
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() == before)
+        // Browsing: under each group's header. Searching: one list of what matches, each with its
+        // group in grey on the right (2026-11-16).
+        const auto& addable = AddableComponents();
+        const auto& groups = AddComponentGroups();
+        std::vector<std::string> allGroups = groups;
+        allGroups.push_back(std::string());   // (any not in a group, last)
+        const bool searching = !wanted.empty();
+        for (const std::string& group : allGroups)
         {
-            log::warning("%s %s: %s.", action == ComponentCommand::Action::Add ? "Couldn't add" : "Couldn't change", label.c_str(),
-                refused.empty() ? "nothing to do" : refused.c_str());
-            return;
-        }
-        // Kept in the history, so still there to ask.
-        if (run->ErasedOverrides() > 0)
-            log::info("%s removed: %zu override(s) on it went with it (undo brings them back).", label.c_str(), run->ErasedOverrides());
-    }
-
-    void Editor::DrawPrefabField(const Guid& prefabGuid, bool mixed)
-    {
-        if (!widgets::BeginProperties("prefab"))
-            return;
-        widgets::PropertyLabel("Prefab");
-        if (const std::string builtin = BuiltinPrefabName(prefabGuid); !builtin.empty() && !mixed)
-        {
-            // A built-in prefab has no file: nothing to show in the Explorer or swap.
-            ImGui::TextDisabled("%s (built in)", BuiltinDisplayName(builtin).c_str());
-            ImGui::SetItemTooltip("Shipped with the engine. An Empty is just a transform, for organising the scene (drag "
-                                  "instances onto its row to put them in it) or holding components (lights, water, terrain).");
-            widgets::EndProperties();
-            return;
-        }
-        const std::string path = m_viewer.AssetPath(prefabGuid);
-        const std::string label = mixed ? std::string(widgets::kMixedValue)
-            : path.empty() ? "Missing (" + prefabGuid.ToString().substr(0, 8) + ")"
-                           : ToUtf8(FromUtf8(path).stem());
-        const widgets::AssetFieldClick click = widgets::AssetField("prefab", label.c_str());
-        if (ImGui::IsItemHovered())
-        {
-            ImGui::BeginTooltip();
-            if (mixed)
-                ImGui::TextUnformatted("The selected instances use different prefabs.");
-            else if (path.empty())
-                ImGui::Text("This prefab is missing (GUID %s): its instances are kept, not drawn.", prefabGuid.ToString().c_str());
-            else
-                ImGui::TextUnformatted(path.c_str());
-            ImGui::TextDisabled("Click to show it in the Explorer; pick or drop another prefab to swap it.");
-            ImGui::EndTooltip();
-        }
-        if (click == widgets::AssetFieldClick::Field && !mixed && !path.empty())
-            RevealAsset(path);
-        // Drop another prefab from the Explorer on it: every selected instance takes it.
-        if (ImGui::BeginDragDropTarget())
-        {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
+            bool headed = false;
+            for (const auto& [type, label] : addable)
             {
-                const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-                const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
-                if (record && record->type == AssetType::Prefab)
-                    ReplacePrefab(record->guid);
-                else
-                    log::warning("%s can't go in Prefab: it takes a prefab.", dropped.c_str());
-            }
-            ImGui::EndDragDropTarget();
-        }
-        if (click == widgets::AssetFieldClick::Picker)
-        {
-            m_pickerFilter[0] = 0;
-            ImGui::OpenPopup("prefabPicker");
-        }
-        if (const std::optional<Guid> chosen = PrefabPicker("prefabPicker", mixed ? Guid() : prefabGuid))
-            ReplacePrefab(*chosen);
-        // Open (Unity's button by the prefab): prefab edit mode.
-        if (!mixed && !path.empty())
-        {
-            widgets::PropertyLabel("");
-            if (ImGui::SmallButton("Open Prefab"))
-                OpenPrefab(prefabGuid);
-            ImGui::SetItemTooltip("Edit %s on its own (prefab edit mode)", path.c_str());
-            // Unity's Overrides menu, for one selected instance (not a part).
-            const std::vector<std::string>& selection = m_scene->Selection();
-            const flecs::entity one = selection.size() == 1 ? m_scene->Document().Find(selection.front()) : flecs::entity();
-            if (one && !SceneDocument::IsPart(one) && !one.has<PrefabMissing>())
-            {
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Overrides"))
-                    ImGui::OpenPopup("overridesMenu");
-                ImGui::SetItemTooltip("Apply this instance's changes to %s, or revert them", path.c_str());
-                if (ImGui::BeginPopup("overridesMenu"))
-                {
-                    const bool changed = !m_scene->Document().GetEdits(one).Empty();
-                    if (ImGui::MenuItem("Apply All to Prefab", nullptr, false, changed || !m_scene->Document().Descendants(one).empty()))
-                        ApplyPrefabOverrides(selection.front());
-                    if (ImGui::MenuItem("Revert All", nullptr, false, changed))
-                        RevertPrefabOverrides(selection.front());
-                    ImGui::Separator();
-                    if (ImGui::MenuItem("Unpack Prefab"))
-                        UnpackPrefab(selection.front());
-                    ImGui::EndPopup();
-                }
-            }
-        }
-        widgets::EndProperties();
-    }
-
-    std::optional<Guid> Editor::PrefabPicker(const char* popup, const Guid& current)
-    {
-        // Unity's object picker for prefabs: every prefab in the project, with a search box.
-        std::optional<Guid> chosen;
-        if (!ImGui::BeginPopup(popup))
-            return chosen;
-        ImGui::SetNextItemWidth(260.f * m_scale);
-        if (ImGui::IsWindowAppearing())
-            ImGui::SetKeyboardFocusHere();
-        if (ImGui::InputTextWithHint("##search", "Search", m_pickerFilter, sizeof(m_pickerFilter)) || ImGui::IsWindowAppearing())
-            m_pickerCursor = -1;
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any))
-            ImGui::CloseCurrentPopup();
-        ImGui::BeginChild("prefabs", ImVec2(260.f * m_scale, 220.f * m_scale));
-        widgets::PickerKeys keys(m_pickerCursor);
-        if (const AssetDatabase* assets = m_viewer.Assets())
-            for (const auto& [assetPath, guid] : assets->Paths())
-            {
-                const AssetRecord* record = assets->Find(guid);
-                if (!record || record->type != AssetType::Prefab)
+                if (AddComponentGroupOf(type) != group)
                     continue;
-                if (!ContainsIgnoringCase(assetPath, m_pickerFilter))
+                if (searching && LowerAscii(label).find(wanted) == std::string::npos)
                     continue;
-                const int lit = keys.Next();
-                if (widgets::PickerRow(assetPath, guid == current, lit) || keys.Enter())
+                if (!searching && !headed)
                 {
-                    chosen = guid;
+                    // The group's header: grey, not pickable, a line above all but the first.
+                    if (&group != &allGroups.front())
+                        ImGui::Separator();
+                    ImGui::TextDisabled("%s", group.empty() ? "Other" : group.c_str());
+                    headed = true;
+                }
+                bool shown = false, removed = false;
+                for (const ComponentView& component : m_inspected.components)
+                    if (component.type == type)
+                    {
+                        shown = !m_inspected.someHidden;
+                        removed = component.removed;
+                    }
+                const bool first = !any && !shown;
+                any = any || !shown;
+                if (!searching)
+                    ImGui::Indent(10.f * m_scale);
+                const bool picked = ImGui::MenuItem(label.c_str(), nullptr, false, !shown);
+                if (shown)
+                    ImGui::SetItemTooltip(removed ? "Removed here: right-click its header > Restore" : "Already there");
+                if (searching && !group.empty())
+                {
+                    // Its group, in grey, at the row's right.
+                    ImGui::SameLine();
+                    const float groupWidth = ImGui::CalcTextSize(group.c_str()).x;
+                    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - groupWidth));
+                    ImGui::TextDisabled("%s", group.c_str());
+                }
+                if (!searching)
+                    ImGui::Unindent(10.f * m_scale);
+                if (picked || (enter && first))
+                {
+                    RunComponentCommand(ComponentCommand::Action::Add, type, label);
                     ImGui::CloseCurrentPopup();
                 }
             }
-        ImGui::EndChild();
-        ImGui::EndPopup();
+        }
+        if (!any)
+            ImGui::TextDisabled("No component to add by that name");
+    }
+    ImGui::EndChild();
+    ImGui::EndPopup();
+}
+
+void Editor::RunComponentCommand(ComponentCommand::Action action, const std::string& type, const std::string& label)
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    auto command = std::make_unique<ComponentCommand>(action, m_scene->Selection(), type, label);
+    const ComponentCommand* run = command.get();
+    std::string refused;
+    command->ReportTo(&refused);
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    if (m_history.UndoCount() == before)
+    {
+        log::warning("%s %s: %s.", action == ComponentCommand::Action::Add ? "Couldn't add" : "Couldn't change", label.c_str(),
+            refused.empty() ? "nothing to do" : refused.c_str());
+        return;
+    }
+    // Kept in the history, so still there to ask.
+    if (run->ErasedOverrides() > 0)
+        log::info("%s removed: %zu override(s) on it went with it (undo brings them back).", label.c_str(), run->ErasedOverrides());
+}
+
+void Editor::DrawPrefabField(const Guid& prefabGuid, bool mixed)
+{
+    if (!widgets::BeginProperties("prefab"))
+        return;
+    widgets::PropertyLabel("Prefab");
+    const auto& builtin = BuiltinPrefabName(prefabGuid);
+    if (!builtin.empty() && !mixed)
+    {
+        // A built-in prefab has no file: nothing to show in the Explorer or swap.
+        ImGui::TextDisabled("%s (built in)", BuiltinDisplayName(builtin).c_str());
+        ImGui::SetItemTooltip("Shipped with the engine. An Empty is just a transform, for organising the scene (drag "
+                              "instances onto its row to put them in it) or holding components (lights, water, terrain).");
+        widgets::EndProperties();
+        return;
+    }
+    const auto& path = m_viewer.AssetPath(prefabGuid);
+    const std::string guidStr = prefabGuid.ToString();
+    const std::string label = mixed ? std::string(widgets::kMixedValue)
+        : path.empty() ? "Missing (" + guidStr.substr(0, 8) + ")"
+                           : ToUtf8(FromUtf8(path).stem());
+    const widgets::AssetFieldClick click = widgets::AssetField("prefab", label.c_str());
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::BeginTooltip();
+        if (mixed)
+            ImGui::TextUnformatted("The selected instances use different prefabs.");
+        else if (path.empty())
+            ImGui::Text("This prefab is missing (GUID %s): its instances are kept, not drawn.", guidStr.c_str());
+        else
+            ImGui::TextUnformatted(path.c_str());
+        ImGui::TextDisabled("Click to show it in the Explorer; pick or drop another prefab to swap it.");
+        ImGui::EndTooltip();
+    }
+    if (click == widgets::AssetFieldClick::Field && !mixed && !path.empty())
+    {
+        RevealAsset(path);
+        return;
+    }
+    // Drop another prefab from the Explorer on it: every selected instance takes it.
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
+        {
+            const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+            const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
+            if (record && record->type == AssetType::Prefab)
+                ReplacePrefab(record->guid);
+            else
+                log::warning("%s can't go in Prefab: it takes a prefab.", dropped.c_str());
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (click == widgets::AssetFieldClick::Picker)
+    {
+        m_pickerFilter[0] = 0;
+        ImGui::OpenPopup("prefabPicker");
+    }
+    if (const std::optional<Guid> chosen = PrefabPicker("prefabPicker", mixed ? Guid() : prefabGuid))
+    {
+        ReplacePrefab(*chosen);
+        return;
+    }
+    // Open (Unity's button by the prefab): prefab edit mode.
+    if (!mixed && !path.empty())
+    {
+        widgets::PropertyLabel("");
+        if (ImGui::SmallButton("Open Prefab"))
+            OpenPrefab(prefabGuid);
+        ImGui::SetItemTooltip("Edit %s on its own (prefab edit mode)", path.c_str());
+        // Unity's Overrides menu, for one selected instance (not a part).
+        const std::vector<std::string>& selection = m_scene->Selection();
+        const flecs::entity one = selection.size() == 1 ? m_scene->Document().Find(selection.front()) : flecs::entity();
+        if (one && !SceneDocument::IsPart(one) && !one.has<PrefabMissing>())
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Overrides"))
+                ImGui::OpenPopup("overridesMenu");
+            ImGui::SetItemTooltip("Apply this instance's changes to %s, or revert them", path.c_str());
+            if (ImGui::BeginPopup("overridesMenu"))
+            {
+                const bool changed = !m_scene->Document().GetEdits(one).Empty();
+                if (ImGui::MenuItem("Apply All to Prefab", nullptr, false, changed || !m_scene->Document().Descendants(one).empty()))
+                    ApplyPrefabOverrides(selection.front());
+                if (ImGui::MenuItem("Revert All", nullptr, false, changed))
+                    RevertPrefabOverrides(selection.front());
+                ImGui::Separator();
+                if (ImGui::MenuItem("Unpack Prefab"))
+                    UnpackPrefab(selection.front());
+                ImGui::EndPopup();
+            }
+        }
+    }
+    widgets::EndProperties();
+}
+
+std::optional<Guid> Editor::PrefabPicker(const char* popup, const Guid& current)
+{
+    // Unity's object picker for prefabs: every prefab in the project, with a search box.
+    std::optional<Guid> chosen;
+    if (!ImGui::BeginPopup(popup))
         return chosen;
-    }
-
-    void Editor::SwapNestedPrefab(const Guid& prefab)
+    ImGui::SetNextItemWidth(260.f * m_scale);
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    if (ImGui::InputTextWithHint("##search", "Search", m_pickerFilter, sizeof(m_pickerFilter)) || ImGui::IsWindowAppearing())
+        m_pickerCursor = -1;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any))
+        ImGui::CloseCurrentPopup();
+    ImGui::BeginChild("prefabs", ImVec2(260.f * m_scale, 220.f * m_scale));
+    widgets::PickerKeys keys(m_pickerCursor);
+    if (const AssetDatabase* assets = m_viewer.Assets())
     {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        const std::string path = m_viewer.AssetPath(prefab);
-        auto command = std::make_unique<SwapNestedPrefabCommand>(m_scene->Selection(), prefab, ToUtf8(FromUtf8(path).stem()));
-        const SwapNestedPrefabCommand* swap = command.get();
-        std::string refused;
-        command->ReportTo(&refused);
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() == before)
+        for (const auto& [assetPath, guid] : assets->Paths())
         {
-            if (!refused.empty())
-                log::warning("Not swapped: %s.", refused.c_str());
-            return;
+            const AssetRecord* record = assets->Find(guid);
+            if (!record || record->type != AssetType::Prefab)
+                continue;
+            if (!ContainsIgnoringCase(assetPath, m_pickerFilter))
+                continue;
+            const int lit = keys.Next();
+            if (widgets::PickerRow(assetPath, guid == current, lit) || keys.Enter())
+            {
+                chosen = guid;
+                ImGui::CloseCurrentPopup();
+            }
         }
-        if (swap->DroppedOverrides() > 0)
-            log::warning("Swapped to %s: %zu change(s) inside the old prefab were left out (undo brings them back).", path.c_str(),
+    }
+    ImGui::EndChild();
+    ImGui::EndPopup();
+    return chosen;
+}
+
+void Editor::SwapNestedPrefab(const Guid& prefab)
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    const std::string& path = m_viewer.AssetPath(prefab);
+    auto command = std::make_unique<SwapNestedPrefabCommand>(m_scene->Selection(), prefab, ToUtf8(FromUtf8(path).stem()));
+    const SwapNestedPrefabCommand* swap = command.get();
+    std::string refused;
+    command->ReportTo(&refused);
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    if (m_history.UndoCount() == before)
+    {
+        if (!refused.empty())
+            log::warning("Not swapped: %s.", refused.c_str());
+        return;
+    }
+    if (swap->DroppedOverrides() > 0)
+        log::warning("Swapped to %s: %zu change(s) inside the old prefab were left out (undo brings them back).", path.c_str(),
                 swap->DroppedOverrides());
-        if (swap->MovedOut() > 0)
-            log::info("Swapped to %s: %zu instance(s) placed inside the old prefab moved to the top level, where they were.",
+    if (swap->MovedOut() > 0)
+        log::info("Swapped to %s: %zu instance(s) placed inside the old prefab moved to the top level, where they were.",
                 path.c_str(), swap->MovedOut());
-    }
+}
 
-    void Editor::ReplacePrefab(const Guid& prefab)
-    {
-        if (!m_scene || m_scene->Selection().empty())
-            return;
-        const std::string path = m_viewer.AssetPath(prefab);
-        auto command = std::make_unique<ReplacePrefabCommand>(m_scene->Selection(), prefab, ToUtf8(FromUtf8(path).stem()));
-        const ReplacePrefabCommand* replace = command.get();
-        const size_t before = m_history.UndoCount();
-        Execute(std::move(command));
-        if (m_history.UndoCount() > before && replace->DroppedOverrides() > 0)
-            log::warning("Replaced the prefab with %s: %zu override(s) of components it doesn't have were left out (undo brings them back).",
-                path.c_str(), replace->DroppedOverrides());
-    }
+void Editor::ReplacePrefab(const Guid& prefab)
+{
+    if (!m_scene || m_scene->Selection().empty())
+        return;
+    
+    const std::string& path = m_viewer.AssetPath(prefab);
+    auto command = std::make_unique<ReplacePrefabCommand>(m_scene->Selection(), prefab, ToUtf8(FromUtf8(path).stem()));
+    const ReplacePrefabCommand* replace = command.get();
+    const size_t before = m_history.UndoCount();
+    Execute(std::move(command));
+    
+    if (m_history.UndoCount() > before && replace->DroppedOverrides() > 0)
+        log::warning("Replaced the prefab with %s: %zu override(s) of components it doesn't have were left out (undo brings them back).",
+            path.c_str(), replace->DroppedOverrides());
+}
 
-    std::string Editor::AssetLabel(const Json::Value& value) const
+std::string Editor::AssetLabel(const Json::Value& value) const
+{
+    const bool isString = value.isString();
+    const std::string& text = isString ? value.asString() : std::string();
+    if (text.empty())
+        return "None";
+    const std::optional<Guid> guid = Guid::Parse(text);
+    const std::string path = guid ? m_viewer.AssetPath(*guid) : std::string();
+    if (path.empty())
     {
-        const std::string text = value.isString() ? value.asString() : std::string();
-        if (text.empty())
-            return "None";
-        const std::optional<Guid> guid = Guid::Parse(text);
-        const std::string path = guid ? m_viewer.AssetPath(*guid) : std::string();
-        if (path.empty())
-        {
-            // (An animation clip: one of a mesh file's, by its own GUID. Animation A2.)
-            if (const std::string clip = guid ? m_viewer.ClipLabel(*guid) : std::string(); !clip.empty())
-                return clip;
-            return "Missing (" + text.substr(0, 8) + ")";
-        }
-        return ToUtf8(FromUtf8(path).stem());   // the asset's name, as Unity shows it
+        // (An animation clip: one of a mesh file's, by its own GUID. Animation A2.)
+        const std::string clip = guid ? m_viewer.ClipLabel(*guid) : std::string();
+        if (!clip.empty())
+            return clip;
+        return "Missing (" + text.substr(0, 8) + ")";
     }
+    return ToUtf8(FromUtf8(path).stem());   // the asset's name, as Unity shows it
+}
 
     // An edit goes to every selected instance that has this field (as in Unity's multi-editing),
     // each against its own prefab: choosing a prefab's own value removes that instance's override
     // rather than storing a copy of it. `value` null: revert.
-    void Editor::SetFieldValue(const ComponentView& component, const FieldView& field, const Json::Value& value, uint64_t gesture)
+void Editor::SetFieldValue(const ComponentView& component, const FieldView& field, const Json::Value& value, uint64_t gesture)
+{
+    SceneDocument& document = m_scene->Document();
+    if (m_playing)
     {
-        SceneDocument& document = m_scene->Document();
-        if (m_playing)
+        // Playing: the running game's objects, not the scene (no undo step; Stop puts them back).
+        // "Revert to Prefab Value" (null) gives the prefab's.
+        const Json::Value& given = value.isNull() ? field.prefabValue : value;
+        GameRuntime* runtime = m_viewer.Runtime();
+        if (!runtime || given.isNull() || !GameRuntime::CanEditField(component.type, field.name))
         {
-            // Playing: the running game's objects, not the scene (no undo step; Stop puts them back).
-            // "Revert to Prefab Value" (null) gives the prefab's.
-            const Json::Value& given = value.isNull() ? field.prefabValue : value;
-            GameRuntime* runtime = m_viewer.Runtime();
-            if (!runtime || given.isNull() || !GameRuntime::CanEditField(component.type, field.name))
-            {
-                RefuseWhilePlaying("Can't edit the scene");
-                return;
-            }
-            for (const std::string& selected : m_scene->Selection())
-                if (const flecs::entity other = document.Find(selected))
-                    runtime->EditField(other, component.type, field.name, given);
+            RefuseWhilePlaying("Can't edit the scene");
             return;
         }
-        std::vector<OverrideCommand::Change> changes;
         for (const std::string& selected : m_scene->Selection())
-        {
-            const flecs::entity other = document.Find(selected);
-            std::string componentId;
-            Json::Value prefabValue;
-            if (!other || !FindField(other, component.type, field.name, componentId, prefabValue))
-                continue;
-            // An added component has no prefab value: what's chosen is its value ("" = none).
-            const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
-            if (added)
-                changes.push_back({ selected, componentId, field.name, value.isNull() ? Json::Value("") : value });
-            else
-                changes.push_back({ selected, componentId, field.name, value.isNull() || value == prefabValue ? Json::Value() : value });
-        }
-        Execute(std::make_unique<OverrideCommand>(std::move(changes), field.label, gesture));
+            if (const flecs::entity other = document.Find(selected))
+                runtime->EditField(other, component.type, field.name, given);
+        return;
     }
+    std::vector<OverrideCommand::Change> changes;
+    changes.reserve(m_scene->Selection().size()); // Pre-allocate vector with reserve
+    for (const std::string& selected : m_scene->Selection())
+    {
+        const flecs::entity other = document.Find(selected);
+        std::string componentId;
+        Json::Value prefabValue;
+        if (!other || !FindField(other, component.type, field.name, componentId, prefabValue))
+            continue;
+        // An added component has no prefab value: what's chosen is its value ("" = none).
+        const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
+        if (added)
+            changes.push_back({ selected, componentId, field.name, value.isNull() ? Json::Value("") : value });
+        else
+            changes.push_back({ selected, componentId, field.name, value.isNull() || value == prefabValue ? Json::Value() : value });
+    }
+    Execute(std::make_unique<OverrideCommand>(std::move(changes), field.label, gesture));
+}
 
     void Editor::SetThemeLink(const ComponentView& component, const FieldView& field, const std::string& link)
     {
@@ -2261,145 +2333,152 @@ namespace ray
         Execute(std::make_unique<OverrideCommand>(std::move(changes), link.empty() ? field.label + " (unlinked)" : field.label + " (linked)", 0));
     }
 
-    void Editor::DrawThemeChoice()
+void Editor::DrawThemeChoice()
+{
+    // The fields a Theme gives values to, on this object's own components.
+    struct Themed
     {
-        // The fields a Theme gives values to, on this object's own components.
-        struct Themed
-        {
-            const ComponentView* component;
-            const FieldView* field;
-            const char* role;
-        };
-        std::vector<Themed> themed;
-        std::vector<std::string> types;   // (what the object is: a Panel on a Button takes Button)
-        for (const ComponentView& component : m_inspected.components)
-            if (!component.removed)
-                types.push_back(component.type);
-        const ThemeObject object = ThemeObjectOf(types);
-        for (const ComponentView& component : m_inspected.components)
-            if (!component.removed)
-                for (const FieldView& field : component.fields)
-                    if (field.themable && field.spec)
-                        if (const ValueType* type = FindValueType(component.type))
-                            if (const char* role = ThemeRoleOf(*type, *field.spec, object))
-                                themed.push_back({ &component, &field, role });
-        if (themed.empty())
-            return;
-
-        // Shown: the Theme they're all linked to, None, or Mixed (some linked elsewhere, or by hand).
-        std::optional<Guid> shown;
-        bool none = true, mixed = false;
-        for (const Themed& t : themed)
-        {
-            Guid theme;
-            std::string id;
-            const bool linked = ParseThemeLink(t.field->themeLink, theme, id);
-            none = none && !linked;
-            if (!linked)
-                continue;
-            if (shown && *shown != theme)
-                mixed = true;
-            shown = theme;
-        }
-        std::string current = none ? "None" : mixed || !shown ? "Mixed" : ToUtf8(FromUtf8(m_viewer.AssetPath(*shown)).stem());
-        if (!none && !mixed && current.empty())
-            current = "(missing theme)";
-
-        std::optional<Guid> chosen;
-        bool chooseNone = false;
-        if (widgets::BeginProperties("themeChoice"))
-        {
-            widgets::PropertyLabel("Theme");
-            const bool labelHovered = ImGui::IsItemHovered();
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##theme", current.c_str()))
-            {
-                if (ImGui::Selectable("None", none))
-                    chooseNone = true;
-                bool any = false;
-                if (const AssetDatabase* assets = m_viewer.Assets())
-                    for (const auto& [path, guid] : assets->Paths())
-                        if (const AssetRecord* record = assets->Find(guid); record && record->type == AssetType::Theme)
+        const ComponentView* component;
+        const FieldView* field;
+        const char* role;
+    };
+    std::vector<Themed> themed;
+    std::vector<std::string> types;   // (what the object is: a Panel on a Button takes Button)
+    for (const ComponentView& component : m_inspected.components)
+        if (!component.removed)
+            types.push_back(component.type);
+    const ThemeObject& object = ThemeObjectOf(types);
+    for (const ComponentView& component : m_inspected.components)
+        if (!component.removed)
+            for (const FieldView& field : component.fields)
+                if (field.themable && field.spec)
+                {
+                    if (const ValueType* type = FindValueType(component.type))
+                    {
+                        if (const char* role = ThemeRoleOf(*type, *field.spec, object))
                         {
-                            any = true;
-                            ImGui::PushID(path.c_str());
-                            if (ImGui::Selectable(ToUtf8(FromUtf8(path).stem()).c_str(), !none && !mixed && shown == guid))
-                                chosen = guid;
-                            ImGui::SetItemTooltip("%s", path.c_str());
-                            ImGui::PopID();
+                            themed.push_back({ &component, &field, role });
                         }
-                if (!any)
-                    ImGui::TextDisabled("No theme yet: Explorer > right-click > Create > Theme");
-                ImGui::EndCombo();
-            }
-            if (labelHovered || ImGui::IsItemHovered())
-                ImGui::SetTooltip("A Theme gives this object's colours, sizes, corners and font its values (they show the value's name, "
-                                  "and follow the theme when it changes). None: its own values again. Make a theme in the Explorer: "
-                                  "right-click > Create > Theme. Each object chooses its own (its children have their own list).");
-            widgets::EndProperties();
-        }
-        if (!chosen && !chooseNone)
-            return;
+                    }
+                }
+    if (themed.empty())
+        return;
 
-        // Every field linked to the chosen Theme's value for it (left as it is if the Theme has none), or
-        // every link taken off, values kept: one undo step.
-        std::vector<OverrideCommand::Change> changes;
-        const ThemeData* theme = chosen ? LoadedTheme(*chosen) : nullptr;
-        for (const Themed& t : themed)
-        {
-            std::string link;
-            if (theme)
-            {
-                const ThemeValue* value = theme->Find(t.role);
-                if (!value || !ThemeKindFits(value->kind, *t.field->spec))
-                    continue;
-                link = MakeThemeLink(*chosen, value->id);
-            }
-            if (link == t.field->themeLink)
-                continue;
-            AddThemeLinkChanges(*t.component, *t.field, link, changes);
-        }
-        if (chooseNone)   // (links made by hand, outside the roles, come off too)
-            for (const ComponentView& component : m_inspected.components)
-                for (const FieldView& field : component.fields)
-                    if (!field.themeLink.empty() && field.spec && !ThemeRoleOf(*FindValueType(component.type), *field.spec, object))
-                        AddThemeLinkChanges(component, field, "", changes);
-        if (changes.empty())
-        {
-            if (chosen)
-                log::warning("%s has none of the values this object takes (Button, Control, Panel, Border, Corners, Text, Body Size, "
-                             "Button Text Size, Body Font, Mark, Track, Accent): nothing linked.", current.c_str());
-            return;
-        }
-        Execute(std::make_unique<OverrideCommand>(std::move(changes), chooseNone ? std::string("Theme: None") : "Theme: " +
-            ToUtf8(FromUtf8(m_viewer.AssetPath(*chosen)).stem()), 0));
-    }
-
-    void Editor::AddThemeLinkChanges(const ComponentView& component, const FieldView& field, const std::string& link,
-        std::vector<OverrideCommand::Change>& changes)
+    // Shown: the Theme they're all linked to, None, or Mixed (some linked elsewhere, or by hand).
+    std::optional<Guid> shown;
+    bool none = true, mixed = false;
+    for (const Themed& t : themed)
     {
-        SceneDocument& document = m_scene->Document();
-        const std::string linkName = field.name + kThemeLinkSuffix;
-        // Unlinked, the field keeps what it showed (the Theme's value), so nothing jumps.
-        const ThemeValue* was = field.themeLink.empty() ? nullptr : LinkedValue(field.themeLink);
-        for (const std::string& selected : m_scene->Selection())
+        Guid theme;
+        std::string id;
+        const bool linked = ParseThemeLink(t.field->themeLink, theme, id);
+        none = none && !linked;
+        if (!linked)
+            continue;
+        if (shown && *shown != theme)
+            mixed = true;
+        shown = theme;
+    }
+    std::string current = none ? "None" : mixed || !shown ? "Mixed" : ToUtf8(FromUtf8(m_viewer.AssetPath(*shown)).stem());
+    if (!none && !mixed && current.empty())
+        current = "(missing theme)";
+
+    std::optional<Guid> chosen;
+    bool chooseNone = false;
+    if (widgets::BeginProperties("themeChoice"))
+    {
+        widgets::PropertyLabel("Theme");
+        const bool labelHovered = ImGui::IsItemHovered();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##theme", current.c_str()))
         {
-            const flecs::entity other = document.Find(selected);
-            std::string componentId;
-            Json::Value prefabLink;
-            if (!other || !FindField(other, component.type, linkName, componentId, prefabLink))
+            if (ImGui::Selectable("None", none))
+                chooseNone = true;
+            bool any = false;
+            const AssetDatabase* assets = m_viewer.Assets();
+            if (assets)
+                for (const auto& [path, guid] : assets->Paths())
+                    if (const AssetRecord* record = assets->Find(guid); record && record->type == AssetType::Theme)
+                    {
+                        any = true;
+                        ImGui::PushID(path.c_str());
+                        if (ImGui::Selectable(ToUtf8(FromUtf8(path).stem()).c_str(), !none && !mixed && shown == guid))
+                            chosen = guid;
+                        ImGui::SetItemTooltip("%s", path.c_str());
+                        ImGui::PopID();
+                    }
+            if (!any)
+                ImGui::TextDisabled("No theme yet: Explorer > right-click > Create > Theme");
+            ImGui::EndCombo();
+        }
+        if (labelHovered || ImGui::IsItemHovered())
+            ImGui::SetTooltip("A Theme gives this object's colours, sizes, corners and font its values (they show the value's name, "
+                              "and follow the theme when it changes). None: its own values again. Make a theme in the Explorer: "
+                              "right-click > Create > Theme. Each object chooses its own (its children have their own list).");
+        widgets::EndProperties();
+    }
+    if (!chosen && !chooseNone)
+        return;
+
+    // Every field linked to the chosen Theme's value for it (left as it is if the Theme has none), or
+    // every link taken off, values kept: one undo step.
+    std::vector<OverrideCommand::Change> changes;
+    const ThemeData* theme = chosen ? LoadedTheme(*chosen) : nullptr;
+    for (const Themed& t : themed)
+    {
+        std::string link;
+        if (theme)
+        {
+            const ThemeValue* value = theme->Find(t.role);
+            if (!value || !ThemeKindFits(value->kind, *t.field->spec))
                 continue;
-            const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
-            changes.push_back({ selected, componentId, linkName, added || link != prefabLink.asString() ? Json::Value(link) : Json::Value() });
-            if (link.empty() && was)
-            {
-                Json::Value value = was->value;
-                if (field.spec && (field.spec->kind == ValueKind::Number || field.spec->kind == ValueKind::Whole) && field.spec->max > field.spec->min)
-                    value = std::clamp(value.asDouble(), double(field.spec->min), double(field.spec->max));
-                changes.push_back({ selected, componentId, field.name, value });
-            }
+            link = MakeThemeLink(*chosen, value->id);
+        }
+        if (link == t.field->themeLink)
+            continue;
+        AddThemeLinkChanges(*t.component, *t.field, link, changes);
+    }
+    if (chooseNone)   // (links made by hand, outside the roles, come off too)
+        for (const ComponentView& component : m_inspected.components)
+            for (const FieldView& field : component.fields)
+                if (!field.themeLink.empty() && field.spec && !ThemeRoleOf(*FindValueType(component.type), *field.spec, object))
+                    AddThemeLinkChanges(component, field, "", changes);
+    if (changes.empty())
+    {
+        if (chosen)
+            log::warning("%s has none of the values this object takes (Button, Control, Panel, Border, Corners, Text, Body Size, "
+                         "Button Text Size, Body Font, Mark, Track, Accent): nothing linked.", current.c_str());
+        return;
+    }
+    Execute(std::make_unique<OverrideCommand>(std::move(changes), chooseNone ? std::string("Theme: None") : "Theme: " +
+        ToUtf8(FromUtf8(m_viewer.AssetPath(*chosen)).stem()), 0));
+}
+
+void Editor::AddThemeLinkChanges(const ComponentView& component, const FieldView& field, const std::string& link,
+    std::vector<OverrideCommand::Change>& changes)
+{
+    SceneDocument& document = m_scene->Document();
+    const std::string linkName = field.name + kThemeLinkSuffix;
+    const bool isNumberOrWhole = field.spec && (field.spec->kind == ValueKind::Number || field.spec->kind == ValueKind::Whole) && field.spec->max > field.spec->min;
+    const ThemeValue* was = field.themeLink.empty() ? nullptr : LinkedValue(field.themeLink);
+    for (const std::string& selected : m_scene->Selection())
+    {
+        const flecs::entity other = document.Find(selected);
+        std::string componentId;
+        Json::Value prefabLink;
+        if (!other || !FindField(other, component.type, linkName, componentId, prefabLink))
+            continue;
+        const bool added = SceneDocument::AddedComponents(other).count(componentId) != 0;
+        changes.push_back({ selected, componentId, linkName, added || link != prefabLink.asString() ? Json::Value(link) : Json::Value() });
+        if (link.empty() && was)
+        {
+            Json::Value value = was->value;
+            if (isNumberOrWhole)
+                value = std::clamp(value.asDouble(), double(field.spec->min), double(field.spec->max));
+            changes.push_back({ selected, componentId, field.name, value });
         }
     }
+}
 
     void Editor::ThemeLinkMenu(const ComponentView& component, const FieldView& field)
     {
@@ -2438,52 +2517,65 @@ namespace ray
         ImGui::EndMenu();
     }
 
-    void Editor::DrawThemeLinkedField(const ComponentView& component, const FieldView& field, bool labelHovered)
-    {
-        // The value's name in a box, as an asset field: the Theme decides it. Click: the Theme in the
-        // Explorer and the Inspector; the dot: pick another value; right-click: unlink, revert.
-        Guid themeGuid;
-        std::string id;
-        ParseThemeLink(field.themeLink, themeGuid, id);
-        const ThemeValue* value = LinkedValue(field.themeLink);
-        const std::string themePath = m_viewer.AssetPath(themeGuid);
-        const std::string shown = value ? value->name + "  (" + (themePath.empty() ? std::string("theme") : ToUtf8(FromUtf8(themePath).stem())) + ")"
+void Editor::DrawThemeLinkedField(const ComponentView& component, const FieldView& field, bool labelHovered)
+{
+    // The value's name in a box, as an asset field: the Theme decides it. Click: the Theme in the
+    // Explorer and the Inspector; the dot: pick another value; right-click: unlink, revert.
+    Guid themeGuid;
+    std::string id;
+    ParseThemeLink(field.themeLink, themeGuid, id);
+    const ThemeValue* value = LinkedValue(field.themeLink);
+    const std::string& themePath = m_viewer.AssetPath(themeGuid);
+    const std::string shown = value ? value->name + "  (" + (themePath.empty() ? std::string("theme") : ToUtf8(FromUtf8(themePath).stem())) + ")"
                                         : std::string("(missing theme value: its own value is used)");
-        const widgets::AssetFieldClick click = widgets::AssetField("themeLink", shown.c_str());
-        const bool fieldHovered = ImGui::IsItemHovered();
-        if (click == widgets::AssetFieldClick::Field && !themePath.empty())
-        {
-            RevealAsset(themePath);
-            InspectAsset(themePath);
-        }
-        if (click == widgets::AssetFieldClick::Picker)
-            ImGui::OpenPopup("themeValues");
-        if (ImGui::BeginPopup("themeValues"))
-        {
-            ThemeLinkMenu(component, field);
-            if (ImGui::MenuItem("Unlink (keep the value)"))
-                SetThemeLink(component, field, "");
-            ImGui::EndPopup();
-        }
-        if (fieldHovered || labelHovered)
-            ImGui::SetTooltip("Linked to a Theme value: it changes when the theme does. Right-click to unlink it.");
-        if ((fieldHovered || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
-            ImGui::OpenPopup("linked");
-        if (ImGui::BeginPopup("linked"))
-        {
-            if (ImGui::MenuItem("Unlink (keep the value)"))
-                SetThemeLink(component, field, "");
-            ThemeLinkMenu(component, field);
-            if (ImGui::MenuItem("Revert to Prefab Value", nullptr, false, field.overridden && !component.added))
-            {
-                SetFieldValue(component, field, Json::Value());
-                FieldView link = field;
-                link.name = field.name + kThemeLinkSuffix;
-                SetFieldValue(component, link, Json::Value());
-            }
-            ImGui::EndPopup();
-        }
+    const widgets::AssetFieldClick click = widgets::AssetField("themeLink", shown.c_str());
+    const bool fieldHovered = ImGui::IsItemHovered();
+    
+    if (click == widgets::AssetFieldClick::Field && !themePath.empty())
+    {
+        RevealAsset(themePath);
+        InspectAsset(themePath);
+        return;
     }
+    
+    if (click == widgets::AssetFieldClick::Picker)
+    {
+        ImGui::OpenPopup("themeValues");
+        return;
+    }
+    
+    if (ImGui::BeginPopup("themeValues"))
+    {
+        ThemeLinkMenu(component, field);
+        if (ImGui::MenuItem("Unlink (keep the value)"))
+            SetThemeLink(component, field, "");
+        ImGui::EndPopup();
+    }
+    
+    if (fieldHovered || labelHovered)
+        ImGui::SetTooltip("Linked to a Theme value: it changes when the theme does. Right-click to unlink it.");
+    
+    if ((fieldHovered || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+    {
+        ImGui::OpenPopup("linked");
+        return;
+    }
+    
+    if (ImGui::BeginPopup("linked"))
+    {
+        if (ImGui::MenuItem("Unlink (keep the value)"))
+            SetThemeLink(component, field, "");
+        ThemeLinkMenu(component, field);
+        if (ImGui::MenuItem("Revert to Prefab Value", nullptr, false, field.overridden && !component.added))
+        {
+            SetFieldValue(component, field, Json::Value());
+            FieldView link = field;
+            link.name = field.name + kThemeLinkSuffix;
+            SetFieldValue(component, link, Json::Value());
+        }
+        ImGui::EndPopup();
+    }
+}
 
     void Editor::DrawField(const ComponentView& component, const FieldView& field)
     {
@@ -3119,176 +3211,196 @@ namespace ray
 
     // ---- Console --------------------------------------------------------------------------------
 
-    void Editor::DrawConsole()
+void Editor::DrawConsole()
+{
+    // An error while playing (a system crashed, the game's own Log::Error): the Console's tab brought
+    // to the front of its dock, once a Play, without taking the keys from the game (errors go here,
+    // not to a box: 2026-11-12).
+    const uint32_t errors = m_console.Count(ConsoleLog::Level::Error);
+    if (errors < m_playErrorsBefore)
+        m_playErrorsBefore = errors;   // (Cleared)
+    if (m_playing && !m_consoleRaised && errors > m_playErrorsBefore)
     {
-        // An error while playing (a system crashed, the game's own Log::Error): the Console's tab brought
-        // to the front of its dock, once a Play, without taking the keys from the game (errors go here,
-        // not to a box: 2026-11-12).
-        const uint32_t errors = m_console.Count(ConsoleLog::Level::Error);
-        if (errors < m_playErrorsBefore)
-            m_playErrorsBefore = errors;   // (Cleared)
-        if (m_playing && !m_consoleRaised && errors > m_playErrorsBefore)
-        {
-            m_consoleRaised = true;
-            if (ImGuiWindow* window = ImGui::FindWindowByName("Console"); window && window->DockNode && window->DockNode->TabBar)
-                window->DockNode->TabBar->NextSelectedTabId = window->TabId;
-        }
-        const bool visible = ImGui::Begin("Console", nullptr, kPanelFlags);
-        KeepReachable();
-        if (!visible)
-        {
-            ImGui::End();
-            return;
-        }
-        if (ImGui::Button("Clear"))
-            m_console.Clear();
-        ImGui::SameLine();
-        // Copy: the lines shown (the filters and search apply), for pasting a build error into a chat
-        // (2026-11-08: "would be very nice to be able to copy console errors from the editor").
-        const bool copyShown = ImGui::Button("Copy");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Copies the lines shown: untick Info and Warnings first to copy only the errors.\n"
-                              "Right-click a line to copy just that one.");
-        ImGui::SameLine();
-        ImGui::Checkbox(("Info " + std::to_string(m_console.Count(ConsoleLog::Level::Info))).c_str(), &m_showInfo);
-        ImGui::SameLine();
-        ImGui::Checkbox(("Warnings " + std::to_string(m_console.Count(ConsoleLog::Level::Warning))).c_str(), &m_showWarnings);
-        ImGui::SameLine();
-        ImGui::Checkbox(("Errors " + std::to_string(m_console.Count(ConsoleLog::Level::Error))).c_str(), &m_showErrors);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##filter", "Search", m_consoleFilter, sizeof(m_consoleFilter));
-        ImGui::Separator();
-
-        const std::vector<ConsoleLog::Message> messages = m_console.Snapshot();
-        std::vector<const ConsoleLog::Message*> shown;
-        for (const ConsoleLog::Message& message : messages)
-        {
-            const bool levelShown = message.level == ConsoleLog::Level::Info ? m_showInfo
-                : message.level == ConsoleLog::Level::Warning              ? m_showWarnings
-                                                                           : m_showErrors;
-            if (levelShown && ContainsIgnoringCase(message.text, m_consoleFilter))
-                shown.push_back(&message);
-        }
-        if (copyShown)
-        {
-            std::string text;
-            for (const ConsoleLog::Message* message : shown)
-                text += message->text + "\n";
-            ImGui::SetClipboardText(text.c_str());
-        }
-
-        ImGui::BeginChild("messages", ImVec2(0.f, 0.f), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-        const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f;
-        ImGuiListClipper clipper;
-        clipper.Begin(int(shown.size()));
-        while (clipper.Step())
-            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
-            {
-                const ConsoleLog::Message& message = *shown[size_t(i)];
-                const ImVec4 colour = message.level == ConsoleLog::Level::Error ? ImVec4(1.f, 0.45f, 0.4f, 1.f)
-                    : message.level == ConsoleLog::Level::Warning              ? ImVec4(0.95f, 0.78f, 0.35f, 1.f)
-                                                                               : ImGui::GetStyle().Colors[ImGuiCol_Text];
-                RowShade(i);
-                ImGui::PushStyleColor(ImGuiCol_Text, colour);
-                ImGui::TextUnformatted(message.text.c_str());
-                ImGui::PopStyleColor();
-                ImGui::PushID(i);
-                if (ImGui::BeginPopupContextItem("copyLine"))
-                {
-                    if (ImGui::MenuItem("Copy"))
-                        ImGui::SetClipboardText(message.text.c_str());
-                    ImGui::EndPopup();
-                }
-                ImGui::PopID();
-                if (message.count > 1)
-                {
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("(x%u)", message.count);
-                }
-            }
-        // Follow new messages while scrolled to the bottom, as Unity's Console does.
-        const uint64_t last = m_console.LastSerial();
-        if (last != m_consoleSeen && atBottom)
-            ImGui::SetScrollHereY(1.f);
-        m_consoleSeen = last;
-        ImGui::EndChild();
-        ImGui::End();
+        m_consoleRaised = true;
+        if (ImGuiWindow* window = ImGui::FindWindowByName("Console"); window && window->DockNode && window->DockNode->TabBar)
+            window->DockNode->TabBar->NextSelectedTabId = window->TabId;
     }
+    const bool visible = ImGui::Begin("Console", nullptr, kPanelFlags);
+    KeepReachable();
+    if (!visible)
+    {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::Button("Clear"))
+        m_console.Clear();
+    ImGui::SameLine();
+    // Copy: the lines shown (the filters and search apply), for pasting a build error into a chat
+    // (2026-11-08: "would be very nice to be able to copy console errors from the editor").
+    const bool copyShown = ImGui::Button("Copy");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Copies the lines shown: untick Info and Warnings first to copy only the errors.\n"
+                          "Right-click a line to copy just that one.");
+    ImGui::SameLine();
+    ImGui::Checkbox(("Info " + std::to_string(m_console.Count(ConsoleLog::Level::Info))).c_str(), &m_showInfo);
+    ImGui::SameLine();
+    ImGui::Checkbox(("Warnings " + std::to_string(m_console.Count(ConsoleLog::Level::Warning))).c_str(), &m_showWarnings);
+    ImGui::SameLine();
+    ImGui::Checkbox(("Errors " + std::to_string(m_console.Count(ConsoleLog::Level::Error))).c_str(), &m_showErrors);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##filter", "Search", m_consoleFilter, sizeof(m_consoleFilter));
+    ImGui::Separator();
+
+    const auto& messages = m_console.Snapshot();
+    std::vector<const ConsoleLog::Message*> shown;
+    shown.reserve(messages.size());
+    for (const ConsoleLog::Message& message : messages)
+    {
+        const bool levelShown = message.level == ConsoleLog::Level::Info ? m_showInfo
+            : message.level == ConsoleLog::Level::Warning              ? m_showWarnings
+                                                                       : m_showErrors;
+        if (levelShown && ContainsIgnoringCase(message.text, m_consoleFilter))
+            shown.push_back(&message);
+    }
+    if (copyShown)
+    {
+        std::string text;
+        for (const ConsoleLog::Message* message : shown)
+            text += message->text + "\n";
+        ImGui::SetClipboardText(text.c_str());
+    }
+
+    ImGui::BeginChild("messages", ImVec2(0.f, 0.f), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f;
+    ImGuiListClipper clipper;
+    clipper.Begin(int(shown.size()));
+    while (clipper.Step())
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+        {
+            const ConsoleLog::Message& message = *shown[size_t(i)];
+            const ImVec4 colour = message.level == ConsoleLog::Level::Error ? ImVec4(1.f, 0.45f, 0.4f, 1.f)
+                : message.level == ConsoleLog::Level::Warning              ? ImVec4(0.95f, 0.78f, 0.35f, 1.f)
+                                                                               : ImGui::GetStyle().Colors[ImGuiCol_Text];
+            RowShade(i);
+            ImGui::PushStyleColor(ImGuiCol_Text, colour);
+            ImGui::TextUnformatted(message.text.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PushID(i);
+            if (ImGui::BeginPopupContextItem("copyLine"))
+            {
+                if (ImGui::MenuItem("Copy"))
+                    ImGui::SetClipboardText(message.text.c_str());
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            if (message.count > 1)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(x%u)", message.count);
+            }
+        }
+    // Follow new messages while scrolled to the bottom, as Unity's Console does.
+    const uint64_t last = m_console.LastSerial();
+    if (last != m_consoleSeen && atBottom)
+        ImGui::SetScrollHereY(1.f);
+    m_consoleSeen = last;
+    ImGui::EndChild();
+    ImGui::End();
+}
 
     // ---- Stats (over the Scene view) ------------------------------------------------------------
 
-    void Editor::DrawSceneStats(const ImVec2& origin, const ImVec2& size)
+void Editor::DrawSceneStats(const ImVec2& origin, const ImVec2& size)
+{
+    // Over the Scene's top right corner (2026-10-20: "I am starting to need some indicator
+    // of frametime/framerate in the scene view when maximized"): seen maximized and while playing,
+    // scrolling when taller than the view.
+    const float pad = 8.f * m_scale;
+    const float width = std::min(520.f * m_scale, size.x - 2.f * pad);
+    if (width < 120.f * m_scale || size.y < 80.f * m_scale)
+        return;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + size.x - width - pad, origin.y + pad));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, size.y - 2.f * pad));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(18, 20, 24, 215));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.f * m_scale);
+    if (ImGui::BeginChild("##sceneStats", ImVec2(width, 0.f),
+            ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding))
     {
-        // Over the Scene's top right corner (2026-10-20: "I am starting to need some indicator
-        // of frametime/framerate in the scene view when maximized"): seen maximized and while playing,
-        // scrolling when taller than the view.
-        const float pad = 8.f * m_scale;
-        const float width = std::min(520.f * m_scale, size.x - 2.f * pad);
-        if (width < 120.f * m_scale || size.y < 80.f * m_scale)
-            return;
-        ImGui::SetCursorScreenPos(ImVec2(origin.x + size.x - width - pad, origin.y + pad));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, size.y - 2.f * pad));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(18, 20, 24, 215));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.f * m_scale);
-        if (ImGui::BeginChild("##sceneStats", ImVec2(width, 0.f),
-                ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding))
+        // While playing: physics (docs/plans/physics.md, PH1), measured on the CPU each frame: a row
+        // of the CPU's list.
+        PhysicsLine physicsLine;
+        const GameRuntime* runtime = m_viewer.Runtime();
+        const bool playing = runtime && runtime->Playing();
+        if (playing)
         {
-            // While playing: physics (docs/plans/physics.md, PH1), measured on the CPU each frame: a row
-            // of the CPU's list.
-            PhysicsLine physicsLine;
-            const GameRuntime* runtime = m_viewer.Runtime();
-            const bool playing = runtime && runtime->Playing();
-            if (playing)
-            {
-                const PhysicsWorld::Stats& physics = runtime->Physics().LastStats();
-                physicsLine = { physics.milliseconds, physics.steps, physics.bodies, physics.moving };
-            }
-            DrawStatsPanel(m_viewer.Stats(), m_viewer.GetProfiler(), playing ? &physicsLine : nullptr);
+            const PhysicsWorld::Stats& physics = runtime->Physics().LastStats();
+            physicsLine = { physics.milliseconds, physics.steps, physics.bodies, physics.moving };
         }
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
+        DrawStatsPanel(m_viewer.Stats(), m_viewer.GetProfiler(), playing ? &physicsLine : nullptr);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void Editor::DrawPreviewedMaterial(flecs::entity instance)
+{
+    // A Material Preview (2026-11-22): the material its Materials hold, itself, to change here: as the
+    // Explorer's Inspector shows it (the file changes; every object using it shows the change).
+    if (!instance.has<MaterialPreview>())
+        return;
+
+    const MaterialSlots* slots = instance.try_get<MaterialSlots>();
+    if (!slots)
+        return;
+
+    Guid material;
+    for (const auto& [slot, guid] : slots->slots)
+        if (!guid.IsNull())
+        {
+            material = guid;
+            break;
+        }
+
+    if (material.IsNull() || !m_viewer.Assets())
+        return;
+
+    const AssetRecord* record = m_viewer.Assets()->Find(material);
+    if (!record)
+    {
+        ImGui::TextDisabled("Material Preview: pick a material in its Materials.");
+        return;
     }
 
-    void Editor::DrawPreviewedMaterial(flecs::entity instance)
-    {
-        // A Material Preview (2026-11-22): the material its Materials hold, itself, to change here: as the
-        // Explorer's Inspector shows it (the file changes; every object using it shows the change).
-        if (!instance.has<MaterialPreview>())
-            return;
-        const MaterialSlots* slots = instance.try_get<MaterialSlots>();
-        Guid material;
-        if (slots)
-            for (const auto& [slot, guid] : slots->slots)
-                if (!guid.IsNull())
-                {
-                    material = guid;
-                    break;
-                }
-        const AssetRecord* record = material.IsNull() || !m_viewer.Assets() ? nullptr : m_viewer.Assets()->Find(material);
-        if (!record)
-        {
-            ImGui::TextDisabled("Material Preview: pick a material in its Materials.");
-            return;
-        }
-        ImGui::PushID("previewed");
-        if (widgets::ComponentHeader(("Material: " + ToUtf8(FromUtf8(record->path).stem())).c_str(), widgets::Origin::Prefab))
-            DrawMaterialInspector(*record);
-        ImGui::PopID();
-        ImGui::Separator();
-    }
+    std::string materialName = ToUtf8(FromUtf8(record->path).stem());
+    ImGui::PushID("previewed");
+    if (widgets::ComponentHeader(("Material: " + materialName).c_str(), widgets::Origin::Prefab))
+        DrawMaterialInspector(*record);
+    ImGui::PopID();
+    ImGui::Separator();
+}
 
-    std::string Editor::PreviewedMaterialPath(flecs::entity instance) const
-    {
-        if (!instance || !instance.has<MaterialPreview>() || !m_viewer.Assets())
-            return {};
-        if (const MaterialSlots* slots = instance.try_get<MaterialSlots>())
-            for (const auto& [slot, guid] : slots->slots)
-                if (const AssetRecord* record = guid.IsNull() ? nullptr : m_viewer.Assets()->Find(guid))
-                    return record->path;
+std::string Editor::PreviewedMaterialPath(flecs::entity instance) const
+{
+    if (!instance || !instance.has<MaterialPreview>() || !m_viewer.Assets())
         return {};
+
+    const MaterialSlots* slots = instance.try_get<MaterialSlots>();
+    if (!slots)
+        return {};
+
+    for (const auto& [slot, guid] : slots->slots) {
+        if (guid.IsNull())
+            continue;
+
+        const AssetRecord* record = m_viewer.Assets()->Find(guid);
+        if (record)
+            return record->path;
     }
+
+    return {};
+}
 
     std::string Editor::PreviewedMaterialDragged() const
     {
