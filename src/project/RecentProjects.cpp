@@ -12,41 +12,50 @@ namespace ray
 {
     namespace fs = std::filesystem;
 
-    fs::path UserSettingsFolder()
-    {
+fs::path UserSettingsFolder()
+{
 #ifdef _WIN32
-        if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"); local && *local)
-            return fs::path(local) / "RayEngine";
+    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"); local && *local)
+        return fs::path(local) / "RayEngine";
 #else
-        if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config)
-            return fs::path(config) / "rayengine";
-        if (const char* home = std::getenv("HOME"); home && *home)
-            return fs::path(home) / ".config" / "rayengine";
+    if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config)
+        return fs::path(config) / "rayengine";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return fs::path(home) / ".config" / "rayengine";
 #endif
-        return {};
-    }
+    return {};
+}
 
     static bool Same(const fs::path& a, const fs::path& b)
     {
         return a.lexically_normal().generic_string() == b.lexically_normal().generic_string();
     }
 
-    void RecentProjects::Load(const fs::path& file)
+void RecentProjects::Load(const fs::path& file)
+{
+    m_folders.clear();
+    std::string text;
+    if (!ReadTextFile(file, text))
+        return;
+    std::istringstream lines(text);
+    std::string line;
+    m_folders.reserve(kMaxEntries);
+    while (std::getline(lines, line) && m_folders.size() < kMaxEntries)
     {
-        m_folders.clear();
-        std::string text;
-        if (!ReadTextFile(file, text))
-            return;
-        std::istringstream lines(text);
-        std::string line;
-        while (std::getline(lines, line) && m_folders.size() < kMaxEntries)
+        if (line.empty())
+            continue;
+        char lastChar = line.back();
+        while (lastChar == '\r' || lastChar == ' ')
         {
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
-                line.pop_back();
-            if (!line.empty())
-                m_folders.push_back(FromUtf8(line));
+            line.pop_back();
+            if (line.empty())
+                break;
+            lastChar = line.back();
         }
+        if (!line.empty())
+            m_folders.push_back(FromUtf8(line));
     }
+}
 
     bool RecentProjects::Save(const fs::path& file) const
     {
