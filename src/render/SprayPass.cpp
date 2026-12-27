@@ -86,43 +86,43 @@ namespace ray
         return shader::SprayOrigin(camera.x, camera.z, waterLevel);
     }
 
-    void SprayPass::Update(nvrhi::ICommandList* commandList, const donut::math::float3& origin, float waterLevel, float dt,
-        const donut::math::float2& wind, float time, float amount, const Shore& shore, Profiler* profiler)
-    {
-        if (!m_pipeline)
-            return;
-        GpuScope timing(profiler, commandList, "Spray");
-        // (A new water level: the old spray was over another sea.)
-        if (std::abs(origin.y - m_origin.y) > 1e-4f)
-            m_fresh = true;
-        PassConstants constants = {};
-        constants.origin = origin;
-        constants.dt = dt;
-        constants.previousOrigin = m_origin;
-        constants.fresh = m_fresh ? 1u : 0u;
-        constants.wind = wind;
-        constants.waterLevel = waterLevel;
-        constants.amount = amount;
-        constants.shoreOrigin = shore.origin;
-        constants.shoreSwellWay = shore.swellWay;
-        constants.shoreOmega = shore.omega;
-        constants.shoreAmplitude = shore.amplitude;
-        constants.time = time;
-        constants.curlFootprint = shore.curlFootprint;
-        const int write = m_next;
-        nvrhi::ComputeState state;
-        state.pipeline = m_pipeline;
-        state.bindings = { m_sets[write][shore.map & 1] };
-        commandList->setComputeState(state);
-        commandList->setPushConstants(&constants, sizeof(constants));
-        commandList->dispatch((SPRAY_NX + 7) / 8, 1, (SPRAY_NZ + 7) / 8);   // (a thread a column)
-        // (The fog's binding set keeps one texture: this frame's spray copied into it.)
-        commandList->copyTexture(m_result, nvrhi::TextureSlice(), m_spray[write], nvrhi::TextureSlice());
-        m_origin = origin;
-        m_fresh = false;
-        m_written = true;
-        m_next = 1 - write;
-    }
+void SprayPass::Update(nvrhi::ICommandList* commandList, const donut::math::float3& origin, float waterLevel, float dt,
+    const donut::math::float2& wind, float time, float amount, const Shore& shore, Profiler* profiler)
+{
+    if (!m_pipeline)
+        return;
+    GpuScope timing(profiler, commandList, "Spray");
+    // (A new water level: the old spray was over another sea.)
+    if (std::abs(origin.y - m_origin.y) > 1e-4f)
+        m_fresh = true;
+    PassConstants constants = {};
+    constants.origin = origin;
+    constants.dt = dt;
+    constants.previousOrigin = m_origin;
+    constants.fresh = m_fresh ? 1u : 0u;
+    constants.wind = wind;
+    constants.waterLevel = waterLevel;
+    constants.amount = amount;
+    constants.shoreOrigin = shore.origin;
+    constants.shoreSwellWay = shore.swellWay;
+    constants.shoreOmega = shore.omega;
+    constants.shoreAmplitude = shore.amplitude;
+    constants.time = time;
+    constants.curlFootprint = shore.curlFootprint;
+    const int write = m_next;
+    nvrhi::ComputeState state;
+    state.pipeline = m_pipeline;
+    state.bindings = { m_sets[write][shore.map & 1] };
+    commandList->setComputeState(state);
+    commandList->setPushConstants(&constants, sizeof(constants));
+    commandList->dispatch((SPRAY_NX + 7) / 8, 1, (SPRAY_NZ + 7) / 8);   // (a thread a column)
+    // (The fog's binding set keeps one texture: this frame's spray copied into it.)
+    commandList->copyTexture(m_result, nvrhi::TextureSlice(), m_spray[write], nvrhi::TextureSlice());
+    m_origin = origin;
+    m_fresh = false;
+    m_written = true;
+    m_next = 1 - write;
+}
 
     void SprayPass::TallyMemory(GpuMemoryTally& tally) const
     {
