@@ -73,67 +73,69 @@ namespace ray
               "reads the textures again: a short pause.";
     }
 
-    std::string BouncesHelp(uint32_t bounces)
-    {
-        // (Says it's expensive whatever it's set to: 2026-11-25.)
-        static const char* const cost = " One of the most expensive settings: each bounce costs about as much again (around a "
-                                        "millisecond each on a mid-range card); 0 costs nothing.";
-        bounces = std::min(bounces, 4u);
-        if (bounces == 0)
+std::string BouncesHelp(uint32_t bounces)
+{
+    // (Says it's expensive whatever it's set to: 2026-11-25.)
+    static const char* const cost = " One of the most expensive settings: each bounce costs about as much again (around a "
+                                    "millisecond each on a mid-range card); 0 costs nothing.";
+    bounces = std::min(bounces, 4u);
+    switch (bounces) {
+        case 0:
             return "No bounce light: direct light only, much the cheapest. Places no light shines on directly (rooms lit through a "
                    "window, the shadowed side of things) go dark." + std::string(cost);
-        if (bounces == 1)
+        case 1:
             return "Light bounces once on its way to the surface you see. Places lit only by light bouncing twice or more (deep "
                    "crevices, rooms off a lit room) come out darker." + std::string(cost);
-        if (bounces == 3)
+        case 3:
             return "Light bounces up to 3 times on its way to the surface you see (the default)." + std::string(cost);
-        if (bounces == 4)
+        case 4:
             return "Light bounces up to 4 times on its way to the surface you see: the most accurate, a little brighter indoors "
                    "than 3." + std::string(cost);
-        return "Light bounces up to " + std::to_string(bounces) + " times on its way to the surface you see. Outdoors most bounce "
-               "light comes from the first one or two." + std::string(cost);
+        default:
+            return "Light bounces up to " + std::to_string(bounces) + " times on its way to the surface you see. Outdoors most bounce "
+                   "light comes from the first one or two." + std::string(cost);
     }
+}
 
-    std::string ResolutionHelp(uint32_t mode, uint32_t width, uint32_t height, bool applies)
+std::string ResolutionHelp(uint32_t mode, uint32_t width, uint32_t height, bool applies)
+{
+    const auto& m = QualityResolution(std::min(mode, 3u));
+    if (!applies)
+        return "Rendering smaller needs a denoiser that enlarges (Edit > Graphics Settings > Denoiser) and the real-time renderer: it enlarges "
+               "the image back to the Scene view. Native until then. (Resolution Scale works with any denoiser.)";
+    char text[512];
+    if (m == QualityResolution::Native)
     {
-        const QualityResolution m = QualityResolution(std::min(mode, 3u));
-        if (!applies)
-            return "Rendering smaller needs a denoiser that enlarges (Edit > Graphics Settings > Denoiser) and the real-time renderer: it enlarges "
-                   "the image back to the Scene view. Native until then. (Resolution Scale works with any denoiser.)";
-        char text[512];
-        if (m == QualityResolution::Native)
-        {
-            std::snprintf(text, sizeof(text), "100%%: rendered at the picture's own size (%ux%u); the denoiser cleans it and smooths edges. "
-                "The sharpest and the slowest.", width, height);
-            return text;
-        }
-        const float scale = QualityResolutionScale(m);
-        const donut::math::uint2 size = ScaledRenderSize(m, width, height);
-        std::snprintf(text, sizeof(text), "%.0f%% of the picture's width and height (%.0f%% of its pixels): about %ux%u here, enlarged "
-            "by the denoiser to %ux%u. The lighting is worked out at the smaller size too, so most of the frame's cost falls with the "
-            "pixels; the denoiser rebuilds the detail, so it softens only a little.%s",
-            double(scale * 100.f), double(scale * scale * 100.f), size.x, size.y, width, height,
-            m == QualityResolution::Quality ? "" : m == QualityResolution::Balanced ? " Between Quality and Performance."
-                                                                                     : " The fastest; softest up close.");
+        std::snprintf(text, sizeof(text), "100%%: rendered at the picture's own size (%ux%u); the denoiser cleans it and smooths edges. "
+            "The sharpest and the slowest.", width, height);
         return text;
     }
+    const float scale = QualityResolutionScale(m);
+    const donut::math::uint2 size = ScaledRenderSize(m, width, height);
+    std::snprintf(text, sizeof(text), "%.0f%% of the picture's width and height (%.0f%% of its pixels): about %ux%u here, enlarged "
+        "by the denoiser to %ux%u. The lighting is worked out at the smaller size too, so most of the frame's cost falls with the "
+        "pixels; the denoiser rebuilds the detail, so it softens only a little.%s",
+        double(scale * 100.f), double(scale * scale * 100.f), size.x, size.y, width, height,
+        m == QualityResolution::Quality ? "" : m == QualityResolution::Balanced ? " Between Quality and Performance."
+                                                                                 : " The fastest; softest up close.");
+    return text;
+}
 
-    std::string ResolutionScaleHelp(uint32_t percent, uint32_t width, uint32_t height)
-    {
-        const uint32_t p = std::clamp(percent, kMinResolutionScale, 100u);
-        const char* const what = "A major performance setting: the picture is made at this share of the screen's width and height, then "
-                                 "stretched to fill it. Every pass, the lighting included, has fewer pixels to work on, so the frame's "
-                                 "cost falls about as fast as the pixels do; the picture goes softer (the game's UI stays sharp). "
-                                 "Resolution then works within this size.";
-        char text[768];
-        if (p == 100 || width == 0 || height == 0)
-            std::snprintf(text, sizeof(text), "%s%s", what, p == 100 ? " 100%: the screen's own size." : "");
-        else
-        {
-            const donut::math::uint2 size = ResolutionScaledSize(p, width, height);
-            std::snprintf(text, sizeof(text), "%s %u%%: %ux%u here, stretched to %ux%u (%.0f%% of the pixels).", what, p, size.x, size.y,
-                width, height, double(p * p) / 100.0);
-        }
-        return text;
+std::string ResolutionScaleHelp(uint32_t percent, uint32_t width, uint32_t height)
+{
+    const uint32_t p = std::clamp(percent, kMinResolutionScale, 100u);
+    const char* const what = "A major performance setting: the picture is made at this share of the screen's width and height, then "
+                             "stretched to fill it. Every pass, the lighting included, has fewer pixels to work on, so the frame's "
+                             "cost falls about as fast as the pixels do; the picture goes softer (the game's UI stays sharp). "
+                             "Resolution then works within this size.";
+    char text[768];
+    if (p == 100 || width == 0 || height == 0) {
+        std::snprintf(text, sizeof(text), "%s%s", what, p == 100 ? " 100%: the screen's own size." : "");
+    } else {
+        const donut::math::uint2 size = ResolutionScaledSize(p, width, height);
+        std::snprintf(text, sizeof(text), "%s %u%%: %ux%u here, stretched to %ux%u (%.0f%% of the pixels).", what, p, size.x, size.y,
+                      width, height, double(p * p) / 100.0);
     }
+    return text;
+}
 }
