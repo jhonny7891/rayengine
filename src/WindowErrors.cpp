@@ -15,13 +15,17 @@
 
 namespace ray
 {
-    void LogWindowErrors()
-    {
-        // (GLFW calls it on the thread that called GLFW: the main one.)
-        glfwSetErrorCallback([](int, const char* text) {
-            static std::set<std::string> said;   // (once each: some would come every frame)
-            if (said.size() < 100 && said.insert(text ? text : "").second)
-                donut::log::warning("Window: %s", text ? text : "unknown error");
-        });
-    }
+void LogWindowErrors()
+{
+    // (GLFW calls it on the thread that called GLFW: the main one.)
+    glfwSetErrorCallback([](int, const char* text) {
+        static std::set<std::string> said;   // (once each: some would come every frame)
+        if (!text) {
+            return;
+        }
+        if (said.size() < 100 && said.insert(text).second) {
+            donut::log::warning("Window: %s", text);
+        }
+    });
+}
 }
