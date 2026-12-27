@@ -220,6 +220,7 @@ namespace ray
                 const bool parts = args["include_parts"].isBool() && args["include_parts"].asBool();
                 int budget = args["max_objects"].isInt() ? std::clamp(args["max_objects"].asInt(), 1, 20000) : 300;
                 Json::Value out(Json::objectValue);
+                out["project"] = context.projectPath ? context.projectPath() : std::string();
                 out["scene"] = context.scenePath ? context.scenePath() : std::string();
                 out["unsavedChanges"] = context.sceneUnsaved && context.sceneUnsaved();
                 out["instances"] = Json::UInt64(doc->InstanceCount());
@@ -469,6 +470,7 @@ namespace ray
             Schema({}), true, [context, &server](const Json::Value&) {
                 Json::Value out(Json::objectValue);
                 out["changesAllowed"] = server.ChangesAllowed();
+                out["project"] = context.projectPath ? context.projectPath() : std::string();
                 out["scene"] = context.scenePath ? context.scenePath() : std::string();
                 out["unsavedChanges"] = context.sceneUnsaved && context.sceneUnsaved();
                 out["playing"] = context.playing && context.playing();

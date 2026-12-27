@@ -39,6 +39,7 @@ namespace ray
             m_mcp->SetInstructions(McpInstructions());
             McpContext context;
             context.document = [this]() -> SceneDocument* { return m_scene ? &m_scene->Document() : nullptr; };
+            context.projectPath = [this] { return m_viewer.ProjectFolder().string(); };
             context.scenePath = [this] { return m_viewer.OpenScenePath(); };
             context.sceneUnsaved = [this] { return SceneUnsaved(); };
             context.assets = [this] { return m_viewer.Assets(); };
