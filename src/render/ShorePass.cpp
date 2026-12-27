@@ -101,61 +101,61 @@ namespace ray
         m_setsFor = tlas;
     }
 
-    void ShorePass::Update(nvrhi::ICommandList* commandList, nvrhi::rt::IAccelStruct* tlas, const donut::math::float2& origin,
-        float waterLevel, float omega, uint64_t sceneVersion, double time, Profiler* profiler)
+void ShorePass::Update(nvrhi::ICommandList* commandList, nvrhi::rt::IAccelStruct* tlas, const donut::math::float2& origin,
+    float waterLevel, float omega, uint64_t sceneVersion, double time, Profiler* profiler)
+{
+    if (!Ready() || !tlas)
+        return;
+    if (tlas != m_setsFor)
+        MakeSets(tlas);
+    GpuScope timing(profiler, commandList, "Shore");
+    // A new swell speed or water level makes the old travel times another sea's; a new scene, too.
+    if (omega != m_omega || waterLevel != m_waterLevel || sceneVersion != m_sceneVersion)
+        m_fresh = true;
+    const bool moved = !(origin.x == m_origin.x && origin.y == m_origin.y);
+    PassConstants constants = {};
+    constants.origin = origin;
+    constants.previousOrigin = m_origin;
+    constants.waterLevel = waterLevel;
+    constants.omega = omega;
+    const int target = m_written ? 1 - m_readable : m_readable;   // (the shaders' map not being read this frame)
+    auto run = [&](nvrhi::IComputePipeline* pipeline, int set) {
+        nvrhi::ComputeState state;
+        state.pipeline = pipeline;
+        state.bindings = { m_sets[set][target] };
+        commandList->setComputeState(state);
+        commandList->setPushConstants(&constants, sizeof(constants));
+        commandList->dispatch((SHORE_N + 7) / 8, (SHORE_N + 7) / 8);
+    };
+    const bool fresh = m_fresh;
+    if (fresh || moved || time - m_tracedAt >= kRetrace || time < m_tracedAt)
     {
-        if (!Ready() || !tlas)
-            return;
-        if (tlas != m_setsFor)
-            MakeSets(tlas);
-        GpuScope timing(profiler, commandList, "Shore");
-        // A new swell speed or water level makes the old travel times another sea's; a new scene, too.
-        if (omega != m_omega || waterLevel != m_waterLevel || sceneVersion != m_sceneVersion)
-            m_fresh = true;
-        const bool moved = !(origin.x == m_origin.x && origin.y == m_origin.y);
-        PassConstants constants = {};
-        constants.origin = origin;
-        constants.previousOrigin = m_origin;
-        constants.waterLevel = waterLevel;
-        constants.omega = omega;
-        const int target = m_written ? 1 - m_readable : m_readable;   // (the shaders' map not being read this frame)
-        auto run = [&](nvrhi::IComputePipeline* pipeline, int set) {
-            nvrhi::ComputeState state;
-            state.pipeline = pipeline;
-            state.bindings = { m_sets[set][target] };
-            commandList->setComputeState(state);
-            commandList->setPushConstants(&constants, sizeof(constants));
-            commandList->dispatch((SHORE_N + 7) / 8, (SHORE_N + 7) / 8);
-        };
-        const bool fresh = m_fresh;
-        if (fresh || moved || time - m_tracedAt >= kRetrace || time < m_tracedAt)
-        {
-            constants.fresh = fresh ? 1u : 0u;
-            run(m_depth, m_current);   // (reads the map before, writes the other)
-            m_current = 1 - m_current;
-            m_tracedAt = time;
-        }
-        constants.fresh = 0u;
-        // (Consecutive steps alternate binding sets, so nvrhi places the barrier between them.)
-        const int steps = fresh ? kStepsFresh : kStepsPerFrame;
-        for (int i = 0; i < steps; ++i)
-        {
-            run(m_relax, m_current);
-            m_current = 1 - m_current;
-        }
-        run(m_finish, m_current);
-        // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
-        commandList->setTextureState(m_shaders[target], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-        commandList->commitBarriers();
-        m_readable = target;
-        m_readableOrigin = origin;
-        m_origin = origin;
-        m_waterLevel = waterLevel;
-        m_omega = omega;
-        m_sceneVersion = sceneVersion;
-        m_fresh = false;
-        m_written = true;
+        constants.fresh = fresh ? 1u : 0u;
+        run(m_depth, m_current);   // (reads the map before, writes the other)
+        m_current = 1 - m_current;
+        m_tracedAt = time;
     }
+    constants.fresh = 0u;
+    // (Consecutive steps alternate binding sets, so nvrhi places the barrier between them.)
+    const int steps = fresh ? kStepsFresh : kStepsPerFrame;
+    for (int i = 0; i < steps; ++i)
+    {
+        run(m_relax, m_current);
+        m_current = 1 - m_current;
+    }
+    run(m_finish, m_current);
+    // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
+    commandList->setTextureState(m_shaders[target], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+    commandList->commitBarriers();
+    m_readable = target;
+    m_readableOrigin = origin;
+    m_origin = origin;
+    m_waterLevel = waterLevel;
+    m_omega = omega;
+    m_sceneVersion = sceneVersion;
+    m_fresh = false;
+    m_written = true;
+}
 
     void ShorePass::TallyMemory(GpuMemoryTally& tally) const
     {
