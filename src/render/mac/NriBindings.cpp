@@ -76,7 +76,7 @@ nvrhi::BufferHandle Device::createBuffer(const nvrhi::BufferDesc& desc)
         if (!desc.isConstantBuffer || !desc.maxVersions)
             Missing("createBuffer of a volatile buffer that isn't a constant buffer with a number of versions");
         result->versionStride = (desc.byteSize + 255) / 256 * 256; // what D3D12 wants; Metal is content with less
-        result->versions.resize(desc.maxVersions);
+        result->versions.reserve(desc.maxVersions);
         nriDesc.size = result->versionStride * desc.maxVersions;
         nriDesc.usage = nri::BufferUsageBits::CONSTANT;
         if (!Ok(core.CreateCommittedBuffer(*device, nri::MemoryLocation::HOST_UPLOAD, 0.0f, nriDesc, result->buffer), "create a volatile buffer"))
@@ -105,7 +105,7 @@ nvrhi::ShaderLibraryHandle Device::createShaderLibrary(const void* code, size_t 
     return nvrhi::ShaderLibraryHandle::Create(new ShaderLibrary(code, size));
 }
 
-static nri::DescriptorType DescriptorTypeOf(nvrhi::ResourceType type)
+static nri::DescriptorType DescriptorTypeOf(const nvrhi::ResourceType& type)
 {
     using R = nvrhi::ResourceType;
     using D = nri::DescriptorType;
@@ -139,6 +139,7 @@ nvrhi::SamplerHandle Device::createSampler(const nvrhi::SamplerDesc& desc)
 {
     if (desc.reductionType != nvrhi::SamplerReductionType::Standard)
         Missing("createSampler that compares, or takes the smallest or largest");
+
     auto filter = [](bool linear) { return linear ? nri::Filter::LINEAR : nri::Filter::NEAREST; };
     auto address = [](nvrhi::SamplerAddressMode mode) {
         switch (mode)
@@ -150,16 +151,18 @@ nvrhi::SamplerHandle Device::createSampler(const nvrhi::SamplerDesc& desc)
         default: return nri::AddressMode::CLAMP_TO_EDGE;
         }
     };
+
     nri::SamplerDesc nriDesc = {};
     nriDesc.filters = { filter(desc.minFilter), filter(desc.magFilter), filter(desc.mipFilter), nri::FilterOp::AVERAGE };
     nriDesc.anisotropy = uint8_t(desc.maxAnisotropy);
     nriDesc.mipBias = desc.mipBias;
     nriDesc.mipMax = 1000.0f;
     nriDesc.addressModes = { address(desc.addressU), address(desc.addressV), address(desc.addressW) };
-    // NRI's checks refuse a border colour nothing uses; NVRHI's default is white.
+
     const nvrhi::SamplerAddressMode border = nvrhi::SamplerAddressMode::Border;
     if (desc.addressU == border || desc.addressV == border || desc.addressW == border)
         nriDesc.borderColor.f = { desc.borderColor.r, desc.borderColor.g, desc.borderColor.b, desc.borderColor.a };
+
     Sampler* result = new Sampler(*this, desc);
     nvrhi::SamplerHandle handle = nvrhi::SamplerHandle::Create(result);
     return Ok(core.CreateSampler(*device, nriDesc, result->view), "create a sampler") ? handle : nullptr;
@@ -175,19 +178,25 @@ nvrhi::BindingLayoutHandle Device::createBindingLayout(const nvrhi::BindingLayou
 {
     BindingLayout* result = new BindingLayout(*this, desc);
     nvrhi::BindingLayoutHandle handle = nvrhi::BindingLayoutHandle::Create(result);
+    result->ranges.reserve(desc.bindings.size()); // Pre-allocate vector to avoid multiple reallocations
+
     for (const nvrhi::BindingLayoutItem& item : desc.bindings)
     {
         if (item.type == nvrhi::ResourceType::PushConstants)
             continue;
+
+        uint32_t arraySize = item.getArraySize(); // Hoist invariant calculation out of the loop
+
         nri::DescriptorRangeDesc range = {};
         range.baseRegisterIndex = item.slot;
-        range.descriptorNum = item.getArraySize();
+        range.descriptorNum = arraySize;
         range.descriptorType = DescriptorTypeOf(item.type);
         range.shaderStages = ToNri(desc.visibility);
-        if (range.descriptorNum > 1)
+        if (arraySize > 1)
             range.flags = nri::DescriptorRangeBits::ARRAY | nri::DescriptorRangeBits::PARTIALLY_BOUND;
         result->ranges.push_back(range);
     }
+
     PipelineBindings bindings;
     nvrhi::BindingLayoutVector one;
     one.push_back(handle);
@@ -200,6 +209,7 @@ nvrhi::BindingLayoutHandle Device::createBindingLayout(const nvrhi::BindingLayou
 bool Device::CreatePipelineLayout(const nvrhi::BindingLayoutVector& layouts, nri::StageBits stages, PipelineBindings& result)
 {
     std::vector<nri::DescriptorSetDesc> sets;
+    sets.reserve(layouts.size());
     std::vector<std::vector<nri::DescriptorRangeDesc>> ranges(layouts.size());
     auto addSet = [&](uint32_t space, const nri::DescriptorRangeDesc* first, size_t count) {
         for (const nri::DescriptorSetDesc& other : sets)
@@ -212,6 +222,7 @@ bool Device::CreatePipelineLayout(const nvrhi::BindingLayoutVector& layouts, nri
         sets.push_back(set);
     };
     nri::RootConstantDesc constants = {};
+    constants.shaderStages = stages;
     uint32_t constantsSpace = 0;
     for (size_t i = 0; i < layouts.size(); i++)
     {
@@ -234,7 +245,6 @@ bool Device::CreatePipelineLayout(const nvrhi::BindingLayoutVector& layouts, nri
                 continue;
             constants.registerIndex = item.slot;
             constants.size = item.size;
-            constants.shaderStages = stages;
             constantsSpace = desc.registerSpace;
         }
         ranges[i] = layout->ranges;
@@ -298,7 +308,9 @@ nri::DescriptorSet* BindingSet::SetFor(const std::vector<uint32_t>& versions)
     }
     for (size_t i = 0; i < volatiles.size(); i++)
     {
-        const nri::UpdateDescriptorRangeDesc update = { set, volatiles[i].second, 0, &volatiles[i].first->versions[versions[i]].view, 1 };
+        const uint32_t volatileSecond = volatiles[i].second;
+        const uint32_t version = versions[i];
+        const nri::UpdateDescriptorRangeDesc update = { set, volatileSecond, 0, &volatiles[i].first->versions[version].view, 1 };
         core.UpdateDescriptorRanges(&update, 1);
     }
     m_sets[versions] = set;
@@ -312,7 +324,7 @@ static nri::Descriptor* CreateView(Device& device, const nvrhi::BindingSetItem& 
     if (item.type == R::Texture_SRV || item.type == R::Texture_UAV)
     {
         Texture* texture = checked_cast<Texture*>(item.resourceHandle);
-        const nvrhi::TextureSubresourceSet part = item.subresources.resolve(texture->getDesc(), item.type == R::Texture_UAV);
+        const auto& part = item.subresources.resolve(texture->getDesc(), item.type == R::Texture_UAV);
         const nvrhi::TextureDesc& textureDesc = texture->getDesc();
         const nvrhi::TextureDimension dimension = item.dimension == nvrhi::TextureDimension::Unknown ? textureDesc.dimension : item.dimension;
         nri::TextureViewDesc desc = {};
@@ -334,7 +346,7 @@ static nri::Descriptor* CreateView(Device& device, const nvrhi::BindingSetItem& 
     if (!buffer)
         Missing("bind an empty buffer slot");
     const nvrhi::BufferDesc& bufferDesc = buffer->getDesc();
-    const nvrhi::BufferRange range = item.range.resolve(bufferDesc);
+    const auto& range = item.range.resolve(bufferDesc);
     nri::BufferViewDesc desc = {};
     desc.buffer = buffer->buffer;
     desc.offset = range.byteOffset;
@@ -366,6 +378,11 @@ nvrhi::BindingSetHandle Device::createBindingSet(const nvrhi::BindingSetDesc& de
     nvrhi::BindingSetHandle handle = nvrhi::BindingSetHandle::Create(result);
     if (layout->ranges.empty())
         return handle;
+
+    // Pre-allocate vectors with .reserve()
+    result->resources.reserve(desc.bindings.size());
+    result->views.reserve(desc.bindings.size());
+    result->writes.reserve(desc.bindings.size());
 
     for (const nvrhi::BindingSetItem& item : desc.bindings)
     {
@@ -414,16 +431,26 @@ nvrhi::BindingLayoutHandle Device::createBindlessLayout(const nvrhi::BindlessLay
         Missing("createBindlessLayout for shaders that index the heap directly");
     BindlessLayout* result = new BindlessLayout(*this, desc);
     nvrhi::BindingLayoutHandle handle = nvrhi::BindingLayoutHandle::Create(result);
+    
+    // Pre-allocate vector capacity
+    result->ranges.reserve(desc.registerSpaces.size());
+
+    // Hoist invariant calculations
+    uint32_t firstSlot = desc.firstSlot;
+    uint32_t maxCapacity = desc.maxCapacity;
+    nri::ShaderStageBits shaderStages = ToNri(desc.visibility);
+
     for (const nvrhi::BindingLayoutItem& space : desc.registerSpaces)
     {
         nri::DescriptorRangeDesc range = {};
-        range.baseRegisterIndex = desc.firstSlot;
-        range.descriptorNum = desc.maxCapacity;
+        range.baseRegisterIndex = firstSlot;
+        range.descriptorNum = maxCapacity;
         range.descriptorType = DescriptorTypeOf(space.type);
-        range.shaderStages = ToNri(desc.visibility);
+        range.shaderStages = shaderStages;
         range.flags = nri::DescriptorRangeBits::ARRAY | nri::DescriptorRangeBits::PARTIALLY_BOUND | nri::DescriptorRangeBits::ALLOW_UPDATE_AFTER_SET;
         result->ranges.push_back(range);
     }
+    
     PipelineBindings bindings;
     nvrhi::BindingLayoutVector one;
     one.push_back(handle);
@@ -447,6 +474,7 @@ nvrhi::DescriptorTableHandle Device::createDescriptorTable(nvrhi::IBindingLayout
     DescriptorTable* result = new DescriptorTable(*this, layout);
     nvrhi::DescriptorTableHandle handle = nvrhi::DescriptorTableHandle::Create(result);
     nri::DescriptorPoolDesc poolDesc = {};
+    uint32_t rangeCount = layout->ranges.size();
     for (const nri::DescriptorRangeDesc& range : layout->ranges)
     {
         nri::DescriptorSetDesc setDesc = {};
@@ -457,8 +485,8 @@ nvrhi::DescriptorTableHandle Device::createDescriptorTable(nvrhi::IBindingLayout
     }
     if (!Ok(core.CreateDescriptorPool(*device, poolDesc, result->pool), "create a bindless table"))
         return nullptr;
-    result->sets.resize(layout->ranges.size());
-    for (uint32_t i = 0; i < result->sets.size(); i++)
+    result->sets.resize(rangeCount);
+    for (uint32_t i = 0; i < rangeCount; i++)
         if (!Ok(core.AllocateDescriptorSets(*result->pool, *layout->setLayout, i, &result->sets[i], 1, 0), "allocate a bindless table"))
             return nullptr;
     return handle;
@@ -491,11 +519,13 @@ bool Device::writeDescriptorTable(nvrhi::IDescriptorTable* t, const nvrhi::Bindi
     view = CreateView(*this, item);
     if (!view)
         return false;
-    const std::vector<nri::DescriptorRangeDesc>& ranges = checked_cast<BindlessLayout*>(table->getLayout())->ranges;
+    const BindlessLayout* layout = checked_cast<BindlessLayout*>(table->getLayout());
+    const std::vector<nri::DescriptorRangeDesc>& ranges = layout->ranges;
+    const nri::DescriptorType descriptorType = DescriptorTypeOf(item.type);
     bool written = false;
     for (size_t i = 0; i < ranges.size(); i++)
     {
-        if (ranges[i].descriptorType != DescriptorTypeOf(item.type))
+        if (ranges[i].descriptorType != descriptorType)
             continue;
         const nri::UpdateDescriptorRangeDesc update = { table->sets[i], 0, item.slot, &view, 1 };
         core.UpdateDescriptorRanges(&update, 1);
@@ -517,10 +547,12 @@ nri::Buffer* CommandList::Temporary(uint64_t size, nri::BufferUsageBits usage, n
     return buffer;
 }
 
-nri::Buffer* CommandList::Upload(const void* data, uint64_t size, nri::BufferUsageBits usage)
+nri::Buffer* CommandList::Upload(const void* const data, uint64_t size, nri::BufferUsageBits usage)
 {
     nri::Buffer* buffer = Temporary(size, usage, nri::MemoryLocation::HOST_UPLOAD);
-    if (!buffer || m_device.pretend)
+    if (!buffer)
+        return buffer;
+    if (m_device.pretend)
         return buffer;
     void* mapped = m_device.core.MapBuffer(*buffer, 0, size);
     if (!mapped)
@@ -533,11 +565,12 @@ nri::Buffer* CommandList::Upload(const void* data, uint64_t size, nri::BufferUsa
     return buffer;
 }
 
-void CommandList::writeBuffer(nvrhi::IBuffer* b, const void* data, size_t size, uint64_t offset)
+void CommandList::writeBuffer(const nvrhi::IBuffer* const b, const void* const data, size_t size, uint64_t offset)
 {
     if (!size)
         return;
-    if (b->getDesc().isVolatile)
+    const bool isVolatile = b->getDesc().isVolatile;
+    if (isVolatile)
     {
         if (offset)
             Missing("writeBuffer into the middle of a volatile buffer");
@@ -597,7 +630,7 @@ BindingLayout* Device::ClearLayout()
 }
 
 // A shader of NRI's own writes the value; its checks want the texture in a bound set first.
-void CommandList::ClearStorage(nvrhi::ITexture* t, nvrhi::TextureSubresourceSet subresources, const nri::Color& value)
+void CommandList::ClearStorage(nvrhi::ITexture* t, const nvrhi::TextureSubresourceSet& subresources, const nri::Color& value)
 {
     if (m_automaticBarriers)
         setTextureState(t, subresources, nvrhi::ResourceStates::UnorderedAccess);
@@ -606,12 +639,16 @@ void CommandList::ClearStorage(nvrhi::ITexture* t, nvrhi::TextureSubresourceSet 
     m_boundSets.resize(0); // what was bound no longer is
     if (!layout)
         return;
+
+    nvrhi::BindingSetDesc bindingSetDesc;
+    bindingSetDesc.addItem(nvrhi::BindingSetItem::Texture_UAV(0, t, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet()));
+
     m_device.core.CmdSetPipelineLayout(*commands, nri::BindPoint::COMPUTE, *layout->setLayout);
     for (uint32_t mip = 0; mip < subresources.numMipLevels; mip++)
     {
-        const nvrhi::TextureSubresourceSet part(subresources.baseMipLevel + mip, 1, subresources.baseArraySlice, subresources.numArraySlices);
-        nvrhi::BindingSetHandle handle = m_device.createBindingSet(
-            nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::Texture_UAV(0, t, nvrhi::Format::UNKNOWN, part)), layout);
+        nvrhi::TextureSubresourceSet part(subresources.baseMipLevel + mip, 1, subresources.baseArraySlice, subresources.numArraySlices);
+        bindingSetDesc.items[0].textureUAV.subresources = part;
+        nvrhi::BindingSetHandle handle = m_device.createBindingSet(bindingSetDesc, layout);
         if (!handle)
             return;
         Keep(handle);
@@ -628,6 +665,12 @@ void CommandList::WriteVolatile(Buffer* buffer, const void* data, size_t size)
 {
     const uint64_t finished = m_device.Finished();
     const uint32_t count = uint32_t(buffer->versions.size());
+    if (size > buffer->versionStride)
+    {
+        m_device.messages->message(nvrhi::MessageSeverity::Error,
+            ("A volatile buffer is too small, or has too few versions: " + buffer->getDesc().debugName).c_str());
+        return;
+    }
     uint32_t index = buffer->nextVersion;
     uint32_t tried = 0;
     while (tried < count && (buffer->versions[index].recording || buffer->versions[index].lastInstance > finished))
@@ -635,7 +678,7 @@ void CommandList::WriteVolatile(Buffer* buffer, const void* data, size_t size)
         index = (index + 1) % count;
         tried++;
     }
-    if (tried == count || size > buffer->versionStride)
+    if (tried == count)
     {
         m_device.messages->message(nvrhi::MessageSeverity::Error,
             ("A volatile buffer is too small, or has too few versions: " + buffer->getDesc().debugName).c_str());
@@ -682,7 +725,8 @@ void CommandList::BindSets()
         const int index = m_boundIndices[i];
         if (index < 0)
             continue;
-        if (!m_boundSets[i]->getDesc())
+        const auto desc = m_boundSets[i]->getDesc();
+        if (!desc)
         {
             const DescriptorTable* table = checked_cast<DescriptorTable*>(m_boundSets[i]);
             for (size_t space = 0; space < table->sets.size(); space++)
