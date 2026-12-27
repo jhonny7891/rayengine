@@ -82,149 +82,149 @@ namespace ray
         m_running = false;
     }
 
-    void SoundScene::Start(SoundSystem& sound, flecs::entity entity, const SoundSource& source, float fade, const Reader& read)
+void SoundScene::Start(SoundSystem& sound, flecs::entity entity, const SoundSource& source, float fade, const Reader& read)
+{
+    if (source.sound.IsNull())
+        return;
+    std::string error;
+    const SoundDataRef bytes = read ? read(source.sound, error) : nullptr;
+    if (!bytes)
     {
-        if (source.sound.IsNull())
-            return;
-        std::string error;
-        const SoundDataRef bytes = read ? read(source.sound, error) : nullptr;
-        if (!bytes)
-        {
-            donut::log::warning("Sound Source on %s: %s.", entity.name().c_str(), error.c_str());
-            return;
-        }
-        Voice voice;
-        voice.asset = source.sound;
-        voice.bus = BusOf(sound, entity, source);
-        // (Pitch Variation: up or down by up to that share of an octave.)
-        voice.pitchScale = std::exp2((Random01() * 2.f - 1.f) * std::clamp(source.pitchVariation, 0.f, 1.f));
-        SoundStart start;
-        start.volume = 0.f;   // (set below, for its distance, before it's heard)
-        start.pitch = source.pitch * voice.pitchScale;
-        start.loop = source.loop;
-        start.placed = source.inTheWorld;
-        start.fadeIn = fade >= 0.f ? fade : source.fadeIn;
-        start.bus = voice.bus;
-        const float3 at = SoundEarSpace(m_ears, PlaceOf(entity));
-        start.position[0] = at.x;
-        start.position[1] = at.y;
-        start.position[2] = at.z;
-        start.volume = source.volume * (source.inTheWorld ? SoundDistanceGain(length(at), source.nearDistance, source.farDistance, source.falloff) : 1.f);
-        voice.sound = sound.Play(bytes, start, error);
-        if (!voice.sound)
-        {
-            donut::log::warning("Sound Source on %s: %s.", entity.name().c_str(), error.c_str());
-            return;
-        }
-        m_voices[entity.id()] = voice;
+        donut::log::warning("Sound Source on %s: %s.", entity.name().c_str(), error.c_str());
+        return;
     }
-
-    void SoundScene::Update(SoundSystem& sound, SceneWorld& world, const SoundEars& camera, const Reader& read)
+    Voice voice;
+    voice.asset = source.sound;
+    voice.bus = BusOf(sound, entity, source);
+    // (Pitch Variation: up or down by up to that share of an octave.)
+    voice.pitchScale = std::exp2((Random01() * 2.f - 1.f) * std::clamp(source.pitchVariation, 0.f, 1.f));
+    SoundStart start;
+    start.volume = 0.f;   // (set below, for its distance, before it's heard)
+    start.pitch = source.pitch * voice.pitchScale;
+    start.loop = source.loop;
+    start.placed = source.inTheWorld;
+    start.fadeIn = fade >= 0.f ? fade : source.fadeIn;
+    start.bus = voice.bus;
+    const float3 at = SoundEarSpace(m_ears, PlaceOf(entity));
+    start.position[0] = at.x;
+    start.position[1] = at.y;
+    start.position[2] = at.z;
+    start.volume = source.volume * (source.inTheWorld ? SoundDistanceGain(length(at), source.nearDistance, source.farDistance, source.falloff) : 1.f);
+    voice.sound = sound.Play(bytes, start, error);
+    if (!voice.sound)
     {
-        if (!m_running)
-            return;
-        // The ears: the first Sound Listener that is on (the lowest entity, so the choice holds still), else the camera.
-        m_ears = camera;
-        flecs::entity_t listener = 0;
-        world.World().each([&](flecs::entity entity, const SoundListener& l) {
-            if (!l.enabled || !l.present || !world.InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity))
-                return;
-            if (listener != 0 && entity.id() > listener)
-                return;
-            const WorldTransform* t = entity.try_get<WorldTransform>();
-            if (!t)
-                return;
-            listener = entity.id();
-            m_ears.position = t->value.m_translation;
-            m_ears.forward = normalize(t->value.transformVector(float3(0.f, 0.f, 1.f)));
-            m_ears.up = normalize(t->value.transformVector(float3(0.f, 1.f, 0.f)));
-            m_ears.right = normalize(cross(m_ears.forward, m_ears.up));
-        });
+        donut::log::warning("Sound Source on %s: %s.", entity.name().c_str(), error.c_str());
+        return;
+    }
+    m_voices[entity.id()] = voice;
+}
 
-        // Every Sound Source: started when it comes on (Play on Start) or code asks, stopped when it
-        // goes, its volume, pitch and place kept up with.
-        std::unordered_set<flecs::entity_t> on;
-        world.World().each([&](flecs::entity entity, const SoundSource& source) {
-            if (!Live(world, entity, source))
-                return;
-            const flecs::entity_t id = entity.id();
-            on.insert(id);
-            auto voice = m_voices.find(id);
-            // A sound that ended by itself is let go (it can be played again).
-            if (voice != m_voices.end() && !sound.IsPlaying(voice->second.sound))
-            {
-                m_voices.erase(voice);
-                voice = m_voices.end();
-            }
-            const auto asked = m_asked.find(id);
-            const bool cameOn = !m_seenOn.count(id);
-            // Played again while it plays: from the start (the one playing cut short).
-            if (asked != m_asked.end() && voice != m_voices.end())
-            {
-                sound.Stop(voice->second.sound);
-                m_voices.erase(voice);
-                voice = m_voices.end();
-            }
-            if (voice == m_voices.end() && (asked != m_asked.end() || (cameOn && source.playOnStart)))
-            {
-                Start(sound, entity, source, asked != m_asked.end() ? asked->second : -1.f, read);
-                voice = m_voices.find(id);
-            }
-            if (asked != m_asked.end())
-                m_asked.erase(asked);
+void SoundScene::Update(SoundSystem& sound, SceneWorld& world, const SoundEars& camera, const Reader& read)
+{
+    if (!m_running)
+        return;
+    // The ears: the first Sound Listener that is on (the lowest entity, so the choice holds still), else the camera.
+    m_ears = camera;
+    flecs::entity_t listener = 0;
+    world.World().each([&](flecs::entity entity, const SoundListener& l) {
+        if (!l.enabled || !l.present || !world.InCurrentStage(entity) || !SceneWorld::ActiveInHierarchy(entity))
+            return;
+        if (listener != 0 && entity.id() > listener)
+            return;
+        const WorldTransform* t = entity.try_get<WorldTransform>();
+        if (!t)
+            return;
+        listener = entity.id();
+        m_ears.position = t->value.m_translation;
+        m_ears.forward = normalize(t->value.transformVector(float3(0.f, 0.f, 1.f)));
+        m_ears.up = normalize(t->value.transformVector(float3(0.f, 1.f, 0.f)));
+        m_ears.right = normalize(cross(m_ears.forward, m_ears.up));
+    });
+
+    // Every Sound Source: started when it comes on (Play on Start) or code asks, stopped when it
+    // goes, its volume, pitch and place kept up with.
+    std::unordered_set<flecs::entity_t> on;
+    world.World().each([&](flecs::entity entity, const SoundSource& source) {
+        if (!Live(world, entity, source))
+            return;
+        const flecs::entity_t id = entity.id();
+        on.insert(id);
+        auto voice = m_voices.find(id);
+        // A sound that ended by itself is let go (it can be played again).
+        if (voice != m_voices.end() && !sound.IsPlaying(voice->second.sound))
+        {
+            m_voices.erase(voice);
+            voice = m_voices.end();
+        }
+        const auto asked = m_asked.find(id);
+        const bool cameOn = !m_seenOn.count(id);
+        // Played again while it plays: from the start (the one playing cut short).
+        if (asked != m_asked.end() && voice != m_voices.end())
+        {
+            sound.Stop(voice->second.sound);
+            m_voices.erase(voice);
+            voice = m_voices.end();
+        }
+        if (voice == m_voices.end() && (asked != m_asked.end() || (cameOn && source.playOnStart)))
+        {
+            Start(sound, entity, source, asked != m_asked.end() ? asked->second : -1.f, read);
+            voice = m_voices.find(id);
+        }
+        if (asked != m_asked.end())
+            m_asked.erase(asked);
+        if (voice == m_voices.end())
+            return;
+        // A different sound (or bus) picked while it plays: the new one from the start.
+        if (voice->second.asset != source.sound || voice->second.bus != BusOf(sound, entity, source))
+        {
+            sound.Stop(voice->second.sound);
+            m_voices.erase(voice);
+            Start(sound, entity, source, 0.f, read);
+            voice = m_voices.find(id);
             if (voice == m_voices.end())
                 return;
-            // A different sound (or bus) picked while it plays: the new one from the start.
-            if (voice->second.asset != source.sound || voice->second.bus != BusOf(sound, entity, source))
-            {
-                sound.Stop(voice->second.sound);
-                m_voices.erase(voice);
-                Start(sound, entity, source, 0.f, read);
-                voice = m_voices.find(id);
-                if (voice == m_voices.end())
-                    return;
-            }
-            const uint32_t s = voice->second.sound;
-            float gain = 1.f;
-            if (source.inTheWorld)
-            {
-                const float3 at = SoundEarSpace(m_ears, PlaceOf(entity));
-                const float p[3] = { at.x, at.y, at.z };
-                sound.SetPosition(s, p);
-                gain = SoundDistanceGain(length(at), source.nearDistance, source.farDistance, source.falloff);
-            }
-            sound.SetVolume(s, source.volume * gain);
-            sound.SetPitch(s, source.pitch * voice->second.pitchScale);
-        });
-        // Gone, switched off, or out of the scene: stopped, fading out over its Fade Out.
-        for (auto it = m_voices.begin(); it != m_voices.end();)
-        {
-            if (on.count(it->first))
-            {
-                ++it;
-                continue;
-            }
-            const flecs::entity entity(world.World(), it->first);
-            const SoundSource* source = entity.is_alive() ? entity.try_get<SoundSource>() : nullptr;
-            sound.Stop(it->second.sound, source ? source->fadeOut : 0.f);
-            it = m_voices.erase(it);
         }
-        m_seenOn = std::move(on);
-        // Played from code at a place: they stay there as the ears move; let go once ended.
-        for (auto it = m_placed.begin(); it != m_placed.end();)
+        const uint32_t s = voice->second.sound;
+        float gain = 1.f;
+        if (source.inTheWorld)
         {
-            if (!sound.IsPlaying(it->sound))
-            {
-                it = m_placed.erase(it);
-                continue;
-            }
-            const float3 at = SoundEarSpace(m_ears, it->position);
+            const float3 at = SoundEarSpace(m_ears, PlaceOf(entity));
             const float p[3] = { at.x, at.y, at.z };
-            sound.SetPosition(it->sound, p);
-            sound.SetVolume(it->sound, it->volume * SoundDistanceGain(length(at), it->nearDistance, it->farDistance, SoundFalloff::Natural));
-            ++it;
+            sound.SetPosition(s, p);
+            gain = SoundDistanceGain(length(at), source.nearDistance, source.farDistance, source.falloff);
         }
+        sound.SetVolume(s, source.volume * gain);
+        sound.SetPitch(s, source.pitch * voice->second.pitchScale);
+    });
+    // Gone, switched off, or out of the scene: stopped, fading out over its Fade Out.
+    for (auto it = m_voices.begin(); it != m_voices.end();)
+    {
+        if (on.count(it->first))
+        {
+            ++it;
+            continue;
+        }
+        const flecs::entity entity(world.World(), it->first);
+        const SoundSource* source = entity.is_alive() ? entity.try_get<SoundSource>() : nullptr;
+        sound.Stop(it->second.sound, source ? source->fadeOut : 0.f);
+        it = m_voices.erase(it);
     }
+    m_seenOn = std::move(on);
+    // Played from code at a place: they stay there as the ears move; let go once ended.
+    for (auto it = m_placed.begin(); it != m_placed.end();)
+    {
+        if (!sound.IsPlaying(it->sound))
+        {
+            it = m_placed.erase(it);
+            continue;
+        }
+        const float3 at = SoundEarSpace(m_ears, it->position);
+        const float p[3] = { at.x, at.y, at.z };
+        sound.SetPosition(it->sound, p);
+        sound.SetVolume(it->sound, it->volume * SoundDistanceGain(length(at), it->nearDistance, it->farDistance, SoundFalloff::Natural));
+        ++it;
+    }
+}
 
     void SoundScene::PlaySource(flecs::entity entity, float fade)
     {
@@ -232,18 +232,19 @@ namespace ray
             m_asked[entity.id()] = fade;   // (started at the next Update, where its place is known)
     }
 
-    void SoundScene::StopSource(SoundSystem& sound, flecs::entity entity, float fade)
-    {
-        if (!entity)
-            return;
-        m_asked.erase(entity.id());
-        const auto voice = m_voices.find(entity.id());
-        if (voice == m_voices.end())
-            return;
-        const SoundSource* source = entity.try_get<SoundSource>();
-        sound.Stop(voice->second.sound, fade >= 0.f ? fade : source ? source->fadeOut : 0.f);
-        m_voices.erase(voice);
-    }
+void SoundScene::StopSource(SoundSystem& sound, flecs::entity entity, float fade)
+{
+    if (!entity)
+        return;
+    const auto entityId = entity.id();
+    m_asked.erase(entityId);
+    const auto& voice = m_voices.find(entityId);
+    if (voice == m_voices.end())
+        return;
+    const SoundSource* source = entity.try_get<SoundSource>();
+    sound.Stop(voice->second.sound, fade >= 0.f ? fade : source ? source->fadeOut : 0.f);
+    m_voices.erase(voice);
+}
 
     void SoundScene::FadeSource(SoundSystem& sound, flecs::entity entity, float volume, float seconds)
     {
@@ -290,26 +291,26 @@ namespace ray
         return placed.sound;
     }
 
-    uint32_t SoundScene::PlayMusic(SoundSystem& sound, const SoundDataRef& bytes, const Guid& asset, float fade,
-        std::string& error)
+uint32_t SoundScene::PlayMusic(SoundSystem& sound, const SoundDataRef& bytes, const Guid& asset, float fade,
+    std::string& error)
+{
+    if (!m_running)
     {
-        if (!m_running)
-        {
-            error = "the game isn't running";
-            return 0;
-        }
-        if (m_music.sound && m_music.asset == asset && sound.IsPlaying(m_music.sound))
-            return m_music.sound;   // (already the music)
-        const float seconds = fade >= 0.f ? fade : m_musicCrossfade;
-        StopMusic(sound, seconds);
-        SoundStart start;
-        start.bus = kBusMusic;
-        start.loop = true;
-        start.fadeIn = seconds;
-        m_music.sound = sound.Play(bytes, start, error);
-        m_music.asset = m_music.sound ? asset : Guid();
-        return m_music.sound;
+        error = "the game isn't running";
+        return 0;
     }
+    if (m_music.sound && m_music.asset == asset && sound.IsPlaying(m_music.sound))
+        return m_music.sound;   // (already the music)
+    const float seconds = fade >= 0.f ? fade : m_musicCrossfade;
+    StopMusic(sound, seconds);
+    SoundStart start;
+    start.bus = kBusMusic;
+    start.loop = true;
+    start.fadeIn = seconds;
+    m_music.sound = sound.Play(bytes, start, error);
+    m_music.asset = m_music.sound ? asset : Guid();
+    return m_music.sound;
+}
 
     void SoundScene::StopMusic(SoundSystem& sound, float fade)
     {
