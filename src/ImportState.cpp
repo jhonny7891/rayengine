@@ -23,15 +23,18 @@ namespace ray
             return out;
         }
 
-        std::set<std::string> StringsFrom(const Json::Value& json)
-        {
-            std::set<std::string> out;
-            if (json.isArray())
-                for (const Json::Value& v : json)
-                    if (v.isString())
-                        out.insert(v.asString());
-            return out;
-        }
+std::set<std::string> StringsFrom(const Json::Value& json)
+{
+    std::set<std::string> out;
+    if (!json.isArray())
+        return out;
+
+    for (const Json::Value& v : json)
+        if (v.isString())
+            out.insert(v.asString());
+
+    return out;
+}
 
         std::string Text(const Json::Value& json, const char* key)
         {
@@ -97,68 +100,70 @@ namespace ray
         return true;
     }
 
-    bool ReadImportState(const fs::path& assetsFolder, const std::string& folder, ImportState& s, std::string& error)
+bool ReadImportState(const fs::path& assetsFolder, const std::string& folder, ImportState& s, std::string& error)
+{
+    std::string text;
+    if (!ReadTextFile(assetsFolder / FromUtf8(folder) / kImportStateFileName, text))
     {
-        std::string text;
-        if (!ReadTextFile(assetsFolder / FromUtf8(folder) / kImportStateFileName, text))
-        {
-            error = "no import left half way in " + folder;
-            return false;
-        }
-        Json::Value root;
-        Json::CharReaderBuilder builder;
-        std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
-        if (!reader->parse(text.data(), text.data() + text.size(), &root, &error) || !root.isObject())
-        {
-            error = folder + "/" + kImportStateFileName + " couldn't be read";
-            return false;
-        }
-        s = {};
-        s.source = AssetSourceFromJson(root["source"]);
-        s.inherited = root["inherited"].asBool();
-        s.copiedIn = root["copiedIn"].asBool();
-        s.materialPrefix = Text(root, "materialPrefix");
-        s.prefabPrefix = Text(root, "prefabPrefix");
-        s.layout = root.isMember("layout") ? root["layout"].asBool() : true;
-        for (const Json::Value& d : root["drafts"])
-        {
-            const std::optional<Guid> guid = Guid::Parse(Text(d, "guid"));
-            if (!guid)
-                continue;
-            s.drafts.push_back({ Text(d, "kind") == "Prefab" ? DraftKind::Prefab : DraftKind::Material, Text(d, "name"),
-                Text(d, "path"), *guid });
-        }
-        const Json::Value& sidecars = root["sidecarsBefore"];
-        if (sidecars.isObject())
-            for (const std::string& path : sidecars.getMemberNames())
-                s.sidecarsBefore[path] = sidecars[path].asString();
-        s.showroom = Text(root, "showroom");
-        s.previousScene = Text(root, "previousScene");
-        s.reviewed = StringsFrom(root["reviewed"]);
-        s.leftOut = StringsFrom(root["leftOut"]);
-        for (const char* key : { "pivots", "tidy" })
-        {
-            const Json::Value& map = root[key];
-            if (!map.isObject())
-                continue;
-            for (const std::string& name : map.getMemberNames())
-                (std::string(key) == "pivots" ? s.pivots : s.tidy)[name] = map[name].asBool();
-        }
-        s.setTexelDensity = root["setTexelDensity"].asBool();
-        if (root["texelTarget"].isNumeric())
-            s.texelTarget = root["texelTarget"].asFloat();
-        s.resizeFiles = root["resizeFiles"].asBool();
-        s.convertToPng = root["convertToPng"].asBool();
-        s.splitChosen = StringsFrom(root["splitChosen"]);
-        s.joinChosen = StringsFrom(root["joinChosen"]);
-        s.partsChosen = StringsFrom(root["partsChosen"]);
-        s.edited = StringsFrom(root["edited"]);
-        const Json::Value& sizes = root["textureSizes"];
-        if (sizes.isObject())
-            for (const std::string& path : sizes.getMemberNames())
-                s.textureSizes[path] = sizes[path].asUInt();
-        return true;
+        error = "no import left half way in " + folder;
+        return false;
     }
+    Json::Value root;
+    Json::CharReaderBuilder builder;
+    std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+    if (!reader->parse(text.data(), text.data() + text.size(), &root, &error) || !root.isObject())
+    {
+        error = folder + "/" + kImportStateFileName + " couldn't be read";
+        return false;
+    }
+    s = {};
+    s.source = AssetSourceFromJson(root["source"]);
+    s.inherited = root["inherited"].asBool();
+    s.copiedIn = root["copiedIn"].asBool();
+    s.materialPrefix = Text(root, "materialPrefix");
+    s.prefabPrefix = Text(root, "prefabPrefix");
+    s.layout = root.isMember("layout") ? root["layout"].asBool() : true;
+    s.drafts.reserve(root["drafts"].size());
+    for (const Json::Value& d : root["drafts"])
+    {
+        const std::optional<Guid> guid = Guid::Parse(Text(d, "guid"));
+        if (!guid)
+            continue;
+        s.drafts.push_back({ Text(d, "kind") == "Prefab" ? DraftKind::Prefab : DraftKind::Material, Text(d, "name"),
+            Text(d, "path"), *guid });
+    }
+    const Json::Value& sidecars = root["sidecarsBefore"];
+    if (sidecars.isObject())
+        for (const std::string& path : sidecars.getMemberNames())
+            s.sidecarsBefore[path] = sidecars[path].asString();
+    s.showroom = Text(root, "showroom");
+    s.previousScene = Text(root, "previousScene");
+    s.reviewed = StringsFrom(root["reviewed"]);
+    s.leftOut = StringsFrom(root["leftOut"]);
+    for (const char* key : { "pivots", "tidy" })
+    {
+        const Json::Value& map = root[key];
+        if (!map.isObject())
+            continue;
+        const auto& memberNames = map.getMemberNames();
+        for (const std::string& name : memberNames)
+            (std::string(key) == "pivots" ? s.pivots : s.tidy)[name] = map[name].asBool();
+    }
+    s.setTexelDensity = root["setTexelDensity"].asBool();
+    if (root["texelTarget"].isNumeric())
+        s.texelTarget = root["texelTarget"].asFloat();
+    s.resizeFiles = root["resizeFiles"].asBool();
+    s.convertToPng = root["convertToPng"].asBool();
+    s.splitChosen = StringsFrom(root["splitChosen"]);
+    s.joinChosen = StringsFrom(root["joinChosen"]);
+    s.partsChosen = StringsFrom(root["partsChosen"]);
+    s.edited = StringsFrom(root["edited"]);
+    const Json::Value& sizes = root["textureSizes"];
+    if (sizes.isObject())
+        for (const std::string& path : sizes.getMemberNames())
+            s.textureSizes[path] = sizes[path].asUInt();
+    return true;
+}
 
     void RemoveImportState(const fs::path& assetsFolder, const std::string& folder)
     {
@@ -166,19 +171,21 @@ namespace ray
         fs::remove(assetsFolder / FromUtf8(folder) / kImportStateFileName, ec);
     }
 
-    std::vector<std::string> FindImportStates(const fs::path& assetsFolder)
+std::vector<std::string> FindImportStates(const fs::path& assetsFolder)
+{
+    std::vector<std::string> folders;
+    std::error_code ec;
+    // Reserve space for folders to avoid multiple reallocations
+    folders.reserve(100); // Example upper bound, adjust as needed
+    for (auto it = fs::recursive_directory_iterator(assetsFolder, fs::directory_options::skip_permission_denied, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec))
     {
-        std::vector<std::string> folders;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(assetsFolder, fs::directory_options::skip_permission_denied, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec))
-        {
-            if (ec)
-                break;
-            if (it->path().filename() == kImportStateFileName && it->is_regular_file(ec))
-                folders.push_back(ToUtf8(fs::relative(it->path().parent_path(), assetsFolder, ec)));
-        }
-        std::sort(folders.begin(), folders.end());
-        return folders;
+        if (ec)
+            break;
+        if (it->path().filename() == kImportStateFileName && it->is_regular_file(ec))
+            folders.push_back(ToUtf8(fs::relative(it->path().parent_path(), assetsFolder, ec)));
     }
+    std::sort(folders.begin(), folders.end());
+    return folders;
+}
 }
