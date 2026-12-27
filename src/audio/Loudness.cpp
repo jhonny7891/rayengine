@@ -138,18 +138,19 @@ namespace ray
         return Json::writeString(builder, root);
     }
 
-    bool ParseLoudness(const std::string& text, LoudnessMeasure& measure)
-    {
-        Json::Value root;
-        Json::CharReaderBuilder builder;
-        std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
-        std::string error;
-        if (!reader->parse(text.data(), text.data() + text.size(), &root, &error) || !root.isObject() || !root["lufs"].isNumeric())
-            return false;
-        measure.lufs = root["lufs"].asFloat();
-        measure.peak = root["peak"].isNumeric() ? root["peak"].asFloat() : 0.f;
-        return true;
-    }
+bool ParseLoudness(const std::string& text, LoudnessMeasure& measure)
+{
+    Json::Value root;
+    Json::CharReaderBuilder builder;
+    std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+    std::string error;
+    if (!reader->parse(text.data(), text.data() + text.size(), &root, &error)) return false;
+    if (!root.isObject()) return false;
+    if (!root["lufs"].isNumeric()) return false;
+    measure.lufs = root["lufs"].asFloat();
+    measure.peak = root["peak"].isNumeric() ? root["peak"].asFloat() : 0.f;
+    return true;
+}
 
     std::string LoudnessFileName(const std::string& guid, uint64_t contentHash)
     {
