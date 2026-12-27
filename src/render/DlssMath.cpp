@@ -63,27 +63,27 @@ namespace ray
         return std::max(16u, uint32_t(std::ceil(8.f * ratio * ratio - 1e-3f)));
     }
 
-    const char* QualityResolutionName(QualityResolution mode)
+const char* QualityResolutionName(QualityResolution mode)
+{
+    switch (mode)
     {
-        switch (mode)
-        {
-        case QualityResolution::Quality: return "Quality";
-        case QualityResolution::Balanced: return "Balanced";
-        case QualityResolution::Performance: return "Performance";
-        default: return "Native";
-        }
+    case QualityResolution::Quality: return "Quality";
+    case QualityResolution::Balanced: return "Balanced";
+    case QualityResolution::Performance: return "Performance";
+    default: return "Native";
     }
+}
 
-    float QualityResolutionScale(QualityResolution mode)
+float QualityResolutionScale(QualityResolution mode)
+{
+    switch (mode)
     {
-        switch (mode)
-        {
-        case QualityResolution::Quality: return 2.f / 3.f;
-        case QualityResolution::Balanced: return 0.58f;
-        case QualityResolution::Performance: return 0.5f;
-        default: return 1.f;
-        }
+    case QualityResolution::Quality: return 2.f / 3.f;
+    case QualityResolution::Balanced: return 0.58f;
+    case QualityResolution::Performance: return 0.5f;
+    default: return 1.f;
     }
+}
 
     uint2 ScaledRenderSize(QualityResolution mode, uint32_t outputWidth, uint32_t outputHeight)
     {
