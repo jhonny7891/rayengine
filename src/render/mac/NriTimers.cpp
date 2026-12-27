@@ -149,13 +149,14 @@ void CommandList::CopyTimers()
     stamps.swap(m_newStamps);
     std::sort(stamps.begin(), stamps.end());
     stamps.erase(std::unique(stamps.begin(), stamps.end()), stamps.end());
+    const uint32_t stampsPerBlock = kStampsPerBlock;
     for (size_t i = 0; i < stamps.size();)
     {
         size_t next = i + 1;
-        while (next < stamps.size() && stamps[next] == stamps[next - 1] + 1 && stamps[next] % kStampsPerBlock != 0)
+        while (next < stamps.size() && stamps[next] == stamps[next - 1] + 1 && stamps[next] % stampsPerBlock != 0)
             next++;
-        const Device::TimerBlock& block = m_device.m_timerBlocks[stamps[i] / kStampsPerBlock];
-        const uint32_t first = stamps[i] % kStampsPerBlock;
+        const Device::TimerBlock& block = m_device.m_timerBlocks[stamps[i] / stampsPerBlock];
+        const uint32_t first = stamps[i] % stampsPerBlock;
         m_device.core.CmdCopyQueries(*commands, *block.pool, first, uint32_t(next - i), *block.results, uint64_t(first) * block.stampSize);
         i = next;
     }
