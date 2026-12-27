@@ -53,22 +53,22 @@ namespace ray
         }
     }
 
-    void Editor::SetSculptTool(bool on)
+void Editor::SetSculptTool(bool on)
+{
+    if (on && InPrefabMode())
     {
-        if (on && InPrefabMode())
-        {
-            log::warning("Terrains are sculpted in the scene, not in prefab mode.");
-            return;
-        }
-        if (on)
-            SetScatterTool(false);
-        if (!on && m_drag == Drag::Sculpt)
-        {
-            EndSculptStroke();
-            m_drag = Drag::None;
-        }
-        m_sculptTool = on;
+        log::warning("Terrains are sculpted in the scene, not in prefab mode.");
+        return;
     }
+    if (on)
+        SetScatterTool(false);
+    if (!on && m_drag == Drag::Sculpt)
+    {
+        EndSculptStroke();
+        m_drag = Drag::None;
+    }
+    m_sculptTool = on;
+}
 
     void Editor::DrawSculptTools(const std::string& instance, const ComponentView& component)
     {
@@ -304,225 +304,189 @@ namespace ray
                         : "Drag in the Scene to sculpt. A stroke is one undo step.");
     }
 
-    void Editor::UpdateSculptBrush(const ImVec2& origin, const ImVec2& size)
+void Editor::UpdateSculptBrush(const ImVec2& origin, const ImVec2& size)
+{
+    if (!m_sculptTool || !m_scene)
+        return;
+    if (InPrefabMode())
     {
-        if (!m_sculptTool || !m_scene)
-            return;
-        if (InPrefabMode())
-        {
-            SetSculptTool(false);
-            return;
-        }
-        // The tool belongs to the Terrain it was picked on: selecting something else puts it away.
-        const std::vector<std::string>& selection = m_scene->Selection();
-        if (m_drag != Drag::Sculpt && (selection.empty() || selection.back() != m_sculptInstance))
-        {
-            SetSculptTool(false);
-            return;
-        }
-        const flecs::entity entity = m_scene->Document().Find(m_sculptInstance);
-        const Terrain* terrain = entity ? entity.try_get<Terrain>() : nullptr;
-        const WorldTransform* transform = entity ? entity.try_get<WorldTransform>() : nullptr;
-        const TerrainTileSet* set = entity ? m_viewer.TerrainTilesOf(entity.id()) : nullptr;
-        if (!terrain || !transform || !set || !set->base || set->heights.empty())
-            return;   // (not drawn: disabled, or not made yet)
-
-        const ImGuiIO& io = ImGui::GetIO();
-        const ImVec2 mouse = io.MousePos;
-        const bool inside = mouse.x >= origin.x && mouse.y >= origin.y && mouse.x < origin.x + size.x && mouse.y < origin.y + size.y;
-        const bool sculpting = m_drag == Drag::Sculpt;
-        if (!inside && !sculpting)
-            return;
-
-        // The ground under the cursor, in the terrain's own metres (from its corner).
-        const TerrainGrid grid = GridOf(*set);
-        const float3 corner = transform->value.m_translation;
-        float3 rayOrigin, direction;
-        m_viewer.ViewportRay(float2((mouse.x - origin.x) / size.x, (mouse.y - origin.y) / size.y), rayOrigin, direction);
-        const std::optional<float3> hit = RayHitTerrain(grid, set->heights, corner, rayOrigin, direction);
-        if (!hit)
-            return;
-        const float2 centre(hit->x - corner.x, hit->z - corner.z);
-
-        // The brush's circle on the ground, in the accent colour (red while lowering or painting away).
-        const bool painting = m_sculpt.tool == SculptTool::Paint || m_sculpt.tool == SculptTool::PaintGrass || m_sculpt.tool == SculptTool::Trees;
-        const bool lowering = (m_sculpt.tool == SculptTool::Raise || painting) && io.KeyShift;
-        {
-            const EditorCamera& camera = m_viewer.Camera();
-            const ImU32 colour = lowering ? IM_COL32(230, 90, 80, 255)
-                : painting && io.KeyCtrl ? IM_COL32(200, 200, 200, 255) : kEditorAccent;
-            ImDrawList* drawList = ImGui::GetWindowDrawList();
-            constexpr int kSegments = 64;
-            ImVec2 points[kSegments];
-            int count = 0;
-            for (int i = 0; i < kSegments; ++i)
-            {
-                const float turn = 2.f * PI_f * float(i) / float(kSegments);
-                const float2 at = centre + m_sculpt.radius * float2(std::cos(turn), std::sin(turn));
-                const float3 world = corner + float3(at.x, HeightAt(grid, set->heights, at), at.y);
-                float2 pixel;
-                if (!ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees,
-                        float2(size.x, size.y), world, pixel))
-                    continue;
-                points[count++] = ImVec2(origin.x + pixel.x, origin.y + pixel.y);
-            }
-            if (count == kSegments)
-                drawList->AddPolyline(points, count, colour, 2.f * m_scale, ImDrawFlags_Closed);
-            drawList->AddCircleFilled(mouse, 2.f * m_scale, colour);
-        }
-        if (!sculpting || m_sculptStroke.failed)
-            return;
-
-        // This frame's dab.
-        TerrainEditStore& store = Terrains();
-        const int n = grid.resolution;
-        const bool first = !m_sculptStroke.started;
-        if (first)
-        {
-            // Copy on write (decision 0007): a terrain without data, or whose data another Terrain
-            // also shows (a duplicate), gets data of its own with the stroke's first dab.
-            const std::string current = terrain->data;
-            bool shared = current.empty() || Terrains().Unreadable(current);   // (an unreadable file is never written over)
-            if (!shared)
-                m_scene->World().World().each([&](flecs::entity other, const Terrain& otherTerrain) {
-                    shared = shared || (other != entity && otherTerrain.data == current && !other.has<Stage>());
-                });
-            m_sculptStroke.fromData = current;
-            m_sculptStroke.makesData = shared;
-            m_sculptStroke.data = shared ? NewTerrainDataId() : current;
-            m_sculptStroke.target = HeightAt(grid, set->heights, centre);   // (Flatten's)
-            m_sculptStroke.started = true;
-        }
-        if (painting)
-        {
-            if (m_sculpt.tool == SculptTool::Trees)
-                TreeDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
-            else if (m_sculpt.tool == SculptTool::PaintGrass)
-                PaintGrassDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
-            else
-                PaintDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
-            return;
-        }
-        // Read from the data as it is now: before the first dab makes the new data, the old one.
-        const std::string& readFrom = first && m_sculptStroke.makesData ? m_sculptStroke.fromData : m_sculptStroke.data;
-        const SampleRect rect = grid.Around(centre, m_sculpt.radius);
-        if (rect.Empty())
-            return;
-        std::vector<float> wholeCopy;
-        const std::vector<float>* whole = nullptr;
-        const TerrainEdits* edits = readFrom.empty() ? nullptr : store.Find(readFrom);
-        if (edits && edits->resolution == n && edits->sculpt.size() == size_t(n) * size_t(n))
-            whole = &edits->sculpt;
-        else
-        {
-            wholeCopy = readFrom.empty() ? std::vector<float>(size_t(n) * size_t(n), 0.f) : store.Sculpt(readFrom, n, { 0, 0, n, n });
-            whole = &wholeCopy;
-        }
-        SculptBrush brush = m_sculpt;
-        brush.invert = lowering;
-        brush.height = std::clamp(brush.height, 0.f, grid.height);
-        const float seconds = std::clamp(io.DeltaTime, 0.f, 0.1f);   // (a stall doesn't make one huge dab)
-
-        SculptCommand::Dab dab;
-        dab.instance = m_sculptInstance;
-        dab.componentId = m_sculptComponent;
-        dab.data = m_sculptStroke.data;
-        dab.resolution = n;
-        dab.rect = rect;
-        dab.before = readFrom.empty() ? std::vector<float>(size_t(rect.x1 - rect.x0) * size_t(rect.z1 - rect.z0), 0.f)
-                                      : store.Sculpt(readFrom, n, rect);
-        dab.after = ray::ApplyBrush(brush, grid, *set->base, *whole, centre, seconds, m_sculptStroke.target, rect);
-        dab.makesData = first && m_sculptStroke.makesData;
-        dab.fromData = m_sculptStroke.fromData;
-        Execute(std::make_unique<SculptCommand>(std::move(dab), m_sculptStroke.gesture));
-        if (first && m_sculptStroke.makesData && entity.get<Terrain>().data != m_sculptStroke.data)
-        {
-            log::warning("Couldn't give this Terrain data of its own to sculpt into; the stroke stops.");
-            m_sculptStroke.failed = true;
-        }
+        SetSculptTool(false);
+        return;
     }
-
-    void Editor::PaintDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
-        bool less, bool clear)
+    // The tool belongs to the Terrain it was picked on: selecting something else puts it away.
+    const std::vector<std::string>& selection = m_scene->Selection();
+    if (m_drag != Drag::Sculpt && (selection.empty() || selection.back() != m_sculptInstance))
     {
-        // One command per layer the dab changes (the painted one and those above it), sharing the
-        // stroke's gesture; the first of the first dab makes the data when the stroke needs its own.
-        TerrainEditStore& store = Terrains();
-        const int resolution = TerrainWeightResolution(terrain.splatResolution);
-        const int count = terrain.layers.isArray() ? std::min(int(terrain.layers.size()), kTerrainLayers) : 0;
-        const SampleRect texels = PaintTexels(set.shape.width, set.shape.length, resolution, centre, m_sculpt.radius);
-        if (texels.Empty() || count < 2)
-            return;
-        const float seconds = std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f);
-        // (The ids copied first: the first command sets the Terrain's Data field, rewriting the component.)
-        std::vector<std::string> ids;
-        for (int i = 0; i < count; ++i)
+        SetSculptTool(false);
+        return;
+    }
+    const flecs::entity entity = m_scene->Document().Find(m_sculptInstance);
+    const Terrain* terrain = entity ? entity.try_get<Terrain>() : nullptr;
+    const WorldTransform* transform = entity ? entity.try_get<WorldTransform>() : nullptr;
+    const TerrainTileSet* set = entity ? m_viewer.TerrainTilesOf(entity.id()) : nullptr;
+    if (!terrain || !transform || !set || !set->base || set->heights.empty())
+        return;   // (not drawn: disabled, or not made yet)
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 mouse = io.MousePos;
+    const bool inside = mouse.x >= origin.x && mouse.y >= origin.y && mouse.x < origin.x + size.x && mouse.y < origin.y + size.y;
+    const bool sculpting = m_drag == Drag::Sculpt;
+    if (!inside && !sculpting)
+        return;
+
+    // The ground under the cursor, in the terrain's own metres (from its corner).
+    const TerrainGrid grid = GridOf(*set);
+    const float3 corner = transform->value.m_translation;
+    float3 rayOrigin, direction;
+    m_viewer.ViewportRay(float2((mouse.x - origin.x) / size.x, (mouse.y - origin.y) / size.y), rayOrigin, direction);
+    const std::optional<float3> hit = RayHitTerrain(grid, set->heights, corner, rayOrigin, direction);
+    if (!hit)
+        return;
+    const float2 centre(hit->x - corner.x, hit->z - corner.z);
+
+    // The brush's circle on the ground, in the accent colour (red while lowering or painting away).
+    const bool painting = m_sculpt.tool == SculptTool::Paint || m_sculpt.tool == SculptTool::PaintGrass || m_sculpt.tool == SculptTool::Trees;
+    const bool lowering = (m_sculpt.tool == SculptTool::Raise || painting) && io.KeyShift;
+    {
+        const EditorCamera& camera = m_viewer.Camera();
+        const ImU32 colour = lowering ? IM_COL32(230, 90, 80, 255)
+            : painting && io.KeyCtrl ? IM_COL32(200, 200, 200, 255) : kEditorAccent;
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        constexpr int kSegments = 64;
+        ImVec2 points[kSegments];
+        int count = 0;
+        for (int i = 0; i < kSegments; ++i)
         {
-            const Json::Value& id = terrain.layers[Json::ArrayIndex(i)]["id"];
-            ids.push_back(id.isString() ? id.asString() : std::string());
-        }
-        for (const auto& [index, direction] : PaintPlan(LayerIndex(terrain.layers, m_paintLayer), count, less, clear))
-        {
-            if (ids[size_t(index)].empty())
+            const float turn = 2.f * PI_f * float(i) / float(kSegments);
+            const float2 at = centre + m_sculpt.radius * float2(std::cos(turn), std::sin(turn));
+            const float3 world = corner + float3(at.x, HeightAt(grid, set->heights, at), at.y);
+            float2 pixel;
+            if (!ProjectToViewport(camera.Position(), camera.Forward(), camera.Up(), camera.verticalFovDegrees,
+                    float2(size.x, size.y), world, pixel))
                 continue;
-            const bool makes = m_sculptStroke.makesData && !m_sculptStroke.dataMade;
-            const std::string& readFrom = makes ? m_sculptStroke.fromData : m_sculptStroke.data;
-            SculptCommand::Dab dab;
-            dab.instance = m_sculptInstance;
-            dab.componentId = m_sculptComponent;
-            dab.data = m_sculptStroke.data;
-            dab.layer = ids[size_t(index)];
-            dab.resolution = resolution;
-            dab.rect = texels;
-            dab.before = readFrom.empty() ? std::vector<float>(size_t(texels.x1 - texels.x0) * size_t(texels.z1 - texels.z0), 0.f)
-                                          : store.Paint(readFrom, dab.layer, resolution, texels);
-            dab.after = ApplyPaint(m_sculpt, set.shape.width, set.shape.length, resolution, dab.before, centre, seconds, texels, direction);
-            if (dab.after == dab.before && !makes)
-                continue;   // (Shift on a layer with nothing to take away here, say)
-            dab.makesData = makes;
-            dab.fromData = m_sculptStroke.fromData;
-            Execute(std::make_unique<SculptCommand>(std::move(dab), m_sculptStroke.gesture));
-            if (makes)
-            {
-                m_sculptStroke.dataMade = true;
-                if (entity.get<Terrain>().data != m_sculptStroke.data)
-                {
-                    log::warning("Couldn't give this Terrain data of its own to paint into; the stroke stops.");
-                    m_sculptStroke.failed = true;
-                    return;
-                }
-            }
+            points[count++] = ImVec2(origin.x + pixel.x, origin.y + pixel.y);
+        }
+        if (count == kSegments)
+            drawList->AddPolyline(points, count, colour, 2.f * m_scale, ImDrawFlags_Closed);
+        drawList->AddCircleFilled(mouse, 2.f * m_scale, colour);
+    }
+    if (!sculpting || m_sculptStroke.failed)
+        return;
+
+    // This frame's dab.
+    TerrainEditStore& store = Terrains();
+    const int n = grid.resolution;
+    const bool first = !m_sculptStroke.started;
+    if (first)
+    {
+        // Copy on write (decision 0007): a terrain without data, or whose data another Terrain
+        // also shows (a duplicate), gets data of its own with the stroke's first dab.
+        const std::string current = terrain->data;
+        bool shared = current.empty() || Terrains().Unreadable(current);   // (an unreadable file is never written over)
+        if (!shared)
+            m_scene->World().World().each([&](flecs::entity other, const Terrain& otherTerrain) {
+                shared = shared || (other != entity && otherTerrain.data == current && !other.has<Stage>());
+            });
+        m_sculptStroke.fromData = current;
+        m_sculptStroke.makesData = shared;
+        m_sculptStroke.data = shared ? NewTerrainDataId() : current;
+        m_sculptStroke.target = HeightAt(grid, set->heights, centre);   // (Flatten's)
+        m_sculptStroke.started = true;
+    }
+    if (painting)
+    {
+        switch (m_sculpt.tool)
+        {
+            case SculptTool::Trees:
+                TreeDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
+                return;
+            case SculptTool::PaintGrass:
+                PaintGrassDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
+                return;
+            case SculptTool::Paint:
+                PaintDab(entity, *terrain, *set, centre, lowering, io.KeyCtrl);
+                return;
+            default:
+                break;
         }
     }
-
-    void Editor::PaintGrassDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
-        bool less, bool clear)
+    // Read from the data as it is now: before the first dab makes the new data, the old one.
+    const std::string& readFrom = first && m_sculptStroke.makesData ? m_sculptStroke.fromData : m_sculptStroke.data;
+    const SampleRect rect = grid.Around(centre, m_sculpt.radius);
+    if (rect.Empty())
+        return;
+    std::vector<float> wholeCopy;
+    const std::vector<float>* whole = nullptr;
+    const TerrainEdits* edits = readFrom.empty() ? nullptr : store.Find(readFrom);
+    if (edits && edits->resolution == n && edits->sculpt.size() == size_t(n) * size_t(n))
+        whole = &edits->sculpt;
+    else
     {
-        // One grass type's painting (T7b), at the Detail Resolution, kept beside the layers' under
-        // GrassPaintKey; a stroke is one undo step, as the layers'.
-        if (m_paintGrass.empty())
-            return;
-        TerrainEditStore& store = Terrains();
-        const int resolution = std::max(terrain.detailResolution, 16);
-        const SampleRect texels = PaintTexels(set.shape.width, set.shape.length, resolution, centre, m_sculpt.radius);
-        if (texels.Empty())
-            return;
-        const float seconds = std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f);
+        wholeCopy = readFrom.empty() ? std::vector<float>(size_t(n) * size_t(n), 0.f) : store.Sculpt(readFrom, n, { 0, 0, n, n });
+        whole = &wholeCopy;
+    }
+    SculptBrush brush = m_sculpt;
+    brush.invert = lowering;
+    brush.height = std::clamp(brush.height, 0.f, grid.height);
+    const float seconds = std::clamp(io.DeltaTime, 0.f, 0.1f);   // (a stall doesn't make one huge dab)
+
+    SculptCommand::Dab dab;
+    dab.instance = m_sculptInstance;
+    dab.componentId = m_sculptComponent;
+    dab.data = m_sculptStroke.data;
+    dab.resolution = n;
+    dab.rect = rect;
+    dab.before = readFrom.empty() ? std::vector<float>(size_t(rect.x1 - rect.x0) * size_t(rect.z1 - rect.z0), 0.f)
+                                  : store.Sculpt(readFrom, n, rect);
+    dab.after = ray::ApplyBrush(brush, grid, *set->base, *whole, centre, seconds, m_sculptStroke.target, rect);
+    dab.makesData = first && m_sculptStroke.makesData;
+    dab.fromData = m_sculptStroke.fromData;
+    Execute(std::make_unique<SculptCommand>(std::move(dab), m_sculptStroke.gesture));
+    if (first && m_sculptStroke.makesData && entity.get<Terrain>().data != m_sculptStroke.data)
+    {
+        log::warning("Couldn't give this Terrain data of its own to sculpt into; the stroke stops.");
+        m_sculptStroke.failed = true;
+    }
+}
+
+void Editor::PaintDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
+    bool less, bool clear)
+{
+    // One command per layer the dab changes (the painted one and those above it), sharing the
+    // stroke's gesture; the first of the first dab makes the data when the stroke needs its own.
+    TerrainEditStore& store = Terrains();
+    const int resolution = TerrainWeightResolution(terrain.splatResolution);
+    const int count = terrain.layers.isArray() ? std::min(int(terrain.layers.size()), kTerrainLayers) : 0;
+    const SampleRect texels = PaintTexels(set.shape.width, set.shape.length, resolution, centre, m_sculpt.radius);
+    if (texels.Empty() || count < 2)
+        return;
+    const float seconds = std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f);
+    // (The ids copied first: the first command sets the Terrain's Data field, rewriting the component.)
+    std::vector<std::string> ids;
+    ids.reserve(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const Json::Value& id = terrain.layers[Json::ArrayIndex(i)]["id"];
+        ids.push_back(id.isString() ? id.asString() : std::string());
+    }
+    for (const auto& [index, direction] : PaintPlan(LayerIndex(terrain.layers, m_paintLayer), count, less, clear))
+    {
+        if (ids[size_t(index)].empty())
+            continue;
         const bool makes = m_sculptStroke.makesData && !m_sculptStroke.dataMade;
         const std::string& readFrom = makes ? m_sculptStroke.fromData : m_sculptStroke.data;
         SculptCommand::Dab dab;
         dab.instance = m_sculptInstance;
         dab.componentId = m_sculptComponent;
         dab.data = m_sculptStroke.data;
-        dab.layer = GrassPaintKey(m_paintGrass);
+        dab.layer = ids[size_t(index)];
         dab.resolution = resolution;
         dab.rect = texels;
         dab.before = readFrom.empty() ? std::vector<float>(size_t(texels.x1 - texels.x0) * size_t(texels.z1 - texels.z0), 0.f)
                                       : store.Paint(readFrom, dab.layer, resolution, texels);
-        const PaintDirection direction = clear ? PaintDirection::Clear : less ? PaintDirection::Less : PaintDirection::More;
         dab.after = ApplyPaint(m_sculpt, set.shape.width, set.shape.length, resolution, dab.before, centre, seconds, texels, direction);
         if (dab.after == dab.before && !makes)
-            return;
+            continue;   // (Shift on a layer with nothing to take away here, say)
         dab.makesData = makes;
         dab.fromData = m_sculptStroke.fromData;
         Execute(std::make_unique<SculptCommand>(std::move(dab), m_sculptStroke.gesture));
@@ -533,26 +497,68 @@ namespace ray
             {
                 log::warning("Couldn't give this Terrain data of its own to paint into; the stroke stops.");
                 m_sculptStroke.failed = true;
+                return;
             }
         }
     }
+}
 
-    void Editor::TreeDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
-        bool erase, bool restore)
+void Editor::PaintGrassDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
+    bool less, bool clear)
+{
+    // One grass type's painting (T7b), at the Detail Resolution, kept beside the layers' under
+    // GrassPaintKey; a stroke is one undo step, as the layers'.
+    if (m_paintGrass.empty())
+        return;
+    TerrainEditStore& store = Terrains();
+    const int resolution = std::max(terrain.detailResolution, 16);
+    const SampleRect texels = PaintTexels(set.shape.width, set.shape.length, resolution, centre, m_sculpt.radius);
+    if (texels.Empty())
+        return;
+    const float seconds = std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f);
+    const bool makes = m_sculptStroke.makesData && !m_sculptStroke.dataMade;
+    const std::string& readFrom = makes ? m_sculptStroke.fromData : m_sculptStroke.data;
+    SculptCommand::Dab dab;
+    dab.instance = m_sculptInstance;
+    dab.componentId = m_sculptComponent;
+    dab.data = m_sculptStroke.data;
+    dab.layer = GrassPaintKey(m_paintGrass);
+    dab.resolution = resolution;
+    dab.rect = texels;
+    dab.before = readFrom.empty() ? std::vector<float>(size_t(texels.x1 - texels.x0) * size_t(texels.z1 - texels.z0), 0.f)
+                                  : store.Paint(readFrom, dab.layer, resolution, texels);
+    const PaintDirection direction = clear ? PaintDirection::Clear : less ? PaintDirection::Less : PaintDirection::More;
+    dab.after = ApplyPaint(m_sculpt, set.shape.width, set.shape.length, resolution, dab.before, centre, seconds, texels, direction);
+    if (dab.after == dab.before && !makes)
+        return;
+    dab.makesData = makes;
+    dab.fromData = m_sculptStroke.fromData;
+    Execute(std::make_unique<SculptCommand>(std::move(dab), m_sculptStroke.gesture));
+    if (makes)
     {
-        // One tree type's hand edits (T6c), changed by this dab; a stroke is one undo step.
-        const GrassKind* kind = m_treeType.empty() ? nullptr : m_viewer.TerrainTreeKind(entity.id(), m_treeType);
-        if (!kind)
-            return;
-        TreeBrush mode = restore ? TreeBrush::Restore : erase ? TreeBrush::Erase : TreeBrush::Place;
-        uint32_t attempts = 0;
-        if (mode == TreeBrush::Place)
+        m_sculptStroke.dataMade = true;
+        if (entity.get<Terrain>().data != m_sculptStroke.data)
         {
-            // Placing builds up while held, faster at higher Strength (a short click places one or two).
-            m_treeAttempts += std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f) * (2.f + 30.f * m_sculpt.strength);
-            attempts = uint32_t(m_treeAttempts);
-            m_treeAttempts -= float(attempts);
+            log::warning("Couldn't give this Terrain data of its own to paint into; the stroke stops.");
+            m_sculptStroke.failed = true;
         }
+    }
+}
+
+void Editor::TreeDab(const flecs::entity& entity, const Terrain& terrain, const TerrainTileSet& set, float2 centre,
+    bool erase, bool restore)
+{
+    // One tree type's hand edits (T6c), changed by this dab; a stroke is one undo step.
+    const GrassKind* kind = m_treeType.empty() ? nullptr : m_viewer.TerrainTreeKind(entity.id(), m_treeType);
+    if (!kind)
+        return;
+    TreeBrush mode = restore ? TreeBrush::Restore : erase ? TreeBrush::Erase : TreeBrush::Place;
+    if (mode == TreeBrush::Place)
+    {
+        // Placing builds up while held, faster at higher Strength (a short click places one or two).
+        m_treeAttempts += std::clamp(ImGui::GetIO().DeltaTime, 0.f, 0.1f) * (2.f + 30.f * m_sculpt.strength);
+        uint32_t attempts = uint32_t(m_treeAttempts);
+        m_treeAttempts -= float(attempts);
         TerrainEditStore& store = Terrains();
         const bool makes = m_sculptStroke.makesData && !m_sculptStroke.dataMade;
         const std::string& readFrom = makes ? m_sculptStroke.fromData : m_sculptStroke.data;
@@ -562,8 +568,8 @@ namespace ray
         dab.data = m_sculptStroke.data;
         dab.type = m_treeType;
         dab.before = readFrom.empty() ? TerrainTreeEdits() : store.Trees(readFrom, m_treeType);
-        dab.after = ApplyTreeBrush(*kind, set.shape, set.heights, dab.before, centre, m_sculpt.radius, mode, attempts,
-            uint64_t(m_gesture) * 0x9e3779b97f4a7c15ull ^ uint64_t(ImGui::GetFrameCount()));
+        uint64_t seed = uint64_t(m_gesture) * 0x9e3779b97f4a7c15ull ^ uint64_t(ImGui::GetFrameCount());
+        dab.after = ApplyTreeBrush(*kind, set.shape, set.heights, dab.before, centre, m_sculpt.radius, mode, attempts, seed);
         if (dab.after == dab.before && !makes)
             return;
         const float r = m_sculpt.radius + kind->spacing;
@@ -584,6 +590,7 @@ namespace ray
             }
         }
     }
+}
 
     void Editor::BeginSculptStroke()
     {
