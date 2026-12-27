@@ -63,130 +63,155 @@ using namespace donut;
 
 namespace
 {
-    bool ParsePlayerOptions(int argc, char** argv, ray::Options& options, bool& apiGiven)
+bool ParsePlayerOptions(int argc, char** argv, ray::Options& options, bool& apiGiven)
+{
+    for (int i = 1; i < argc; ++i)
     {
-        for (int i = 1; i < argc; ++i)
+        const std::string_view& arg = argv[i];
+        const char* next = (i + 1 < argc) ? argv[i + 1] : nullptr;
+        if (arg == "--project" && next)
         {
-            const std::string_view arg = argv[i];
-            const char* next = i + 1 < argc ? argv[i + 1] : nullptr;
-            if (arg == "--project" && next)
-                options.projectPath = argv[++i];
-            else if (arg == "--pack" && next)
-                options.packPath = argv[++i];
-            else if (arg == "--windowed")
-                options.windowed = true;
-            else if (arg == "--width" && next)
-                options.width = uint32_t(std::atoi(argv[++i]));
-            else if (arg == "--height" && next)
-                options.height = uint32_t(std::atoi(argv[++i]));
-            else if (arg == "--api" && next)
-            {
-                const std::string_view api = argv[++i];
-                apiGiven = true;
+            options.projectPath = argv[++i];
+            continue;
+        }
+        else if (arg == "--pack" && next)
+        {
+            options.packPath = argv[++i];
+            continue;
+        }
+        else if (arg == "--windowed")
+        {
+            options.windowed = true;
+            continue;
+        }
+        else if (arg == "--width" && next)
+        {
+            options.width = uint32_t(std::atoi(argv[++i]));
+            continue;
+        }
+        else if (arg == "--height" && next)
+        {
+            options.height = uint32_t(std::atoi(argv[++i]));
+            continue;
+        }
+        else if (arg == "--api" && next)
+        {
+            const std::string_view api = argv[++i];
+            apiGiven = true;
 #ifdef __APPLE__
-                if (api != "metal")
-                {
-                    log::error("--api %s: a Mac has only metal.", argv[i]);
-                    return false;
-                }
-#else
-                if (api == "dx12")
-                    options.api = nvrhi::GraphicsAPI::D3D12;
-                else if (api == "vulkan")
-                    options.api = nvrhi::GraphicsAPI::VULKAN;
-                else
-                {
-                    log::error("Unknown API '%s' (dx12 or vulkan).", argv[i]);
-                    return false;
-                }
-#endif
+            if (api != "metal")
+            {
+                log::error("--api %s: a Mac has only metal.", argv[i]);
+                return false;
             }
-            else if (arg == "--quality" && next)
-                options.playerQuality = argv[++i];
-            else if (arg == "--debug")
-                options.debugLayer = true;
-            else if (!arg.empty() && arg[0] != '-' && options.projectPath.empty())
-                options.projectPath = argv[i];
+#else
+            if (api == "dx12")
+                options.api = nvrhi::GraphicsAPI::D3D12;
+            else if (api == "vulkan")
+                options.api = nvrhi::GraphicsAPI::VULKAN;
             else
             {
-                log::error("RayPlayer --project <folder> | --pack <file> [--windowed] [--quality native|quality|balanced|performance] [--api dx12|vulkan] [--width W --height H]\n(unknown: %s)", argv[i]);
+                log::error("Unknown API '%s' (dx12 or vulkan).", argv[i]);
                 return false;
             }
+#endif
+            continue;
         }
-        if (options.projectPath.empty() && options.packPath.empty())
+        else if (arg == "--quality" && next)
         {
-            // A built game started by itself (File > Build Game): its pack beside the program.
-            std::error_code ec;
-            const std::filesystem::path pack = ray::ResourceFolder() / ray::kGamePackName;
-            if (!std::filesystem::exists(pack, ec))
-            {
-                log::error("RayPlayer plays a project or a built game: RayPlayer --project <folder> (the folder with Project.json), "
-                           "or RayPlayer --pack <file>. (A game built with File > Build Game has its %s beside the program; "
-                           "it isn't there.)", ray::kGamePackName);
-                return false;
-            }
-            options.packPath = ray::ToUtf8(pack);
+            options.playerQuality = argv[++i];
+            continue;
         }
-        return true;
+        else if (arg == "--debug")
+        {
+            options.debugLayer = true;
+            continue;
+        }
+        else if (!arg.empty() && arg[0] != '-' && options.projectPath.empty())
+        {
+            options.projectPath = argv[i];
+            continue;
+        }
+        else
+        {
+            log::error("RayPlayer --project <folder> | --pack <file> [--windowed] [--quality native|quality|balanced|performance] [--api dx12|vulkan] [--width W --height H]\n(unknown: %s)", argv[i]);
+            return false;
+        }
     }
+    if (options.projectPath.empty() && options.packPath.empty())
+    {
+        // A built game started by itself (File > Build Game): its pack beside the program.
+        std::error_code ec;
+        const std::filesystem::path pack = ray::ResourceFolder() / ray::kGamePackName;
+        if (!std::filesystem::exists(pack, ec))
+        {
+            log::error("RayPlayer plays a project or a built game: RayPlayer --project <folder> (the folder with Project.json), "
+                       "or RayPlayer --pack <file>. (A game built with File > Build Game has its %s beside the program; "
+                       "it isn't there.)", ray::kGamePackName);
+            return false;
+        }
+        options.packPath = ray::ToUtf8(pack);
+    }
+    return true;
+}
 
     // The window and the graphics device: DirectX 12, or Vulkan where DirectX 12 can't run the engine
     // (no device, or a driver too old for its shaders: Vulkan's shaders don't need DirectX's shader
     // model), unless --api chose. Null, with the reason shown, if neither can.
-    app::DeviceManager* CreateDevice(const app::DeviceCreationParameters& params, const std::string& title, nvrhi::GraphicsAPI& api,
-        bool fallBack)
-    {
-        std::vector<nvrhi::GraphicsAPI> tries = { api };
+app::DeviceManager* CreateDevice(const app::DeviceCreationParameters& params, const std::string& title, nvrhi::GraphicsAPI& api,
+    bool fallBack)
+{
+    std::vector<nvrhi::GraphicsAPI> tries = { api };
 #ifndef __APPLE__   // (a Mac has only Metal)
-        if (fallBack && api == nvrhi::GraphicsAPI::D3D12)
-            tries.push_back(nvrhi::GraphicsAPI::VULKAN);
+    if (fallBack && api == nvrhi::GraphicsAPI::D3D12)
+        tries.push_back(nvrhi::GraphicsAPI::VULKAN);
 #endif
-        for (size_t i = 0; i < tries.size(); ++i)
-        {
-            const bool last = i + 1 == tries.size();
-            const char* name = ray::GraphicsApiName(tries[i]);
-            // (A try that may fail quietly: its errors go to the log, not to a box on screen.)
-            log::EnableOutputToMessageBox(false);
-            // (A denoiser plugin, if the game ships one, started before each try's device: render/DenoiserPlugin.h.)
-            ray::StartDenoiserPlugin(ray::ResourceFolder() / "plugins", tries[i], true, false, 0);
-            app::DeviceCreationParameters tryParams = params;
+    for (size_t i = 0; i < tries.size(); ++i)
+    {
+        const bool last = i + 1 == tries.size();
+        const char* name = ray::GraphicsApiName(tries[i]);
+        // (A try that may fail quietly: its errors go to the log, not to a box on screen.)
+        log::EnableOutputToMessageBox(false);
+        // (A denoiser plugin, if the game ships one, started before each try's device: render/DenoiserPlugin.h.)
+        ray::StartDenoiserPlugin(ray::ResourceFolder() / "plugins", tries[i], true, false, 0);
+        app::DeviceCreationParameters tryParams = params;
 #if DONUT_WITH_VULKAN
-            // (Vulkan: the extensions the plugin asks for, turned on where the driver has them.)
-            ray::AddDenoiserPluginVulkanExtensions(tryParams.optionalVulkanInstanceExtensions, tryParams.optionalVulkanDeviceExtensions);
+        // (Vulkan: the extensions the plugin asks for, turned on where the driver has them.)
+        ray::AddDenoiserPluginVulkanExtensions(tryParams.optionalVulkanInstanceExtensions, tryParams.optionalVulkanDeviceExtensions);
 #endif
-            app::DeviceManager* manager = ray::CreateDeviceManager(tries[i]);
-            std::string problem;
-            if (!manager)
-                problem = std::string("This build has no ") + name + ".";
-            else if (!ray::OpenWindow(*manager, tryParams, title.c_str()))
-                problem = std::string("Couldn't create the graphics device (") + name + ").";
-            else
-                problem = ray::DeviceProblem(manager->GetDevice());
+        app::DeviceManager* manager = ray::CreateDeviceManager(tries[i]);
+        std::string problem;
+        if (!manager)
+            problem = std::string("This build has no ") + name + ".";
+        else if (!ray::OpenWindow(*manager, tryParams, title.c_str()))
+            problem = std::string("Couldn't create the graphics device (") + name + ").";
+        else
+            problem = ray::DeviceProblem(manager->GetDevice());
 #ifdef _WIN32
-            log::EnableOutputToMessageBox(true);
+        log::EnableOutputToMessageBox(true);
 #endif
-            if (problem.empty())
-            {
-                ray::LogWindowErrors();
-                if (i > 0)
-                    log::info("Running on %s.", name);
-                api = tries[i];
-                return manager;
-            }
-            if (manager)
-            {
-                manager->Shutdown();
-                delete manager;
-            }
-            if (last)
-            {
-                log::error("%s", problem.c_str());
-                return nullptr;
-            }
-            log::warning("%s Trying %s.", problem.c_str(), ray::GraphicsApiName(tries[i + 1]));
+        if (problem.empty())
+        {
+            ray::LogWindowErrors();
+            if (i > 0)
+                log::info("Running on %s.", name);
+            api = tries[i];
+            return manager;
         }
-        return nullptr;
+        if (manager)
+        {
+            manager->Shutdown();
+            delete manager;
+        }
+        if (last)
+        {
+            log::error("%s", problem.c_str());
+            return nullptr;
+        }
+        log::warning("%s Trying %s.", problem.c_str(), ray::GraphicsApiName(tries[i + 1]));
     }
+    return nullptr;
+}
 }
 
 int main(int argc, char** argv)
