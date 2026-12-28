@@ -36,90 +36,90 @@ namespace ray
 
         bool FourCc(const std::vector<uint8_t>& f, const char* code) { return std::memcmp(&f[84], code, 4) == 0; }
 
-bool ReadLayout(const std::vector<uint8_t>& f, Layout& layout, std::string& error)
-{
-    if (!IsDds(f) || f.size() < 128)
-    {
-        error = "not a DDS file";
-        return false;
-    }
-    layout.height = Get32(f, 12);
-    layout.width = Get32(f, 16);
-    if (layout.width == 0 || layout.height == 0 || layout.width > 32768 || layout.height > 32768)
-    {
-        error = "a DDS file with no size";
-        return false;
-    }
-    const uint32_t pixelFlags = Get32(f, 80);
-    if (FourCc(f, "DX10"))
-    {
-        if (f.size() < 148)
+        bool ReadLayout(const std::vector<uint8_t>& f, Layout& layout, std::string& error)
         {
-            error = "a DDS file cut short";
+            if (!IsDds(f) || f.size() < 128)
+            {
+                error = "not a DDS file";
+                return false;
+            }
+            layout.height = Get32(f, 12);
+            layout.width = Get32(f, 16);
+            if (layout.width == 0 || layout.height == 0 || layout.width > 32768 || layout.height > 32768)
+            {
+                error = "a DDS file with no size";
+                return false;
+            }
+            const uint32_t pixelFlags = Get32(f, 80);
+            if (FourCc(f, "DX10"))
+            {
+                if (f.size() < 148)
+                {
+                    error = "a DDS file cut short";
+                    return false;
+                }
+                layout.dataOffset = 148;
+                // DXGI_FORMAT numbers (dxgiformat.h).
+                switch (Get32(f, 128))
+                {
+                case 70: case 71: case 72: layout.kind = Kind::Bc1; break;
+                case 73: case 74: case 75: layout.kind = Kind::Bc2; break;
+                case 76: case 77: case 78: layout.kind = Kind::Bc3; break;
+                case 79: case 80: layout.kind = Kind::Bc4; break;
+                case 82: case 83: layout.kind = Kind::Bc5; break;
+                case 97: case 98: case 99: layout.kind = Kind::Bc7; break;
+                case 27: case 28: case 29: layout.kind = Kind::Rgba8; break;
+                case 87: case 90: case 91: layout.kind = Kind::Bgra8; break;
+                case 88: case 92: case 93: layout.kind = Kind::Bgrx8; break;
+                default:
+                    error = "a DDS file in a format not read here (DXGI format " + std::to_string(Get32(f, 128))
+                        + "; HDR and signed formats aren't)";
+                    return false;
+                }
+                return true;
+            }
+            if (pixelFlags & 0x4)   // a four-character code
+            {
+                if (FourCc(f, "DXT1")) layout.kind = Kind::Bc1;
+                else if (FourCc(f, "DXT2") || FourCc(f, "DXT3")) layout.kind = Kind::Bc2;
+                else if (FourCc(f, "DXT4") || FourCc(f, "DXT5")) layout.kind = Kind::Bc3;
+                else if (FourCc(f, "ATI1") || FourCc(f, "BC4U")) layout.kind = Kind::Bc4;
+                else if (FourCc(f, "ATI2") || FourCc(f, "BC5U")) layout.kind = Kind::Bc5;
+                else
+                {
+                    error = "a DDS file in a format not read here (\"" + std::string(reinterpret_cast<const char*>(&f[84]), 4) + "\")";
+                    return false;
+                }
+                return true;
+            }
+            // Plain pixels, described by their channels' bit masks.
+            layout.bitCount = Get32(f, 88);
+            for (int i = 0; i < 4; ++i)
+                layout.masks[i] = Get32(f, 92 + 4 * size_t(i));
+            if (!(pixelFlags & 0x1))
+                layout.masks[3] = 0;   // (no alpha flag: its mask means nothing)
+            if ((layout.bitCount == 32 || layout.bitCount == 24) && (layout.masks[0] || layout.masks[1] || layout.masks[2]))
+            {
+                layout.kind = Kind::Masked;
+                return true;
+            }
+            error = "a DDS file in a format not read here (" + std::to_string(layout.bitCount) + "-bit plain pixels)";
             return false;
         }
-        layout.dataOffset = 148;
-        // DXGI_FORMAT numbers (dxgiformat.h).
-        switch (Get32(f, 128))
-        {
-        case 70: case 71: case 72: layout.kind = Kind::Bc1; break;
-        case 73: case 74: case 75: layout.kind = Kind::Bc2; break;
-        case 76: case 77: case 78: layout.kind = Kind::Bc3; break;
-        case 79: case 80: layout.kind = Kind::Bc4; break;
-        case 82: case 83: layout.kind = Kind::Bc5; break;
-        case 97: case 98: case 99: layout.kind = Kind::Bc7; break;
-        case 27: case 28: case 29: layout.kind = Kind::Rgba8; break;
-        case 87: case 90: case 91: layout.kind = Kind::Bgra8; break;
-        case 88: case 92: case 93: layout.kind = Kind::Bgrx8; break;
-        default:
-            error = "a DDS file in a format not read here (DXGI format " + std::to_string(Get32(f, 128))
-                + "; HDR and signed formats aren't)";
-            return false;
-        }
-        return true;
-    }
-    if (pixelFlags & 0x4)   // a four-character code
-    {
-        if (FourCc(f, "DXT1")) layout.kind = Kind::Bc1;
-        else if (FourCc(f, "DXT2") || FourCc(f, "DXT3")) layout.kind = Kind::Bc2;
-        else if (FourCc(f, "DXT4") || FourCc(f, "DXT5")) layout.kind = Kind::Bc3;
-        else if (FourCc(f, "ATI1") || FourCc(f, "BC4U")) layout.kind = Kind::Bc4;
-        else if (FourCc(f, "ATI2") || FourCc(f, "BC5U")) layout.kind = Kind::Bc5;
-        else
-        {
-            error = "a DDS file in a format not read here (\"" + std::string(reinterpret_cast<const char*>(&f[84]), 4) + "\")";
-            return false;
-        }
-        return true;
-    }
-    // Plain pixels, described by their channels' bit masks.
-    layout.bitCount = Get32(f, 88);
-    for (int i = 0; i < 4; ++i)
-        layout.masks[i] = Get32(f, 92 + 4 * size_t(i));
-    if (!(pixelFlags & 0x1))
-        layout.masks[3] = 0;   // (no alpha flag: its mask means nothing)
-    if ((layout.bitCount == 32 || layout.bitCount == 24) && (layout.masks[0] || layout.masks[1] || layout.masks[2]))
-    {
-        layout.kind = Kind::Masked;
-        return true;
-    }
-    error = "a DDS file in a format not read here (" + std::to_string(layout.bitCount) + "-bit plain pixels)";
-    return false;
-}
 
         size_t BlockBytes(Kind kind) { return kind == Kind::Bc1 || kind == Kind::Bc4 ? 8 : 16; }
         bool Blocks(Kind kind) { return kind >= Kind::Bc1 && kind <= Kind::Bc7; }
 
-int ChannelsOf(Kind kind, const Layout& layout)
-{
-    switch (kind)
-    {
-    case Kind::Bc4: return 1;
-    case Kind::Bc1: case Kind::Bc5: case Kind::Bgrx8: return 3;
-    case Kind::Masked: return layout.masks[3] ? 4 : 3;
-    default: return 4;
-    }
-}
+        int ChannelsOf(Kind kind, const Layout& layout)
+        {
+            switch (kind)
+            {
+            case Kind::Bc4: return 1;
+            case Kind::Bc1: case Kind::Bc5: case Kind::Bgrx8: return 3;
+            case Kind::Masked: return layout.masks[3] ? 4 : 3;
+            default: return 4;
+            }
+        }
 
         // One channel's value from a pixel's bits through its mask, scaled to 8 bits.
         uint8_t FromMask(uint32_t bits, uint32_t mask)

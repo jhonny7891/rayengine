@@ -99,42 +99,42 @@ namespace ray
         }
     }
 
-std::string StarterCubeFbx()
-{
-    struct Face
+    std::string StarterCubeFbx()
     {
-        int corners[4];         // counter-clockwise seen from outside
-        float normal[3];
-    };
-    // From 0 to 1 m on every axis: the pivot on a corner (2026-10-15), so cubes snap and
-    // scale from an edge, as blocking out walls and floors wants.
-    const float corners[8][3] = {
-        { 0, 0, 0 }, { 100, 0, 0 }, { 100, 0, 100 }, { 0, 0, 100 },              // bottom
-        { 0, 100, 0 }, { 100, 100, 0 }, { 100, 100, 100 }, { 0, 100, 100 },      // top
-    };
-    const Face faces[6] = {
-        { { 3, 2, 6, 7 }, { 0, 0, 1 } },    // front  (+Z)
-        { { 1, 0, 4, 5 }, { 0, 0, -1 } },   // back   (-Z)
-        { { 2, 1, 5, 6 }, { 1, 0, 0 } },    // right  (+X)
-        { { 0, 3, 7, 4 }, { -1, 0, 0 } },   // left   (-X)
-        { { 7, 6, 5, 4 }, { 0, 1, 0 } },    // top    (+Y)
-        { { 0, 1, 2, 3 }, { 0, -1, 0 } },   // bottom (-Y)
-    };
-    const float squareUvs[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-    FbxMesh mesh;
-    for (const float (&corner)[3] : corners)
-        mesh.positions.insert(mesh.positions.end(), { corner[0], corner[1], corner[2] });
-    for (const Face& face : faces)
-    {
-        mesh.polygons.push_back({ face.corners[0], face.corners[1], face.corners[2], face.corners[3] });
-        for (int i = 0; i < 4; ++i)
+        struct Face
         {
-            mesh.normals.insert(mesh.normals.end(), { face.normal[0], face.normal[1], face.normal[2] });
-            mesh.uvs.insert(mesh.uvs.end(), { squareUvs[i][0], squareUvs[i][1] });
+            int corners[4];         // counter-clockwise seen from outside
+            float normal[3];
+        };
+        // From 0 to 1 m on every axis: the pivot on a corner (2026-10-15), so cubes snap and
+        // scale from an edge, as blocking out walls and floors wants.
+        const float corners[8][3] = {
+            { 0, 0, 0 }, { 100, 0, 0 }, { 100, 0, 100 }, { 0, 0, 100 },              // bottom
+            { 0, 100, 0 }, { 100, 100, 0 }, { 100, 100, 100 }, { 0, 100, 100 },      // top
+        };
+        const Face faces[6] = {
+            { { 3, 2, 6, 7 }, { 0, 0, 1 } },    // front  (+Z)
+            { { 1, 0, 4, 5 }, { 0, 0, -1 } },   // back   (-Z)
+            { { 2, 1, 5, 6 }, { 1, 0, 0 } },    // right  (+X)
+            { { 0, 3, 7, 4 }, { -1, 0, 0 } },   // left   (-X)
+            { { 7, 6, 5, 4 }, { 0, 1, 0 } },    // top    (+Y)
+            { { 0, 1, 2, 3 }, { 0, -1, 0 } },   // bottom (-Y)
+        };
+        const float squareUvs[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+        FbxMesh mesh;
+        for (const auto& corner : corners)
+            mesh.positions.insert(mesh.positions.end(), { corner[0], corner[1], corner[2] });
+        for (const Face& face : faces)
+        {
+            mesh.polygons.push_back({ face.corners[0], face.corners[1], face.corners[2], face.corners[3] });
+            for (int i = 0; i < 4; ++i)
+            {
+                mesh.normals.insert(mesh.normals.end(), { face.normal[0], face.normal[1], face.normal[2] });
+                mesh.uvs.insert(mesh.uvs.end(), { squareUvs[i][0], squareUvs[i][1] });
+            }
         }
+        return FormatFbx(mesh, "SM_Cube", kStarterCubeSlot, "for a new project: a 1 m cube, pivot on a corner.");
     }
-    return FormatFbx(mesh, "SM_Cube", kStarterCubeSlot, "for a new project: a 1 m cube, pivot on a corner.");
-}
 
     std::string SampleSphereFbx(bool centred)
     {
@@ -251,92 +251,77 @@ std::string StarterCubeFbx()
         return FormatFbx(mesh, "SM_Quad", kSampleQuadSlot, "for a test scene: a 1 m square, upright, pivot at the bottom.");
     }
 
-std::string SampleGrassFbx()
-{
-    // A clump of 24 blades (Deform D2's test): each a strip 8 segments tall, tapering from 5 cm
-    // wide to a point, 60 to 100 cm tall, turned its own way and scattered within 15 cm of the
-    // pivot, which is on the ground at the clump's centre. Enough vertices to bend smoothly.
-    FbxMesh mesh;
-    uint32_t state = 7u;
-    auto random = [&]() {
-        state = state * 1664525u + 1013904223u;
-        return float(state >> 8) / float(1u << 24);
-    };
-    const int segments = 8;
-    for (int b = 0; b < 24; ++b)
+    std::string SampleGrassFbx()
     {
-        const float angle = random() * 6.2831853f;
-        const float distance = std::sqrt(random()) * 15.f;
-        const float baseX = std::cos(angle) * distance, baseZ = std::sin(angle) * distance;
-        const float yaw = random() * 6.2831853f;
-        const float across[2] = { std::cos(yaw), std::sin(yaw) };
-        const float normal[3] = { -across[1], 0.f, across[0] };
-        const float height = 60.f + 40.f * random();
-        const int first = int(mesh.positions.size() / 3);
-        for (int r = 0; r <= segments; ++r)
+        // A clump of 24 blades (Deform D2's test): each a strip 8 segments tall, tapering from 5 cm
+        // wide to a point, 60 to 100 cm tall, turned its own way and scattered within 15 cm of the
+        // pivot, which is on the ground at the clump's centre. Enough vertices to bend smoothly.
+        FbxMesh mesh;
+        uint32_t state = 7u;
+        auto random = [&]() {
+            state = state * 1664525u + 1013904223u;
+            return float(state >> 8) / float(1u << 24);
+        };
+        const int segments = 8;
+        for (int b = 0; b < 24; ++b)
         {
-            const float v = float(r) / float(segments);
-            const float half = 2.5f * (1.f - v) + 0.05f;
-            for (int side = -1; side <= 1; side += 2)
+            const float angle = random() * 6.2831853f;
+            const float distance = std::sqrt(random()) * 15.f;
+            const float baseX = std::cos(angle) * distance, baseZ = std::sin(angle) * distance;
+            const float yaw = random() * 6.2831853f;
+            const float across[2] = { std::cos(yaw), std::sin(yaw) };
+            const float normal[3] = { -across[1], 0.f, across[0] };
+            const float height = 60.f + 40.f * random();
+            const int first = int(mesh.positions.size() / 3);
+            for (int r = 0; r <= segments; ++r)
+            {
+                const float v = float(r) / float(segments);
+                const float half = 2.5f * (1.f - v) + 0.05f;
+                for (int side = -1; side <= 1; side += 2)
+                    mesh.positions.insert(mesh.positions.end(),
+                        { baseX + across[0] * half * float(side), height * v, baseZ + across[1] * half * float(side) });
+            }
+            for (int r = 0; r < segments; ++r)
+            {
+                const int a = first + r * 2;
+                mesh.polygons.push_back({ a, a + 1, a + 3, a + 2 });
+                const float v0 = float(r) / float(segments), v1 = float(r + 1) / float(segments);
+                const float uvs[4][2] = { { 0, v0 }, { 1, v0 }, { 1, v1 }, { 0, v1 } };
+                for (int i = 0; i < 4; ++i)
+                {
+                    mesh.normals.insert(mesh.normals.end(), { normal[0], normal[1], normal[2] });
+                    mesh.uvs.insert(mesh.uvs.end(), { uvs[i][0], uvs[i][1] });
+                }
+            }
+        }
+        return FormatFbx(mesh, "SM_Grass", kSampleGrassSlot, "for a test scene: a clump of grass blades, up to 1 m tall, pivot at the base.");
+    }
+
+    std::string SampleWaterTileFbx()
+    {
+        // Corners shared by their quads (so the importer has one vertex per grid point), in
+        // centimetres like the other sample meshes.
+        FbxMesh mesh;
+        constexpr int kQuads = 80;
+        const float size = kSampleWaterTileSize * 100.f;
+        for (int z = 0; z <= kQuads; ++z)
+            for (int x = 0; x <= kQuads; ++x)
                 mesh.positions.insert(mesh.positions.end(),
-                    { baseX + across[0] * half * float(side), height * v, baseZ + across[1] * half * float(side) });
-        }
-        for (int r = 0; r < segments; ++r)
-        {
-            const int a = first + r * 2;
-            mesh.polygons.push_back({ a, a + 1, a + 3, a + 2 });
-            const float v0 = float(r) / float(segments), v1 = float(r + 1) / float(segments);
-            const float uvs[4][2] = { { 0, v0 }, { 1, v0 }, { 1, v1 }, { 0, v1 } };
-            for (int i = 0; i < 4; ++i)
+                    { (float(x) / kQuads - 0.5f) * size, 0.f, (float(z) / kQuads - 0.5f) * size });
+        for (int z = 0; z < kQuads; ++z)
+            for (int x = 0; x < kQuads; ++x)
             {
-                mesh.normals.insert(mesh.normals.end(), { normal[0], normal[1], normal[2] });
-                mesh.uvs.insert(mesh.uvs.end(), { uvs[i][0], uvs[i][1] });
+                const int a = z * (kQuads + 1) + x;
+                // Counter-clockwise seen from above (+Y), as the cube's faces are seen from outside.
+                const int corners[4] = { a, a + kQuads + 1, a + kQuads + 2, a + 1 };
+                mesh.polygons.push_back({ corners[0], corners[1], corners[2], corners[3] });
+                for (const int c : corners)
+                {
+                    const int cx = c % (kQuads + 1), cz = c / (kQuads + 1);
+                    mesh.normals.insert(mesh.normals.end(), { 0.f, 1.f, 0.f });
+                    mesh.uvs.insert(mesh.uvs.end(), { float(cx) / kQuads, float(cz) / kQuads });
+                }
             }
-        }
+        return FormatFbx(mesh, "SM_WaterTile", kSampleWaterTileSlot, "for a test scene: a flat 8 m water tile of 80 by 80 quads, pivot at its centre.");
     }
-    return FormatFbx(mesh, "SM_Grass", kSampleGrassSlot, "for a test scene: a clump of grass blades, up to 1 m tall, pivot at the base.");
-}
-
-std::string SampleWaterTileFbx()
-{
-    // Corners shared by their quads (so the importer has one vertex per grid point), in
-    // centimetres like the other sample meshes.
-    FbxMesh mesh;
-    constexpr int kQuads = 80;
-    const float size = kSampleWaterTileSize * 100.f;
-    const int numVertices = (kQuads + 1) * (kQuads + 1);
-    const int numUVs = 4 * kQuads * kQuads;
-
-    mesh.positions.reserve(numVertices);
-    mesh.normals.reserve(numVertices);
-    mesh.uvs.reserve(numUVs);
-
-    for (int z = 0; z <= kQuads; ++z)
-    {
-        for (int x = 0; x <= kQuads; ++x)
-        {
-            const float xPos = (float(x) / kQuads - 0.5f) * size;
-            const float zPos = (float(z) / kQuads - 0.5f) * size;
-            mesh.positions.insert(mesh.positions.end(), { xPos, 0.f, zPos });
-        }
-    }
-
-    for (int z = 0; z < kQuads; ++z)
-    {
-        for (int x = 0; x < kQuads; ++x)
-        {
-            const int a = z * (kQuads + 1) + x;
-            // Counter-clockwise seen from above (+Y), as the cube's faces are seen from outside.
-            const int corners[4] = { a, a + kQuads + 1, a + kQuads + 2, a + 1 };
-            mesh.polygons.push_back({ corners[0], corners[1], corners[2], corners[3] });
-            for (const int c : corners)
-            {
-                const int cx = c % (kQuads + 1), cz = c / (kQuads + 1);
-                mesh.normals.insert(mesh.normals.end(), { 0.f, 1.f, 0.f });
-                mesh.uvs.insert(mesh.uvs.end(), { float(cx) / kQuads, float(cz) / kQuads });
-            }
-        }
-    }
-    return FormatFbx(mesh, "SM_WaterTile", kSampleWaterTileSlot, "for a test scene: a flat 8 m water tile of 80 by 80 quads, pivot at its centre.");
-}
 }

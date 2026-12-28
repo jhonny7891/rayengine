@@ -30,17 +30,15 @@ bool MacDeviceManager::OpenWindow(const donut::app::DeviceCreationParameters& pa
 
 void MacDeviceManager::RunWindow()
 {
-    const double previousFrameTimestamp = glfwGetTime();
+    m_PreviousFrameTimestamp = glfwGetTime();
     while (!glfwWindowShouldClose(m_Window))
     {
-        if (m_callbacks.beforeFrame) {
+        if (m_callbacks.beforeFrame)
             m_callbacks.beforeFrame(*this, m_FrameIndex);
-        }
         glfwPollEvents();
         FollowWindowSize();
-        if (!AnimateRenderPresent()) {
+        if (!AnimateRenderPresent())
             break;
-        }
     }
     GetDevice()->waitForIdle();
 }
@@ -66,13 +64,10 @@ void MacDeviceManager::FollowWindowSize()
     m_windowVisible = width > 0 && height > 0 && !glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED);
     if (!m_windowVisible)
         return;
-    
     m_windowIsInFocus = glfwGetWindowAttrib(m_Window, GLFW_FOCUSED) == GLFW_TRUE;
     m_DeviceParams.vsyncEnabled = m_RequestedVSync;
-    
     if (int(m_DeviceParams.backBufferWidth) == width && int(m_DeviceParams.backBufferHeight) == height)
         return;
-    
     BackBufferResizing();
     m_DeviceParams.backBufferWidth = uint32_t(width);
     m_DeviceParams.backBufferHeight = uint32_t(height);
@@ -99,8 +94,10 @@ bool MacDeviceManager::EnumerateAdapters(std::vector<donut::app::AdapterInfo>& a
 
 bool MacDeviceManager::CreateDevice()
 {
-    const nvrhi::IMessageCallback* messages = m_DeviceParams.messageCallback;
-    m_device = CreateNriDevice(m_gpu, messages ? messages : &donut::app::DefaultMessageCallback::GetInstance());
+    nvrhi::IMessageCallback* messages = m_DeviceParams.messageCallback;
+    if (!messages)
+        messages = &donut::app::DefaultMessageCallback::GetInstance();
+    m_device = CreateNriDevice(m_gpu, messages);
     if (!m_device)
         return false;
     m_gpuName = GpuName(m_device);
@@ -145,7 +142,6 @@ void MacDeviceManager::ResizeSwapChain()
         .enableAutomaticStateTracking(nvrhi::ResourceStates::CopySource); // what Presenter needs it in, after each command list
     // One more than the frames that may be on their way, so the next is always free.
     const uint32_t count = std::max(m_DeviceParams.swapChainBufferCount, m_DeviceParams.maxFramesInFlight + 1);
-    m_pictures.reserve(count);
     for (uint32_t i = 0; i < count; i++)
     {
         nvrhi::TextureHandle picture = m_device->createTexture(desc);

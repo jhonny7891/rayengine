@@ -249,42 +249,34 @@ namespace ray
         return it != m_indices.end() ? it->second : UINT32_MAX;
     }
 
-void MeshLibrary::TallyMemory(GpuMemoryTally& tally) const
-{
-    using namespace memory;
-    for (const auto& entry : m_micromaps)
+    void MeshLibrary::TallyMemory(GpuMemoryTally& tally) const
     {
-        const auto& [bake, maps] = entry;
-        if (!maps)
-            continue;
-
-        tally.Add(kRayTracing, maps->indices.Get(), "Opacity micromaps' triangle states");
-        // The arrays themselves: the driver's size isn't asked for in NVRHI, so their states (two bits
-        // a micro-triangle) and an 8-byte entry per map, about what the driver keeps.
-        if (maps->array && maps->bake)
-        {
-            size_t estimatedSize = maps->bake->data.size() + 8 * maps->bake->maps.size();
-            tally.AddBytes(kRayTracing, "Opacity micromaps (estimated)", estimatedSize);
-        }
+        using namespace memory;
+        for (const auto& [bake, maps] : m_micromaps)
+            if (maps)
+            {
+                tally.Add(kRayTracing, maps->indices.Get(), "Opacity micromaps' triangle states");
+                // The arrays themselves: the driver's size isn't asked for in NVRHI, so their states (two bits
+                // a micro-triangle) and an 8-byte entry per map, about what the driver keeps.
+                if (maps->array && maps->bake)
+                    tally.AddBytes(kRayTracing, "Opacity micromaps (estimated)", maps->bake->data.size() + 8 * maps->bake->maps.size());
+            }
+        tally.AddAll(kRayTracing, m_solidTriangles, m_askTriangles);
     }
-    tally.AddAll(kRayTracing, m_solidTriangles, m_askTriangles);
-}
 
-std::vector<uint32_t> MeshLibrary::SeeThroughGeometries(uint32_t& geometryCount) const
-{
-    std::vector<uint32_t> found;
-    geometryCount = 0;
-    for (const std::shared_ptr<donut::engine::MeshInfo>& mesh : m_infos)
+    std::vector<uint32_t> MeshLibrary::SeeThroughGeometries(uint32_t& geometryCount) const
     {
-        if (!mesh) continue;
-        for (const std::shared_ptr<donut::engine::MeshGeometry>& geometry : mesh->geometries)
-        {
-            const uint32_t index = uint32_t(geometry->globalGeometryIndex);
-            geometryCount = std::max(geometryCount, index + 1);
-            if (geometry->material && geometry->material->domain == donut::engine::MaterialDomain::Transmissive)
-                found.push_back(index);
-        }
+        std::vector<uint32_t> found;
+        geometryCount = 0;
+        for (const std::shared_ptr<donut::engine::MeshInfo>& mesh : m_infos)
+            if (mesh)
+                for (const std::shared_ptr<donut::engine::MeshGeometry>& geometry : mesh->geometries)
+                {
+                    const uint32_t index = uint32_t(geometry->globalGeometryIndex);
+                    geometryCount = std::max(geometryCount, index + 1);
+                    if (geometry->material && geometry->material->domain == donut::engine::MaterialDomain::Transmissive)
+                        found.push_back(index);
+                }
+        return found;
     }
-    return found;
-}
 }

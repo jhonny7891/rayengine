@@ -6,7 +6,7 @@
 
 namespace ray::mac
 {
-nri::Format ToNri(const nvrhi::Format& format)
+nri::Format ToNri(nvrhi::Format format)
 {
     using F = nvrhi::Format;
     using N = nri::Format;
@@ -128,21 +128,15 @@ nri::TextureUsageBits UsageOf(const nvrhi::TextureDesc& desc)
 {
     using U = nri::TextureUsageBits;
     U usage = U::NONE;
-
     if (desc.isShaderResource)
         usage = usage | U::SHADER_RESOURCE;
     if (desc.isUAV)
         usage = usage | U::SHADER_RESOURCE_STORAGE;
-
     if (desc.isRenderTarget)
     {
         const nvrhi::FormatInfo& format = nvrhi::getFormatInfo(desc.format);
-        if (format.hasDepth || format.hasStencil)
-            usage = usage | U::DEPTH_STENCIL_ATTACHMENT;
-        else
-            usage = usage | U::COLOR_ATTACHMENT;
+        usage = usage | (format.hasDepth || format.hasStencil ? U::DEPTH_STENCIL_ATTACHMENT : U::COLOR_ATTACHMENT);
     }
-
     return usage;
 }
 
@@ -150,36 +144,20 @@ nri::BufferUsageBits UsageOf(const nvrhi::BufferDesc& desc)
 {
     using U = nri::BufferUsageBits;
     U usage = U::SHADER_RESOURCE; // NVRHI lets any buffer be read by a shader
-
-    if (desc.canHaveUAVs) {
-        usage |= U::SHADER_RESOURCE_STORAGE;
-        return usage;
-    }
-    if (desc.isVertexBuffer) {
-        usage |= U::VERTEX;
-        return usage;
-    }
-    if (desc.isIndexBuffer) {
-        usage |= U::INDEX;
-        return usage;
-    }
-    if (desc.isConstantBuffer) {
-        usage |= U::CONSTANT;
-        return usage;
-    }
-    if (desc.isDrawIndirectArgs) {
-        usage |= U::ARGUMENT;
-        return usage;
-    }
-    if (desc.isShaderBindingTable) {
-        usage |= U::SHADER_BINDING_TABLE;
-        return usage;
-    }
-    if (desc.isAccelStructBuildInput) {
-        usage |= U::ACCELERATION_STRUCTURE_BUILD_INPUT;
-        return usage;
-    }
-
+    if (desc.canHaveUAVs)
+        usage = usage | U::SHADER_RESOURCE_STORAGE;
+    if (desc.isVertexBuffer)
+        usage = usage | U::VERTEX;
+    if (desc.isIndexBuffer)
+        usage = usage | U::INDEX;
+    if (desc.isConstantBuffer)
+        usage = usage | U::CONSTANT;
+    if (desc.isDrawIndirectArgs)
+        usage = usage | U::ARGUMENT;
+    if (desc.isShaderBindingTable)
+        usage = usage | U::SHADER_BINDING_TABLE;
+    if (desc.isAccelStructBuildInput)
+        usage = usage | U::ACCELERATION_STRUCTURE_BUILD_INPUT;
     return usage;
 }
 
@@ -209,7 +187,7 @@ nri::StageBits ToNri(nvrhi::ShaderType stages)
     return result;
 }
 
-nri::CompareOp ToNri(const nvrhi::ComparisonFunc& func)
+nri::CompareOp ToNri(nvrhi::ComparisonFunc func)
 {
     using F = nvrhi::ComparisonFunc;
     using N = nri::CompareOp;

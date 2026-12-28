@@ -40,149 +40,149 @@ namespace ray
         }
     }
 
-bool ImportHair(const std::filesystem::path& path, MeshData& mesh, std::string& error, std::vector<std::string>& warnings)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
+    bool ImportHair(const std::filesystem::path& path, MeshData& mesh, std::string& error, std::vector<std::string>& warnings)
     {
-        error = "the file can't be read";
-        return false;
-    }
-    in.seekg(0, std::ios::end);
-    const uint64_t size = uint64_t(in.tellg());
-    in.seekg(0);
-    std::array<char, 128> header{};
-    in.read(header.data(), std::streamsize(header.size()));
-    if (!in || std::memcmp(header.data(), "HAIR", 4) != 0)
-    {
-        error = "not a .hair file (it should start with HAIR)";
-        return false;
-    }
-    const auto word = [&](size_t at) { uint32_t v; std::memcpy(&v, header.data() + at, 4); return v; };
-    const uint32_t strands = word(4), points = word(8), flags = word(12), evenSegments = word(16);
-    float evenThickness;
-    std::memcpy(&evenThickness, header.data() + 20, 4);
-    if (strands == 0 || points == 0 || (flags & kHasPoints) == 0)
-    {
-        error = "the file holds no strands";
-        return false;
-    }
-    const uint64_t needed = 128 + ((flags & kHasSegments) ? uint64_t(strands) * 2 : 0) + uint64_t(points) * 12
-        + ((flags & kHasThickness) ? uint64_t(points) * 4 : 0);
-    if (size < needed)
-    {
-        error = "the file is cut short (" + std::to_string(size) + " bytes of " + std::to_string(needed) + ")";
-        return false;
-    }
-    std::vector<uint16_t> segments;
-    if (flags & kHasSegments)
-    {
-        segments.resize(strands);
-        in.read(reinterpret_cast<char*>(segments.data()), std::streamsize(segments.size() * 2));
-    }
-    std::vector<float3> line(points);
-    in.read(reinterpret_cast<char*>(line.data()), std::streamsize(line.size() * 12));
-    std::vector<float> thickness;
-    if (flags & kHasThickness)
-    {
-        thickness.resize(points);
-        in.read(reinterpret_cast<char*>(thickness.data()), std::streamsize(thickness.size() * 4));
-    }
-
-    uint64_t pieces = 0;
-    for (uint32_t s = 0; s < strands; ++s)
-        pieces += segments.empty() ? evenSegments : segments[s];
-    if (pieces + strands != points)
-    {
-        error = "the file's strands and points don't add up";
-        return false;
-    }
-    const uint32_t every = uint32_t(std::max<uint64_t>((pieces * 6 + kMostTriangles - 1) / kMostTriangles, 1));
-    if (every > 1)
-        warnings.push_back("one strand in " + std::to_string(every) + " is kept (" + std::to_string(strands / every) + " of "
-            + std::to_string(strands) + "), each drawn " + std::to_string(every) + " times as thick to cover as much.");
-
-    mesh.slots.push_back({});
-    mesh.slots[0].name = "Hair";
-    mesh.slots[0].baseColor = float3(0.25f, 0.14f, 0.07f);
-    mesh.slots[0].roughness = 0.3f;
-    const size_t kept = size_t(points / every) + 64;
-    mesh.positions.reserve(kept * 3);
-    mesh.normals.reserve(kept * 3);
-    mesh.uvs.reserve(kept * 3);
-    mesh.tangents.reserve(kept * 3);
-    mesh.indices.reserve(kept * 18);
-
-    // (The files' up is z; ours is y.)
-    const auto turned = [](const float3& p) { return float3(p.x, p.z, -p.y); };
-    std::vector<float3> strand;
-    std::vector<float> radius;
-    uint32_t first = 0;
-    for (uint32_t s = 0; s < strands; ++s)
-    {
-        const uint32_t count = (segments.empty() ? evenSegments : segments[s]) + 1;
-        const uint32_t start = first;
-        first += count;
-        if (s % every != 0)
-            continue;
-        strand.clear();
-        radius.clear();
-        for (uint32_t i = 0; i < count; ++i)
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
         {
-            const float3 p = turned(line[start + i]);
-            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || (!strand.empty() && length(p - strand.back()) < 1e-7f))
+            error = "the file can't be read";
+            return false;
+        }
+        in.seekg(0, std::ios::end);
+        const uint64_t size = uint64_t(in.tellg());
+        in.seekg(0);
+        std::array<char, 128> header{};
+        in.read(header.data(), std::streamsize(header.size()));
+        if (!in || std::memcmp(header.data(), "HAIR", 4) != 0)
+        {
+            error = "not a .hair file (it should start with HAIR)";
+            return false;
+        }
+        const auto word = [&](size_t at) { uint32_t v; std::memcpy(&v, header.data() + at, 4); return v; };
+        const uint32_t strands = word(4), points = word(8), flags = word(12), evenSegments = word(16);
+        float evenThickness;
+        std::memcpy(&evenThickness, header.data() + 20, 4);
+        if (strands == 0 || points == 0 || (flags & kHasPoints) == 0)
+        {
+            error = "the file holds no strands";
+            return false;
+        }
+        const uint64_t needed = 128 + ((flags & kHasSegments) ? uint64_t(strands) * 2 : 0) + uint64_t(points) * 12
+            + ((flags & kHasThickness) ? uint64_t(points) * 4 : 0);
+        if (size < needed)
+        {
+            error = "the file is cut short (" + std::to_string(size) + " bytes of " + std::to_string(needed) + ")";
+            return false;
+        }
+        std::vector<uint16_t> segments;
+        if (flags & kHasSegments)
+        {
+            segments.resize(strands);
+            in.read(reinterpret_cast<char*>(segments.data()), std::streamsize(segments.size() * 2));
+        }
+        std::vector<float3> line(points);
+        in.read(reinterpret_cast<char*>(line.data()), std::streamsize(line.size() * 12));
+        std::vector<float> thickness;
+        if (flags & kHasThickness)
+        {
+            thickness.resize(points);
+            in.read(reinterpret_cast<char*>(thickness.data()), std::streamsize(thickness.size() * 4));
+        }
+
+        uint64_t pieces = 0;
+        for (uint32_t s = 0; s < strands; ++s)
+            pieces += segments.empty() ? evenSegments : segments[s];
+        if (pieces + strands != points)
+        {
+            error = "the file's strands and points don't add up";
+            return false;
+        }
+        const uint32_t every = uint32_t(std::max<uint64_t>((pieces * 6 + kMostTriangles - 1) / kMostTriangles, 1));
+        if (every > 1)
+            warnings.push_back("one strand in " + std::to_string(every) + " is kept (" + std::to_string(strands / every) + " of "
+                + std::to_string(strands) + "), each drawn " + std::to_string(every) + " times as thick to cover as much.");
+
+        mesh.slots.push_back({});
+        mesh.slots[0].name = "Hair";
+        mesh.slots[0].baseColor = float3(0.25f, 0.14f, 0.07f);
+        mesh.slots[0].roughness = 0.3f;
+        const size_t kept = size_t(points / every) + 64;
+        mesh.positions.reserve(kept * 3);
+        mesh.normals.reserve(kept * 3);
+        mesh.uvs.reserve(kept * 3);
+        mesh.tangents.reserve(kept * 3);
+        mesh.indices.reserve(kept * 18);
+
+        // (The files' up is z; ours is y.)
+        const auto turned = [](const float3& p) { return float3(p.x, p.z, -p.y); };
+        std::vector<float3> strand;
+        std::vector<float> radius;
+        uint32_t first = 0;
+        for (uint32_t s = 0; s < strands; ++s)
+        {
+            const uint32_t count = (segments.empty() ? evenSegments : segments[s]) + 1;
+            const uint32_t start = first;
+            first += count;
+            if (s % every != 0)
                 continue;
-            strand.push_back(p);
-            const float t = thickness.empty() ? evenThickness : thickness[start + i];
-            radius.push_back(0.5f * float(every) * (t > 0.f && std::isfinite(t) ? t : 0.00007f));
+            strand.clear();
+            radius.clear();
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const float3 p = turned(line[start + i]);
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || (!strand.empty() && length(p - strand.back()) < 1e-7f))
+                    continue;
+                strand.push_back(p);
+                const float t = thickness.empty() ? evenThickness : thickness[start + i];
+                radius.push_back(0.5f * float(every) * (t > 0.f && std::isfinite(t) ? t : 0.00007f));
+            }
+            if (strand.size() < 2)
+                continue;
+            float all = 0.f;
+            for (size_t i = 1; i < strand.size(); ++i)
+                all += length(strand[i] - strand[i - 1]);
+            const float own = float(Hash(s) >> 8) / 16777216.f;
+            const uint32_t base = uint32_t(mesh.positions.size());
+            float3 across = AnyAcross(normalize(strand[1] - strand[0]));
+            // (Each strand turned about itself at random, so their flat sides don't line up.)
+            const float turn = 6.2831853f * float(Hash(s + 77u) >> 8) / 16777216.f;
+            float gone = 0.f;
+            for (size_t i = 0; i < strand.size(); ++i)
+            {
+                if (i > 0)
+                    gone += length(strand[i] - strand[i - 1]);
+                const float3 before = i > 0 ? normalize(strand[i] - strand[i - 1]) : normalize(strand[1] - strand[0]);
+                const float3 after = i + 1 < strand.size() ? normalize(strand[i + 1] - strand[i]) : before;
+                const float3 sum = before + after;
+                const float3 along = dot(sum, sum) > 1e-6f ? normalize(sum) : after;
+                // (Carried along the strand, turned no more than it bends.)
+                const float3 flat = across - along * dot(across, along);
+                across = dot(flat, flat) > 1e-8f ? normalize(flat) : AnyAcross(along);
+                const float3 other = cross(along, across);
+                for (uint32_t c = 0; c < 3; ++c)
+                {
+                    const float angle = turn + 6.2831853f * float(c) / 3.f;
+                    const float3 out = across * std::cos(angle) + other * std::sin(angle);
+                    mesh.positions.push_back(strand[i] + out * (radius[i] * kCorner));
+                    mesh.normals.push_back(out);
+                    mesh.uvs.push_back(float2(i + 1 == strand.size() ? 1.f : (all > 0.f ? gone / all : 0.f), own));
+                    mesh.tangents.push_back(float4(along.x, along.y, along.z, 1.f));
+                }
+            }
+            for (uint32_t i = 0; i + 1 < uint32_t(strand.size()); ++i)
+                for (uint32_t c = 0; c < 3; ++c)
+                {
+                    const uint32_t a = base + i * 3 + c, b = base + i * 3 + (c + 1) % 3, d = a + 3, e = b + 3;
+                    mesh.indices.insert(mesh.indices.end(), { a, b, e, a, e, d });
+                }
         }
-        if (strand.size() < 2)
-            continue;
-        float all = 0.f;
-        for (size_t i = 1; i < strand.size(); ++i)
-            all += length(strand[i] - strand[i - 1]);
-        const float own = float(Hash(s) >> 8) / 16777216.f;
-        const uint32_t base = uint32_t(mesh.positions.size());
-        float3 across = AnyAcross(normalize(strand[1] - strand[0]));
-        // (Each strand turned about itself at random, so their flat sides don't line up.)
-        const float turn = 6.2831853f * float(Hash(s + 77u) >> 8) / 16777216.f;
-        float gone = 0.f;
-        for (size_t i = 0; i < strand.size(); ++i)
+        if (mesh.indices.empty())
         {
-            if (i > 0)
-                gone += length(strand[i] - strand[i - 1]);
-            const float3 before = i > 0 ? normalize(strand[i] - strand[i - 1]) : normalize(strand[1] - strand[0]);
-            const float3 after = i + 1 < strand.size() ? normalize(strand[i + 1] - strand[i]) : before;
-            const float3 sum = before + after;
-            const float3 along = dot(sum, sum) > 1e-6f ? normalize(sum) : after;
-            // (Carried along the strand, turned no more than it bends.)
-            const float3 flat = across - along * dot(across, along);
-            across = dot(flat, flat) > 1e-8f ? normalize(flat) : AnyAcross(along);
-            const float3 other = cross(along, across);
-            for (uint32_t c = 0; c < 3; ++c)
-            {
-                const float angle = turn + 6.2831853f * float(c) / 3.f;
-                const float3 out = across * std::cos(angle) + other * std::sin(angle);
-                mesh.positions.push_back(strand[i] + out * (radius[i] * kCorner));
-                mesh.normals.push_back(out);
-                mesh.uvs.push_back(float2(i + 1 == strand.size() ? 1.f : (all > 0.f ? gone / all : 0.f), own));
-                mesh.tangents.push_back(float4(along.x, along.y, along.z, 1.f));
-            }
+            error = "every strand in the file is a single point";
+            return false;
         }
-        for (uint32_t i = 0; i + 1 < uint32_t(strand.size()); ++i)
-            for (uint32_t c = 0; c < 3; ++c)
-            {
-                const uint32_t a = base + i * 3 + c, b = base + i * 3 + (c + 1) % 3, d = a + 3, e = b + 3;
-                mesh.indices.insert(mesh.indices.end(), { a, b, e, a, e, d });
-            }
+        mesh.parts.push_back({ 0, uint32_t(mesh.indices.size()), 0 });
+        ComputeBounds(mesh);
+        return true;
     }
-    if (mesh.indices.empty())
-    {
-        error = "every strand in the file is a single point";
-        return false;
-    }
-    mesh.parts.push_back({ 0, uint32_t(mesh.indices.size()), 0 });
-    ComputeBounds(mesh);
-    return true;
-}
 }

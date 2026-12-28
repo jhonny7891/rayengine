@@ -98,73 +98,65 @@ namespace ray
         return donut::math::float2(std::floor((camera.x - 0.5f * CAUSTIC_AREA) / texel) * texel, std::floor((camera.z - 0.5f * CAUSTIC_AREA) / texel) * texel);
     }
 
-void CausticsPass::Update(nvrhi::ICommandList* commandList, nvrhi::IBuffer* surfaceProperties, nvrhi::IDescriptorTable* bindless,
-    const donut::math::float2& origin, const donut::math::float3& sun, uint32_t frame, Profiler* profiler)
-{
-    if (!Ready() || !surfaceProperties || !bindless)
-        return;
-
-    if (surfaceProperties != m_setsFor)
+    void CausticsPass::Update(nvrhi::ICommandList* commandList, nvrhi::IBuffer* surfaceProperties, nvrhi::IDescriptorTable* bindless,
+        const donut::math::float2& origin, const donut::math::float3& sun, uint32_t frame, Profiler* profiler)
     {
-        for (int t = 0; t < 2; ++t)
+        if (!Ready() || !surfaceProperties || !bindless)
+            return;
+        if (surfaceProperties != m_setsFor)
         {
-            nvrhi::BindingSetDesc set;
-            set.bindings = {
-                nvrhi::BindingSetItem::PushConstants(0, sizeof(PassConstants)),
-                nvrhi::BindingSetItem::Texture_SRV(1, m_maps[1 - t]),
-                nvrhi::BindingSetItem::RawBuffer_SRV(17, surfaceProperties),
-                nvrhi::BindingSetItem::Sampler(0, m_sampler),
-                nvrhi::BindingSetItem::Texture_UAV(0, m_light),
-                nvrhi::BindingSetItem::Texture_UAV(1, m_maps[t]),
-            };
-            m_sets[t] = m_device->createBindingSet(set, m_layout);
+            for (int t = 0; t < 2; ++t)
+            {
+                nvrhi::BindingSetDesc set;
+                set.bindings = {
+                    nvrhi::BindingSetItem::PushConstants(0, sizeof(PassConstants)),
+                    nvrhi::BindingSetItem::Texture_SRV(1, m_maps[1 - t]),
+                    nvrhi::BindingSetItem::RawBuffer_SRV(17, surfaceProperties),
+                    nvrhi::BindingSetItem::Sampler(0, m_sampler),
+                    nvrhi::BindingSetItem::Texture_UAV(0, m_light),
+                    nvrhi::BindingSetItem::Texture_UAV(1, m_maps[t]),
+                };
+                m_sets[t] = m_device->createBindingSet(set, m_layout);
+            }
+            m_setsFor = surfaceProperties;
         }
-        m_setsFor = surfaceProperties;
+        GpuScope timing(profiler, commandList, "Caustics");
+        if (m_fresh)
+            commandList->clearTextureUInt(m_light, nvrhi::AllSubresources, 0u);   // (Resolve clears it after)
+        const int target = m_written ? 1 - m_readable : m_readable;   // (the map not being read this frame)
+        PassConstants constants = {};
+        constants.origin = origin;
+        constants.previousOrigin = m_origin;
+        constants.jitter = donut::math::float2(Halton(frame % 64 + 1, 2), Halton(frame % 64 + 1, 3));
+        constants.fresh = m_fresh ? 1u : 0u;
+        constants.spacing = m_halfRays ? CAUSTIC_SPACING_HALF : CAUSTIC_SPACING;
+        constants.sun = sun;
+        // (From further out on the sun's side: its light comes in at a slant.)
+        donut::math::uint2 count;
+        shader::CausticLaunch(origin, shader::CausticSpread(-sun, donut::math::float3(0.f, 1.f, 0.f)), constants.spacing, constants.start, count);
+        constants.count = count;
+        nvrhi::ComputeState state;
+        state.bindings = { m_sets[target], bindless };
+        state.pipeline = m_photons;
+        commandList->setComputeState(state);
+        commandList->setPushConstants(&constants, sizeof(constants));
+        commandList->dispatch((count.x + 7) / 8, (count.y + 7) / 8);
+        // (Same bindings: the rays' adding up must land before Resolve reads it.)
+        commandList->setTextureState(m_light, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
+        commandList->commitBarriers();
+        state.pipeline = m_resolve;
+        commandList->setComputeState(state);
+        commandList->setPushConstants(&constants, sizeof(constants));
+        commandList->dispatch((CAUSTIC_N + 7) / 8, (CAUSTIC_N + 7) / 8);
+        // (Read through the bindless table by the passes after, which nvrhi doesn't track.)
+        commandList->setTextureState(m_maps[target], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+        commandList->commitBarriers();
+        m_readable = target;
+        m_readableOrigin = origin;
+        m_origin = origin;
+        m_fresh = false;
+        m_written = true;
     }
-
-    GpuScope timing(profiler, commandList, "Caustics");
-
-    if (m_fresh)
-        commandList->clearTextureUInt(m_light, nvrhi::AllSubresources, 0u);   // (Resolve clears it after)
-
-    const int target = m_written ? 1 - m_readable : m_readable;   // (the map not being read this frame)
-
-    PassConstants constants = {};
-    constants.origin = origin;
-    constants.previousOrigin = m_origin;
-    constants.jitter = donut::math::float2(Halton(frame % 64 + 1, 2), Halton(frame % 64 + 1, 3));
-    constants.fresh = m_fresh ? 1u : 0u;
-    constants.spacing = m_halfRays ? CAUSTIC_SPACING_HALF : CAUSTIC_SPACING;
-    constants.sun = sun;
-
-    donut::math::uint2 count;
-    shader::CausticLaunch(origin, shader::CausticSpread(-sun, donut::math::float3(0.f, 1.f, 0.f)), constants.spacing, constants.start, count);
-    constants.count = count;
-
-    nvrhi::ComputeState state;
-    state.bindings = { m_sets[target], bindless };
-    state.pipeline = m_photons;
-    commandList->setComputeState(state);
-    commandList->setPushConstants(&constants, sizeof(constants));
-    commandList->dispatch((count.x + 7) / 8, (count.y + 7) / 8);
-
-    commandList->setTextureState(m_light, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
-    commandList->commitBarriers();
-
-    state.pipeline = m_resolve;
-    commandList->setComputeState(state);
-    commandList->setPushConstants(&constants, sizeof(constants));
-    commandList->dispatch((CAUSTIC_N + 7) / 8, (CAUSTIC_N + 7) / 8);
-
-    commandList->setTextureState(m_maps[target], nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-    commandList->commitBarriers();
-
-    m_readable = target;
-    m_readableOrigin = origin;
-    m_origin = origin;
-    m_fresh = false;
-    m_written = true;
-}
 
     void CausticsPass::TallyMemory(GpuMemoryTally& tally) const
     {

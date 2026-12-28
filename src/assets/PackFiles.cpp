@@ -36,40 +36,38 @@ namespace ray
             return a == std::string::npos ? line.size() : a;
         }
 
-std::vector<std::string> Lines(const std::string& text)
-{
-    std::vector<std::string> lines;
-    lines.reserve(text.length() / 2); // Pre-allocate vector to avoid multiple reallocations
-    std::istringstream in(text);
-    std::string line;
-    char carriageReturn = '\r'; // Hoist invariant calculation out of the loop
-    while (std::getline(in, line))
-    {
-        if (!line.empty() && line.back() == carriageReturn)
-            line.pop_back();
-        lines.push_back(line);
-    }
-    return lines;
-}
+        std::vector<std::string> Lines(const std::string& text)
+        {
+            std::vector<std::string> lines;
+            std::istringstream in(text);
+            std::string line;
+            while (std::getline(in, line))
+            {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                lines.push_back(line);
+            }
+            return lines;
+        }
 
         // "{fileID: 2800000, guid: 4178..., type: 3}" -> its guid, "" when none or the fileID is 0.
-std::string GuidIn(const std::string& s)
-{
-    const size_t file = s.find("fileID:");
-    if (file != std::string::npos && std::atoll(s.c_str() + file + 7) == 0)
-        return {};
-    const size_t at = s.find("guid:");
-    if (at == std::string::npos)
-        return {};
-    std::string guid = Trim(s.substr(at + 5));
-    const size_t end = guid.find_first_of(",} ");
-    if (end != std::string::npos)
-        guid.resize(end);
-    // The engine's built-in objects (a default material) aren't the pack's.
-    if (guid.size() != 32 || guid == "0000000000000000f000000000000000" || guid == "0000000000000000e000000000000000")
-        return {};
-    return guid;
-}
+        std::string GuidIn(const std::string& s)
+        {
+            const size_t file = s.find("fileID:");
+            if (file != std::string::npos && std::atoll(s.c_str() + file + 7) == 0)
+                return {};
+            const size_t at = s.find("guid:");
+            if (at == std::string::npos)
+                return {};
+            std::string guid = Trim(s.substr(at + 5));
+            const size_t end = guid.find_first_of(",} ");
+            if (end != std::string::npos)
+                guid.resize(end);
+            // The engine's built-in objects (a default material) aren't the pack's.
+            if (guid.size() != 32 || guid == "0000000000000000f000000000000000" || guid == "0000000000000000e000000000000000")
+                return {};
+            return guid;
+        }
 
         float ColorPart(const std::string& s, const char* part)
         {
@@ -78,176 +76,173 @@ std::string GuidIn(const std::string& s)
         }
     }
 
-PackMaterialText ParsePackMaterial(const std::string& text)
-{
-    PackMaterialText m;
-    std::string pending;   // a texture slot's key, waiting for its m_Texture line
-    for (const std::string& raw : Lines(text))
+    PackMaterialText ParsePackMaterial(const std::string& text)
     {
-        const std::string line = Trim(raw);
-        if (line.rfind("m_Name:", 0) == 0) {
-            if (m.name.empty()) {
+        PackMaterialText m;
+        std::string pending;   // a texture slot's key, waiting for its m_Texture line
+        for (const std::string& raw : Lines(text))
+        {
+            const std::string line = Trim(raw);
+            if (m.name.empty() && line.rfind("m_Name:", 0) == 0)
                 m.name = Trim(line.substr(7));
-                continue;
-            }
-        } else if (line.rfind("- _", 0) == 0) {
-            const size_t colon = line.find(':');
-            if (colon == std::string::npos)
-                continue;
-            const std::string key = line.substr(2, colon - 2);
-            const std::string value = Trim(line.substr(colon + 1));
-            pending.clear();
-            if (value.empty()) {
-                pending = key;
-            } else if (value[0] == '{') {
-                m.colors[key] = float4(ColorPart(value, "r"), ColorPart(value, "g"), ColorPart(value, "b"), ColorPart(value, "a"));
-            } else {
-                m.floats[key] = float(std::atof(value.c_str()));
-            }
-            continue;
-        } else if (!pending.empty() && line.rfind("m_Texture:", 0) == 0) {
-            const std::string guid = GuidIn(line);
-            if (!guid.empty())
-                m.textures.push_back({ pending, guid });
-            pending.clear();
-        }
-    }
-    return m;
-}
-
-PackPrefabText ParsePackPrefab(const std::string& text)
-{
-    // Per object: its class (33 a mesh filter, 23 a mesh renderer, 137 a skinned renderer: both),
-    // the game object it's on, and its mesh or materials. A filter and a renderer on the same game
-    // object make one drawn mesh.
-    struct Part { int type = 0; std::string object; std::string mesh, meshId; std::vector<std::string> materials; };
-    PackPrefabText prefab;
-    std::vector<Part> parts;
-    parts.reserve(100); // Pre-allocate with an estimated size
-    Part* part = nullptr;
-    bool inMaterials = false;
-    size_t materialsIndent = 0;
-    for (const std::string& raw : Lines(text))
-    {
-        if (raw.rfind("--- !u!", 0) == 0)
-        {
-            parts.push_back({});
-            part = &parts.back();
-            part->type = std::atoi(raw.c_str() + 7);
-            inMaterials = false;
-            continue;
-        }
-        const std::string line = Trim(raw);
-        if (line == "PrefabInstance:")
-            prefab.nested = true;
-        if (!part)
-            continue;
-        if (inMaterials)
-        {
-            if (line.rfind("- ", 0) == 0 && Indent(raw) >= materialsIndent)
+            else if (line.rfind("- _", 0) == 0)
             {
-                part->materials.push_back(GuidIn(line));
-                continue;
+                const size_t colon = line.find(':');
+                if (colon == std::string::npos)
+                    continue;
+                const std::string key = line.substr(2, colon - 2);
+                const std::string value = Trim(line.substr(colon + 1));
+                pending.clear();
+                if (value.empty())
+                    pending = key;
+                else if (value[0] == '{')
+                    m.colors[key] = float4(ColorPart(value, "r"), ColorPart(value, "g"), ColorPart(value, "b"), ColorPart(value, "a"));
+                else
+                    m.floats[key] = float(std::atof(value.c_str()));
             }
-            inMaterials = false;
-        }
-        if (line.rfind("m_GameObject:", 0) == 0)
-        {
-            const size_t at = line.find("fileID:");
-            part->object = at == std::string::npos ? std::string() : Trim(line.substr(at + 7, line.find_first_of(",}", at) - at - 7));
-        }
-        else if (line.rfind("m_Mesh:", 0) == 0)
-        {
-            part->mesh = GuidIn(line);
-            const size_t at = line.find("fileID:");
-            part->meshId = at == std::string::npos ? std::string() : Trim(line.substr(at + 7, line.find_first_of(",}", at) - at - 7));
-        }
-        else if (line == "m_Materials:")
-        {
-            inMaterials = true;
-            materialsIndent = Indent(raw);
-        }
-    }
-    for (const Part& filter : parts)
-    {
-        if ((filter.type != 33 && filter.type != 137) || filter.mesh.empty())
-            continue;
-        PackRendererText renderer;
-        renderer.meshGuid = filter.mesh;
-        renderer.meshFileId = filter.meshId;
-        if (filter.type == 137)
-            renderer.materialGuids = filter.materials;
-        else
-            for (const Part& r : parts)
-                if (r.type == 23 && r.object == filter.object)
-                    renderer.materialGuids = r.materials;
-        prefab.renderers.push_back(renderer);
-    }
-    return prefab;
-}
-
-PackSidecarText ParsePackSidecar(const std::string& text)
-{
-    PackSidecarText s;
-    bool inRemaps = false, inTable = false, inRecycle = false;
-    std::string type, name, tableId;
-    for (const std::string& raw : Lines(text))
-    {
-        const std::string line = Trim(raw);
-        const size_t indent = Indent(raw);
-        if (indent == 0 && line.rfind("guid:", 0) == 0)
-            s.guid = Trim(line.substr(5));
-        if (indent <= 2 && !line.empty() && line[0] != '-')
-        {
-            inRemaps = line == "externalObjects:";
-            inTable = line == "internalIDToNameTable:";
-            inRecycle = line == "fileIDToRecycleName:";
-            continue;
-        }
-        // "- first:\n    43: -2934...\n  second: SM_Arch" (43: a mesh); older: "4300002: SM_Arch".
-        if (inTable)
-        {
-            if (line.rfind("43:", 0) == 0)
-                tableId = Trim(line.substr(3));
-            else if (line.rfind("second:", 0) == 0)
-            {
-                if (!tableId.empty())
-                    s.meshNames[tableId] = Trim(line.substr(7));
-                tableId.clear();
-            }
-            else if (line.rfind("- first:", 0) == 0 && line.size() > 8)
-            {
-                // ("- first: {43: -2934...}" on one line)
-                const size_t at = line.find("43:");
-                tableId = at == std::string::npos ? std::string() : Trim(line.substr(at + 3, line.find('}', at) - at - 3));
-            }
-            continue;
-        }
-        if (inRecycle)
-        {
-            const size_t colon = line.find(':');
-            if (colon != std::string::npos && line.rfind("43", 0) == 0 && line.size() > 7)
-                s.meshNames[Trim(line.substr(0, colon))] = Trim(line.substr(colon + 1));
-            continue;
-        }
-        if (inRemaps)
-        {
-            if (line.rfind("type:", 0) == 0)
-                type = Trim(line.substr(5));
-            else if (line.rfind("name:", 0) == 0)
-                name = Trim(line.substr(5));
-            else if (line.rfind("second:", 0) == 0)
+            else if (!pending.empty() && line.rfind("m_Texture:", 0) == 0)
             {
                 const std::string guid = GuidIn(line);
-                if (type.find("Material") != std::string::npos && !name.empty() && !guid.empty())
-                    s.materialRemaps.push_back({ name, guid });
-                type.clear();
-                name.clear();
+                if (!guid.empty())
+                    m.textures.push_back({ pending, guid });
+                pending.clear();
             }
         }
+        return m;
     }
-    return s;
-}
+
+    PackPrefabText ParsePackPrefab(const std::string& text)
+    {
+        // Per object: its class (33 a mesh filter, 23 a mesh renderer, 137 a skinned renderer: both),
+        // the game object it's on, and its mesh or materials. A filter and a renderer on the same game
+        // object make one drawn mesh.
+        struct Part { int type = 0; std::string object; std::string mesh, meshId; std::vector<std::string> materials; };
+        PackPrefabText prefab;
+        std::vector<Part> parts;
+        Part* part = nullptr;
+        bool inMaterials = false;
+        size_t materialsIndent = 0;
+        for (const std::string& raw : Lines(text))
+        {
+            if (raw.rfind("--- !u!", 0) == 0)
+            {
+                parts.push_back({});
+                part = &parts.back();
+                part->type = std::atoi(raw.c_str() + 7);
+                inMaterials = false;
+                continue;
+            }
+            const std::string line = Trim(raw);
+            if (line == "PrefabInstance:")
+                prefab.nested = true;
+            if (!part)
+                continue;
+            if (inMaterials)
+            {
+                if (line.rfind("- ", 0) == 0 && Indent(raw) >= materialsIndent)
+                {
+                    part->materials.push_back(GuidIn(line));
+                    continue;
+                }
+                inMaterials = false;
+            }
+            if (line.rfind("m_GameObject:", 0) == 0)
+            {
+                const size_t at = line.find("fileID:");
+                part->object = at == std::string::npos ? std::string() : Trim(line.substr(at + 7, line.find_first_of(",}", at) - at - 7));
+            }
+            else if (line.rfind("m_Mesh:", 0) == 0)
+            {
+                part->mesh = GuidIn(line);
+                const size_t at = line.find("fileID:");
+                part->meshId = at == std::string::npos ? std::string() : Trim(line.substr(at + 7, line.find_first_of(",}", at) - at - 7));
+            }
+            else if (line == "m_Materials:")
+            {
+                inMaterials = true;
+                materialsIndent = Indent(raw);
+            }
+        }
+        for (const Part& filter : parts)
+        {
+            if ((filter.type != 33 && filter.type != 137) || filter.mesh.empty())
+                continue;
+            PackRendererText renderer;
+            renderer.meshGuid = filter.mesh;
+            renderer.meshFileId = filter.meshId;
+            if (filter.type == 137)
+                renderer.materialGuids = filter.materials;
+            else
+                for (const Part& r : parts)
+                    if (r.type == 23 && r.object == filter.object)
+                        renderer.materialGuids = r.materials;
+            prefab.renderers.push_back(renderer);
+        }
+        return prefab;
+    }
+
+    PackSidecarText ParsePackSidecar(const std::string& text)
+    {
+        PackSidecarText s;
+        bool inRemaps = false, inTable = false, inRecycle = false;
+        std::string type, name, tableId;
+        for (const std::string& raw : Lines(text))
+        {
+            const std::string line = Trim(raw);
+            const size_t indent = Indent(raw);
+            if (indent == 0 && line.rfind("guid:", 0) == 0)
+                s.guid = Trim(line.substr(5));
+            if (indent <= 2 && !line.empty() && line[0] != '-')
+            {
+                inRemaps = line == "externalObjects:";
+                inTable = line == "internalIDToNameTable:";
+                inRecycle = line == "fileIDToRecycleName:";
+                continue;
+            }
+            // "- first:\n    43: -2934...\n  second: SM_Arch" (43: a mesh); older: "4300002: SM_Arch".
+            if (inTable)
+            {
+                if (line.rfind("43:", 0) == 0)
+                    tableId = Trim(line.substr(3));
+                else if (line.rfind("second:", 0) == 0)
+                {
+                    if (!tableId.empty())
+                        s.meshNames[tableId] = Trim(line.substr(7));
+                    tableId.clear();
+                }
+                else if (line.rfind("- first:", 0) == 0 && line.size() > 8)
+                {
+                    // ("- first: {43: -2934...}" on one line)
+                    const size_t at = line.find("43:");
+                    tableId = at == std::string::npos ? std::string() : Trim(line.substr(at + 3, line.find('}', at) - at - 3));
+                }
+                continue;
+            }
+            if (inRecycle)
+            {
+                const size_t colon = line.find(':');
+                if (colon != std::string::npos && line.rfind("43", 0) == 0 && line.size() > 7)
+                    s.meshNames[Trim(line.substr(0, colon))] = Trim(line.substr(colon + 1));
+                continue;
+            }
+            if (inRemaps)
+            {
+                if (line.rfind("type:", 0) == 0)
+                    type = Trim(line.substr(5));
+                else if (line.rfind("name:", 0) == 0)
+                    name = Trim(line.substr(5));
+                else if (line.rfind("second:", 0) == 0)
+                {
+                    const std::string guid = GuidIn(line);
+                    if (type.find("Material") != std::string::npos && !name.empty() && !guid.empty())
+                        s.materialRemaps.push_back({ name, guid });
+                    type.clear();
+                    name.clear();
+                }
+            }
+        }
+        return s;
+    }
 
     PackFiles ReadPackFiles(const fs::path& assetsFolder, const std::string& folder)
     {
@@ -380,154 +375,152 @@ PackSidecarText ParsePackSidecar(const std::string& text)
         return pack;
     }
 
-std::string FindLinkedTexture(const std::string& meshFile, const std::string& written, const std::vector<std::string>& packFiles)
-{
-    auto lower = [](std::string text) {
-        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        return text;
-    };
-    std::string link = written;
-    std::replace(link.begin(), link.end(), '\\', '/');
-    // Beside the mesh file, as written (".." followed).
-    const bool absolute = link.find(':') != std::string::npos || (!link.empty() && link[0] == '/');
-    if (!absolute)
+    std::string FindLinkedTexture(const std::string& meshFile, const std::string& written, const std::vector<std::string>& packFiles)
     {
-        const size_t slash = meshFile.find_last_of('/');
-        std::vector<std::string> parts;
-        parts.reserve(10); // Pre-allocate with an estimated upper bound
-        std::stringstream joined((slash == std::string::npos ? std::string() : meshFile.substr(0, slash + 1)) + link);
-        for (std::string part; std::getline(joined, part, '/');)
+        auto lower = [](std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return text;
+        };
+        std::string link = written;
+        std::replace(link.begin(), link.end(), '\\', '/');
+        // Beside the mesh file, as written (".." followed).
+        const bool absolute = link.find(':') != std::string::npos || (!link.empty() && link[0] == '/');
+        if (!absolute)
         {
-            if (part.empty() || part == ".")
-                continue;
-            if (part == ".." && !parts.empty())
-                parts.pop_back();
-            else
-                parts.push_back(part);
-        }
-        std::string path;
-        for (const std::string& part : parts)
-            path += (path.empty() ? "" : "/") + part;
-        for (const std::string& file : packFiles)
-            if (lower(file) == lower(path))
-                return file;
-    }
-    // By its file name (then its name without the extension): the one sharing most of the link's
-    // folders when several do.
-    const std::string name = lower(link.substr(link.find_last_of('/') + 1));
-    auto isPicture = [](const std::string& n) {
-        const size_t dot = n.find_last_of('.');
-        const std::string ext = dot == std::string::npos ? std::string() : n.substr(dot);
-        for (const char* e : { ".png", ".jpg", ".jpeg", ".tga", ".dds", ".exr", ".hdr", ".bmp", ".psd", ".tif", ".tiff" })
-            if (ext == e)
-                return true;
-        return false;
-    };
-    auto stem = [](const std::string& n) { const size_t dot = n.find_last_of('.'); return dot == std::string::npos ? n : n.substr(0, dot); };
-    const std::string lowLink = lower(link);
-    for (const bool byStem : { false, true })
-    {
-        std::string best;
-        size_t bestShared = 0;
-        for (const std::string& file : packFiles)
-        {
-            const std::string low = lower(file);
-            const std::string own = low.substr(low.find_last_of('/') + 1);
-            if (byStem ? stem(own) != stem(name) : own != name)
-                continue;
-            if (byStem && !isPicture(own))
-                continue;
-            size_t shared = 0;
-            while (shared < low.size() && shared < lowLink.size() && low[low.size() - 1 - shared] == lowLink[lowLink.size() - 1 - shared])
-                ++shared;
-            if (best.empty() || shared > bestShared)
+            const size_t slash = meshFile.find_last_of('/');
+            std::vector<std::string> parts;
+            std::stringstream joined((slash == std::string::npos ? std::string() : meshFile.substr(0, slash + 1)) + link);
+            for (std::string part; std::getline(joined, part, '/');)
             {
-                best = file;
-                bestShared = shared;
+                if (part.empty() || part == ".")
+                    continue;
+                if (part == ".." && !parts.empty())
+                    parts.pop_back();
+                else
+                    parts.push_back(part);
             }
+            std::string path;
+            for (const std::string& part : parts)
+                path += (path.empty() ? "" : "/") + part;
+            for (const std::string& file : packFiles)
+                if (lower(file) == lower(path))
+                    return file;
         }
-        if (!best.empty())
-            return best;
+        // By its file name (then its name without the extension): the one sharing most of the link's
+        // folders when several do.
+        const std::string name = lower(link.substr(link.find_last_of('/') + 1));
+        auto isPicture = [](const std::string& n) {
+            const size_t dot = n.find_last_of('.');
+            const std::string ext = dot == std::string::npos ? std::string() : n.substr(dot);
+            for (const char* e : { ".png", ".jpg", ".jpeg", ".tga", ".dds", ".exr", ".hdr", ".bmp", ".psd", ".tif", ".tiff" })
+                if (ext == e)
+                    return true;
+            return false;
+        };
+        auto stem = [](const std::string& n) { const size_t dot = n.find_last_of('.'); return dot == std::string::npos ? n : n.substr(0, dot); };
+        const std::string lowLink = lower(link);
+        for (const bool byStem : { false, true })
+        {
+            std::string best;
+            size_t bestShared = 0;
+            for (const std::string& file : packFiles)
+            {
+                const std::string low = lower(file);
+                const std::string own = low.substr(low.find_last_of('/') + 1);
+                if (byStem ? stem(own) != stem(name) : own != name)
+                    continue;
+                if (byStem && !isPicture(own))
+                    continue;
+                size_t shared = 0;
+                while (shared < low.size() && shared < lowLink.size() && low[low.size() - 1 - shared] == lowLink[lowLink.size() - 1 - shared])
+                    ++shared;
+                if (best.empty() || shared > bestShared)
+                {
+                    best = file;
+                    bestShared = shared;
+                }
+            }
+            if (!best.empty())
+                return best;
+        }
+        return {};
     }
-    return {};
-}
 
-void AddModelMaterials(PackFiles& pack, const std::string& meshFile, const std::vector<SlotMaterial>& slots,
-    const std::vector<std::string>& packFiles, std::vector<std::string>* problems)
-{
-    // What couldn't be followed, said once for the file (2026-11-29: a glTF whose materials
-    // all came in empty, with nothing to say why).
-    size_t links = 0, unread = 0;
-    std::vector<std::string> notFound;
-    notFound.reserve(slots.size() * 10); // Pre-allocate with a reasonable guess
-    for (const SlotMaterial& slot : slots)
-        for (const auto& [map, written] : slot.textures)
-        {
-            ++links;
-            if (written.rfind("<", 0) == 0)
-                ++unread;
-            else if (FindLinkedTexture(meshFile, written, packFiles).empty())
-                notFound.push_back(written);
-        }
-    if (problems && (unread || !notFound.empty()))
+    void AddModelMaterials(PackFiles& pack, const std::string& meshFile, const std::vector<SlotMaterial>& slots,
+        const std::vector<std::string>& packFiles, std::vector<std::string>* problems)
     {
-        std::string line = meshFile + ": of its " + std::to_string(links) + " texture links,";
-        if (!notFound.empty())
-            line += " " + std::to_string(notFound.size()) + " weren't found in the pack (" + notFound.front() + (notFound.size() > 1 ? ", ..." : "") + ")";
-        if (unread)
-            line += std::string(notFound.empty() ? "" : ";") + " " + std::to_string(unread) + " are pictures this engine can't read (stored inside the file, or only compressed for the web)";
-        problems->push_back(line + ". Those maps are guessed from names instead.");
-    }
-    // Its materials, where it links any picture the pack has; then all of them, those without pictures
-    // (a bulb, ice) by their colours. A file linking none says nothing: names decide, as before.
-    std::vector<PackMaterial> found(slots.size());
-    bool any = false;
-    for (size_t i = 0; i < slots.size(); ++i)
-        for (const auto& [map, written] : slots[i].textures)
-        {
-            if (const std::string path = written.rfind("<", 0) == 0 ? std::string() : FindLinkedTexture(meshFile, written, packFiles); !path.empty())
+        // What couldn't be followed, said once for the file (2026-11-29: a glTF whose materials
+        // all came in empty, with nothing to say why).
+        size_t links = 0, unread = 0;
+        std::vector<std::string> notFound;
+        for (const SlotMaterial& slot : slots)
+            for (const auto& [map, written] : slot.textures)
             {
-                found[i].textures.emplace_back(map, path);
-                any = true;
+                ++links;
+                if (written.rfind("<", 0) == 0)
+                    ++unread;
+                else if (FindLinkedTexture(meshFile, written, packFiles).empty())
+                    notFound.push_back(written);
             }
-            else
-                found[i].missing.push_back(map);
-        }
-    if (!any)
-        return;
-    auto toSrgb = [](float c) {   // (a material file's colours are written as seen; a mesh file's are light)
-        c = std::clamp(c, 0.f, 1.f);
-        return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
-    };
-    PackMeshSlots mesh;
-    mesh.mesh = meshFile;
-    for (size_t i = 0; i < slots.size(); ++i)
-    {
-        const SlotMaterial& slot = slots[i];
-        PackMaterial m = std::move(found[i]);
-        m.name = slot.name;
-        m.fromModel = true;
-        if (std::none_of(m.textures.begin(), m.textures.end(), [](const auto& t) { return t.first == "BaseColor"; }))
-            m.colors["_BaseColor"] = float4(toSrgb(slot.baseColor.x), toSrgb(slot.baseColor.y), toSrgb(slot.baseColor.z), 1.f);
-        m.floats["_Metallic"] = slot.metallic;
-        m.floats["_Smoothness"] = 1.f - slot.roughness;
-        // The same material in another of the pack's files: one.
-        const PackMaterial* same = nullptr;
-        for (const PackMaterial& other : pack.materials)
-            if (other.fromModel && other.name == m.name && other.textures == m.textures)
-                same = &other;
-        if (same)
-            m.path = same->path;
-        else
+        if (problems && (unread || !notFound.empty()))
         {
-            m.path = meshFile + "|" + m.name;
-            pack.materials.push_back(m);
+            std::string line = meshFile + ": of its " + std::to_string(links) + " texture links,";
+            if (!notFound.empty())
+                line += " " + std::to_string(notFound.size()) + " weren't found in the pack (" + notFound.front() + (notFound.size() > 1 ? ", ..." : "") + ")";
+            if (unread)
+                line += std::string(notFound.empty() ? "" : ";") + " " + std::to_string(unread) + " are pictures this engine can't read (stored inside the file, or only compressed for the web)";
+            problems->push_back(line + ". Those maps are guessed from names instead.");
         }
-        mesh.bySlotName.emplace(slot.name, m.path);
+        // Its materials, where it links any picture the pack has; then all of them, those without pictures
+        // (a bulb, ice) by their colours. A file linking none says nothing: names decide, as before.
+        std::vector<PackMaterial> found(slots.size());
+        bool any = false;
+        for (size_t i = 0; i < slots.size(); ++i)
+            for (const auto& [map, written] : slots[i].textures)
+            {
+                if (const std::string path = written.rfind("<", 0) == 0 ? std::string() : FindLinkedTexture(meshFile, written, packFiles); !path.empty())
+                {
+                    found[i].textures.emplace_back(map, path);
+                    any = true;
+                }
+                else
+                    found[i].missing.push_back(map);
+            }
+        if (!any)
+            return;
+        auto toSrgb = [](float c) {   // (a material file's colours are written as seen; a mesh file's are light)
+            c = std::clamp(c, 0.f, 1.f);
+            return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
+        };
+        PackMeshSlots mesh;
+        mesh.mesh = meshFile;
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            const SlotMaterial& slot = slots[i];
+            PackMaterial m = std::move(found[i]);
+            m.name = slot.name;
+            m.fromModel = true;
+            if (std::none_of(m.textures.begin(), m.textures.end(), [](const auto& t) { return t.first == "BaseColor"; }))
+                m.colors["_BaseColor"] = float4(toSrgb(slot.baseColor.x), toSrgb(slot.baseColor.y), toSrgb(slot.baseColor.z), 1.f);
+            m.floats["_Metallic"] = slot.metallic;
+            m.floats["_Smoothness"] = 1.f - slot.roughness;
+            // The same material in another of the pack's files: one.
+            const PackMaterial* same = nullptr;
+            for (const PackMaterial& other : pack.materials)
+                if (other.fromModel && other.name == m.name && other.textures == m.textures)
+                    same = &other;
+            if (same)
+                m.path = same->path;
+            else
+            {
+                m.path = meshFile + "|" + m.name;
+                pack.materials.push_back(m);
+            }
+            mesh.bySlotName.emplace(slot.name, m.path);
+        }
+        if (!mesh.bySlotName.empty())
+            pack.meshes.push_back(std::move(mesh));
     }
-    if (!mesh.bySlotName.empty())
-        pack.meshes.push_back(std::move(mesh));
-}
 
     std::string PackBaseColorTexture(const PackMaterial& material)
     {
@@ -538,16 +531,14 @@ void AddModelMaterials(PackFiles& pack, const std::string& meshFile, const std::
         return {};
     }
 
-bool PackMaterialAsksCutout(const PackMaterial& material)
-{
-    auto is = [&](const char* key, float value) {
-        const auto found = material.floats.find(key);
-        return found != material.floats.end() && found->second == value;
-    };
-    
-    if (is("_AlphaCutoffEnable", 1.f)) return true;
-    if (is("_Mode", 1.f)) return true;
-    if (material.fromModel && !PackBaseColorTexture(material).empty()) return true;
-    return false;
-}
+    bool PackMaterialAsksCutout(const PackMaterial& material)
+    {
+        auto is = [&](const char* key, float value) {
+            const auto found = material.floats.find(key);
+            return found != material.floats.end() && found->second == value;
+        };
+        // (A mesh file's own material: cut out wherever its base colour has clear pixels, as its maker's
+        // renderer would; the scan looks at every picture a mesh file links.)
+        return is("_AlphaCutoffEnable", 1.f) || is("_Mode", 1.f) || (material.fromModel && !PackBaseColorTexture(material).empty());
+    }
 }

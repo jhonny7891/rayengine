@@ -74,66 +74,47 @@ namespace ray
         m_solidWrite = std::move(write);
     }
 
-bool GpuScene::SolidChanged() const
-{
-    const size_t solidGroupsSize = m_solidGroups.size();
-    const size_t solidBuiltSize = m_solidBuilt.size();
-    if (solidGroupsSize != solidBuiltSize)
-        return true;
-    for (size_t i = 0; i < solidGroupsSize; ++i)
+    bool GpuScene::SolidChanged() const
     {
-        const auto& solidGroup = m_solidGroups[i];
-        const auto& solidBuilt = m_solidBuilt[i];
-        if (solidGroup.entity != solidBuilt.entity)
+        if (m_solidGroups.size() != m_solidBuilt.size())
             return true;
-        if (solidGroup.mesh != solidBuilt.mesh)
-            return true;
-        if (solidGroup.capacity != solidBuilt.capacity)
-            return true;
+        for (size_t i = 0; i < m_solidGroups.size(); ++i)
+            if (m_solidGroups[i].entity != m_solidBuilt[i].entity || m_solidGroups[i].mesh != m_solidBuilt[i].mesh
+                || m_solidGroups[i].capacity != m_solidBuilt[i].capacity)
+                return true;
+        return false;
     }
-    return false;
-}
 
-void GpuScene::AddSolidSlots(const MeshLibrary& meshes)
-{
-    // Solid particles (P4): each emitter's slots after the scene's own instances, each an
-    // instance of its mesh, folded to nothing until the particles' pass places them. No entity
-    // (not picked, not moved by the scene).
-    m_solidStart = m_data.instances.size();
-    m_solidBuilt = m_solidGroups;
-    m_solidInstance.assign(m_solidGroups.size(), UINT32_MAX);
-
-    // Pre-allocate vector with reserve
-    size_t totalCapacity = 0;
-    for (const auto& group : m_solidGroups) {
-        totalCapacity += group.capacity;
-    }
-    m_data.instances.reserve(totalCapacity);
-
-    const MeshTable& table = meshes.Table();
-    for (size_t g = 0; g < m_solidGroups.size(); ++g)
+    void GpuScene::AddSolidSlots(const MeshLibrary& meshes)
     {
-        const SolidGroup& group = m_solidGroups[g];
-        if (group.mesh >= table.size() || !table[group.mesh].rayTraced)
-            continue;   // (a mesh that can't be traced: that emitter gives off nothing)
-        const MeshRecord& record = table[group.mesh];
-        uint32_t firstGeometryIndex = record.firstGeometryIndex;
-        uint32_t geometryCount = record.geometryCount;
-        m_solidInstance[g] = uint32_t(m_data.instances.size());
-        for (uint32_t k = 0; k < group.capacity; ++k)
+        // Solid particles (P4): each emitter's slots after the scene's own instances, each an
+        // instance of its mesh, folded to nothing until the particles' pass places them. No entity
+        // (not picked, not moved by the scene).
+        m_solidStart = m_data.instances.size();
+        m_solidBuilt = m_solidGroups;
+        m_solidInstance.assign(m_solidGroups.size(), UINT32_MAX);
+        const MeshTable& table = meshes.Table();
+        for (size_t g = 0; g < m_solidGroups.size(); ++g)
         {
-            shader::GpuInstance instance = Zeroed<shader::GpuInstance>();
-            instance.firstGeometryIndex = firstGeometryIndex;
-            instance.geometryCount = geometryCount;
-            instance.firstGeometryInstance = m_data.geometryInstanceCount;
-            instance.flags = GPU_INSTANCE_SOLID_PARTICLE;
-            m_data.geometryInstanceCount += geometryCount;
-            m_data.instances.push_back(instance);
-            m_data.entities.push_back(0);
-            m_data.meshes.push_back(group.mesh);
+            const SolidGroup& group = m_solidGroups[g];
+            if (group.mesh >= table.size() || !table[group.mesh].rayTraced)
+                continue;   // (a mesh that can't be traced: that emitter gives off nothing)
+            const MeshRecord& record = table[group.mesh];
+            m_solidInstance[g] = uint32_t(m_data.instances.size());
+            for (uint32_t k = 0; k < group.capacity; ++k)
+            {
+                shader::GpuInstance instance = Zeroed<shader::GpuInstance>();
+                instance.firstGeometryIndex = record.firstGeometryIndex;
+                instance.geometryCount = record.geometryCount;
+                instance.firstGeometryInstance = m_data.geometryInstanceCount;
+                instance.flags = GPU_INSTANCE_SOLID_PARTICLE;
+                m_data.geometryInstanceCount += record.geometryCount;
+                m_data.instances.push_back(instance);
+                m_data.entities.push_back(0);
+                m_data.meshes.push_back(group.mesh);
+            }
         }
     }
-}
 
     void GpuScene::SetDeformPass(DeformPass* deform)
     {
@@ -154,173 +135,164 @@ void GpuScene::AddSolidSlots(const MeshLibrary& meshes)
             FindLeaning();
     }
 
-void GpuScene::FindLeaning()
-{
-    m_leanList.clear();
-    m_leanRest.clear();
-    m_leanSlot.assign(m_data.instances.size(), -1);
-    for (size_t i = 0; i < m_solidStart; ++i)   // (solid particles' slots: placed by their own pass)
+    void GpuScene::FindLeaning()
     {
-        const uint32_t mesh = m_data.meshes[i];
-        if (mesh >= m_meshLeans.size())
+        m_leanList.clear();
+        m_leanRest.clear();
+        m_leanSlot.assign(m_data.instances.size(), -1);
+        for (size_t i = 0; i < m_solidStart; ++i)   // (solid particles' slots: placed by their own pass)
         {
-            continue;
+            const uint32_t mesh = m_data.meshes[i];
+            if (mesh < m_meshLeans.size() && m_meshLeans[mesh])
+            {
+                m_leanSlot[i] = int32_t(m_leanList.size());
+                m_leanList.push_back(uint32_t(i));
+                m_leanRest.push_back(m_data.instances[i]);
+            }
         }
-        if (!m_meshLeans[mesh])
-        {
-            continue;
-        }
-        const auto& instance = m_data.instances[i];
-        m_leanSlot[i] = int32_t(m_leanList.size());
-        m_leanList.push_back(uint32_t(i));
-        m_leanRest.push_back(instance);
+        m_leanRestDirty = true;
+        m_tlasBufferDirty = true;
+        m_tlasBufferWhole = true;
+        m_tlasChanged.clear();
     }
-    m_leanRestDirty = true;
-    m_tlasBufferDirty = true;
-    m_tlasBufferWhole = true;
-    m_tlasChanged.clear();
-}
 
-void GpuScene::LeanAndBuildTlas(nvrhi::ICommandList* commandList, Profiler* profiler)
-{
-    const size_t count = m_tlasInstances.size();
+    void GpuScene::LeanAndBuildTlas(nvrhi::ICommandList* commandList, Profiler* profiler)
     {
-        CpuScope timing(profiler, "GPU scene: lean upload");
-        // The leaning instances' list and placed transforms (when instances change).
-        if (m_leanRestDirty && !m_leanList.empty())   // (none: solid particles alone, P4)
+        const size_t count = m_tlasInstances.size();
         {
-            const size_t leaning = std::max<size_t>(m_leanList.size(), 1);
-            if (!m_leanListBuffer || m_leanListBuffer->getDesc().byteSize < leaning * sizeof(uint32_t))
+            CpuScope timing(profiler, "GPU scene: lean upload");
+            // The leaning instances' list and placed transforms (when instances change).
+            if (m_leanRestDirty && !m_leanList.empty())   // (none: solid particles alone, P4)
             {
-                nvrhi::BufferDesc desc;   // (twice what's needed, so a few more leaning instances don't reallocate)
-                desc.byteSize = leaning * 2 * sizeof(uint32_t);
-                desc.structStride = sizeof(uint32_t);
-                desc.initialState = nvrhi::ResourceStates::ShaderResource;
-                desc.keepInitialState = true;
-                desc.debugName = "LeanList";
-                m_leanListBuffer = m_device->createBuffer(desc);
-                desc.byteSize = leaning * 2 * sizeof(shader::GpuInstance);
-                desc.structStride = sizeof(shader::GpuInstance);
-                desc.debugName = "LeanPlaced";
-                desc.canHaveUAVs = true;   // (the place pass writes it, LeanPass::Place)
-                m_leanRestBuffer = m_device->createBuffer(desc);
-            }
-            commandList->writeBuffer(m_leanListBuffer, m_leanList.data(), m_leanList.size() * sizeof(uint32_t));
-            commandList->writeBuffer(m_leanRestBuffer, m_leanRest.data(), m_leanRest.size() * sizeof(shader::GpuInstance));
-            m_leanRestDirty = false;
-        }
-        // The TLAS's instance list on the GPU (when instances change): as the CPU's, but naming
-        // each BLAS by its address, as a build from a buffer reads it. The pass then writes the
-        // leaning ones' transforms into it.
-        if (m_tlasBufferDirty || !m_tlasInstanceBuffer)
-        {
-            // After a rebuild, all of it; otherwise the scene's own: solid particles' slots are
-            // placed on the GPU and keep what they hold (last frame's transform among it, P4).
-            bool all = m_solidFresh;
-            if (!m_tlasInstanceBuffer || count > m_tlasBufferCapacity)
-            {
-                m_tlasBufferCapacity = std::max(count, m_tlasBufferCapacity * 2);
-                nvrhi::BufferDesc desc;
-                desc.byteSize = m_tlasBufferCapacity * sizeof(nvrhi::rt::InstanceDesc);
-                desc.structStride = sizeof(nvrhi::rt::InstanceDesc);
-                desc.canHaveUAVs = true;
-                desc.isAccelStructBuildInput = true;
-                desc.initialState = nvrhi::ResourceStates::AccelStructBuildInput;
-                desc.keepInitialState = true;
-                desc.debugName = "TlasInstances";
-                m_tlasInstanceBuffer = m_device->createBuffer(desc);
-                all = true;
-            }
-            const size_t written = all ? count : std::min(count, m_solidStart);
-            auto gpuEntry = [&](size_t i) {
-                nvrhi::rt::InstanceDesc desc = m_tlasInstances[i];
-                nvrhi::rt::IAccelStruct* blas = desc.bottomLevelAS;
-                desc.blasDeviceAddress = blas ? blas->getDeviceAddress() : 0;
-                return desc;
-            };
-            std::sort(m_tlasChanged.begin(), m_tlasChanged.end());
-            m_tlasChanged.erase(std::unique(m_tlasChanged.begin(), m_tlasChanged.end()), m_tlasChanged.end());
-            if (!all && !m_tlasBufferWhole && m_tlasChanged.size() < written / 4)
-            {
-                // Only what moved, a run of neighbours at a time (a whole list of 151,000 is 9.7 MB a
-                // frame through the upload pool; 2026-11-05).
-                std::vector<nvrhi::rt::InstanceDesc> entries;
-                entries.reserve(m_tlasChanged.size());
-                for (const UploadRun& run : UploadRuns(m_tlasChanged, kUploadGap))
+                const size_t leaning = std::max<size_t>(m_leanList.size(), 1);
+                if (!m_leanListBuffer || m_leanListBuffer->getDesc().byteSize < leaning * sizeof(uint32_t))
                 {
-                    if (run.first >= written)
-                        break;
-                    const size_t end = std::min<size_t>(size_t(run.first) + run.count, written);
-                    entries.clear();
-                    for (size_t i = run.first; i < end; ++i)
-                        entries.push_back(gpuEntry(i));
-                    commandList->writeBuffer(m_tlasInstanceBuffer, entries.data(), entries.size() * sizeof(nvrhi::rt::InstanceDesc),
-                        uint64_t(run.first) * sizeof(nvrhi::rt::InstanceDesc));
+                    nvrhi::BufferDesc desc;   // (twice what's needed, so a few more leaning instances don't reallocate)
+                    desc.byteSize = leaning * 2 * sizeof(uint32_t);
+                    desc.structStride = sizeof(uint32_t);
+                    desc.initialState = nvrhi::ResourceStates::ShaderResource;
+                    desc.keepInitialState = true;
+                    desc.debugName = "LeanList";
+                    m_leanListBuffer = m_device->createBuffer(desc);
+                    desc.byteSize = leaning * 2 * sizeof(shader::GpuInstance);
+                    desc.structStride = sizeof(shader::GpuInstance);
+                    desc.debugName = "LeanPlaced";
+                    desc.canHaveUAVs = true;   // (the place pass writes it, LeanPass::Place)
+                    m_leanRestBuffer = m_device->createBuffer(desc);
                 }
+                commandList->writeBuffer(m_leanListBuffer, m_leanList.data(), m_leanList.size() * sizeof(uint32_t));
+                commandList->writeBuffer(m_leanRestBuffer, m_leanRest.data(), m_leanRest.size() * sizeof(shader::GpuInstance));
+                m_leanRestDirty = false;
             }
-            else if (written > 0)
+            // The TLAS's instance list on the GPU (when instances change): as the CPU's, but naming
+            // each BLAS by its address, as a build from a buffer reads it. The pass then writes the
+            // leaning ones' transforms into it.
+            if (m_tlasBufferDirty || !m_tlasInstanceBuffer)
             {
-                std::vector<nvrhi::rt::InstanceDesc> gpu(written);
-                gpu.reserve(written);
-                for (size_t i = 0; i < written; ++i)
-                    gpu[i] = gpuEntry(i);
-                commandList->writeBuffer(m_tlasInstanceBuffer, gpu.data(), gpu.size() * sizeof(nvrhi::rt::InstanceDesc));
+                // After a rebuild, all of it; otherwise the scene's own: solid particles' slots are
+                // placed on the GPU and keep what they hold (last frame's transform among it, P4).
+                bool all = m_solidFresh;
+                if (!m_tlasInstanceBuffer || count > m_tlasBufferCapacity)
+                {
+                    m_tlasBufferCapacity = std::max(count, m_tlasBufferCapacity * 2);
+                    nvrhi::BufferDesc desc;
+                    desc.byteSize = m_tlasBufferCapacity * sizeof(nvrhi::rt::InstanceDesc);
+                    desc.structStride = sizeof(nvrhi::rt::InstanceDesc);
+                    desc.canHaveUAVs = true;
+                    desc.isAccelStructBuildInput = true;
+                    desc.initialState = nvrhi::ResourceStates::AccelStructBuildInput;
+                    desc.keepInitialState = true;
+                    desc.debugName = "TlasInstances";
+                    m_tlasInstanceBuffer = m_device->createBuffer(desc);
+                    all = true;
+                }
+                const size_t written = all ? count : std::min(count, m_solidStart);
+                auto gpuEntry = [&](size_t i) {
+                    nvrhi::rt::InstanceDesc desc = m_tlasInstances[i];
+                    nvrhi::rt::IAccelStruct* blas = desc.bottomLevelAS;
+                    desc.blasDeviceAddress = blas ? blas->getDeviceAddress() : 0;
+                    return desc;
+                };
+                std::sort(m_tlasChanged.begin(), m_tlasChanged.end());
+                m_tlasChanged.erase(std::unique(m_tlasChanged.begin(), m_tlasChanged.end()), m_tlasChanged.end());
+                if (!all && !m_tlasBufferWhole && m_tlasChanged.size() < written / 4)
+                {
+                    // Only what moved, a run of neighbours at a time (a whole list of 151,000 is 9.7 MB a
+                    // frame through the upload pool; 2026-11-05).
+                    std::vector<nvrhi::rt::InstanceDesc> entries;
+                    for (const UploadRun& run : UploadRuns(m_tlasChanged, kUploadGap))
+                    {
+                        if (run.first >= written)
+                            break;
+                        const size_t end = std::min<size_t>(size_t(run.first) + run.count, written);
+                        entries.clear();
+                        for (size_t i = run.first; i < end; ++i)
+                            entries.push_back(gpuEntry(i));
+                        commandList->writeBuffer(m_tlasInstanceBuffer, entries.data(), entries.size() * sizeof(nvrhi::rt::InstanceDesc),
+                            uint64_t(run.first) * sizeof(nvrhi::rt::InstanceDesc));
+                    }
+                }
+                else if (written > 0)
+                {
+                    std::vector<nvrhi::rt::InstanceDesc> gpu(written);
+                    for (size_t i = 0; i < written; ++i)
+                        gpu[i] = gpuEntry(i);
+                    commandList->writeBuffer(m_tlasInstanceBuffer, gpu.data(), gpu.size() * sizeof(nvrhi::rt::InstanceDesc));
+                }
+                m_tlasBufferDirty = false;
+                m_tlasBufferWhole = false;
+                m_tlasChanged.clear();
+                m_solidFresh = false;
             }
-            m_tlasBufferDirty = false;
-            m_tlasBufferWhole = false;
-            m_tlasChanged.clear();
-            m_solidFresh = false;
         }
-    }
-    if (LeaningCount() > 0 && m_lean->Ready())
-    {
-        LeanPass::Inputs inputs;
-        inputs.restInstances = m_leanRestBuffer;
-        inputs.leanList = m_leanListBuffer;
-        inputs.count = uint32_t(m_leanList.size());
-        inputs.instances = m_instanceBuffer;
-        inputs.tlasInstances = m_tlasInstanceBuffer;
-        inputs.geometry = m_geometry;
-        inputs.surfaceProperties = m_surfaceProperties;
-        inputs.camera = m_leanCamera;
-        inputs.swayDistance = m_swayDistance;
-        m_lean->Run(commandList, inputs, profiler);
-    }
-    // Placed straight in (grass and trees streaming, UpdateDirect): after the uploads above, before
-    // the lean pass reads the placed list.
-    if (!m_placeQueue.empty())
-    {
-        m_lean->Place(commandList, m_placeQueue, m_instanceBuffer, m_tlasInstanceBuffer, m_leanRestBuffer, profiler);
-        m_placeQueue.clear();
-    }
-    // Solid particles (P4): each emitter's slots placed where its particles are.
-    if (SolidSlotCount() > 0 && m_solidWrite)
-    {
-        std::vector<shader::SolidParticleEmitter> placed;
-        placed.reserve(m_solidBuilt.size());
-        for (size_t g = 0; g < m_solidBuilt.size() && g < m_solidGroups.size(); ++g)
+        if (LeaningCount() > 0 && m_lean->Ready())
         {
-            if (m_solidInstance[g] == UINT32_MAX)
-                continue;
-            shader::SolidParticleEmitter e = Zeroed<shader::SolidParticleEmitter>();
-            e.first = m_solidGroups[g].first;
-            e.capacity = m_solidBuilt[g].capacity;
-            e.instance = m_solidInstance[g];
-            placed.push_back(e);
+            LeanPass::Inputs inputs;
+            inputs.restInstances = m_leanRestBuffer;
+            inputs.leanList = m_leanListBuffer;
+            inputs.count = uint32_t(m_leanList.size());
+            inputs.instances = m_instanceBuffer;
+            inputs.tlasInstances = m_tlasInstanceBuffer;
+            inputs.geometry = m_geometry;
+            inputs.surfaceProperties = m_surfaceProperties;
+            inputs.camera = m_leanCamera;
+            inputs.swayDistance = m_swayDistance;
+            m_lean->Run(commandList, inputs, profiler);
         }
-        m_solidWrite(commandList, placed, m_instanceBuffer, m_tlasInstanceBuffer);
-    }
-    // (In a debug build NVRHI checks a refit against an instance list it doesn't keep for a build
-    // from a buffer, and would stop: built in full there.)
+        // Placed straight in (grass and trees streaming, UpdateDirect): after the uploads above, before
+        // the lean pass reads the placed list.
+        if (!m_placeQueue.empty())
+        {
+            m_lean->Place(commandList, m_placeQueue, m_instanceBuffer, m_tlasInstanceBuffer, m_leanRestBuffer, profiler);
+            m_placeQueue.clear();
+        }
+        // Solid particles (P4): each emitter's slots placed where its particles are.
+        if (SolidSlotCount() > 0 && m_solidWrite)
+        {
+            std::vector<shader::SolidParticleEmitter> placed;
+            for (size_t g = 0; g < m_solidBuilt.size() && g < m_solidGroups.size(); ++g)
+            {
+                if (m_solidInstance[g] == UINT32_MAX)
+                    continue;
+                shader::SolidParticleEmitter e = Zeroed<shader::SolidParticleEmitter>();
+                e.first = m_solidGroups[g].first;
+                e.capacity = m_solidBuilt[g].capacity;
+                e.instance = m_solidInstance[g];
+                placed.push_back(e);
+            }
+            m_solidWrite(commandList, placed, m_instanceBuffer, m_tlasInstanceBuffer);
+        }
+        // (In a debug build NVRHI checks a refit against an instance list it doesn't keep for a build
+        // from a buffer, and would stop: built in full there.)
 #ifdef NDEBUG
-    const bool refit = CanRefitTlas(count);
+        const bool refit = CanRefitTlas(count);
 #else
-    const bool refit = false;
+        const bool refit = false;
 #endif
-    GpuScope gpuTiming(profiler, commandList, refit ? "TLAS refit" : "TLAS build");
-    commandList->buildTopLevelAccelStructFromBuffer(m_tlas, m_tlasInstanceBuffer, 0, count, TlasFlags(refit));
-    TlasBuilt(refit, count);
-}
+        GpuScope gpuTiming(profiler, commandList, refit ? "TLAS refit" : "TLAS build");
+        commandList->buildTopLevelAccelStructFromBuffer(m_tlas, m_tlasInstanceBuffer, 0, count, TlasFlags(refit));
+        TlasBuilt(refit, count);
+    }
 
     bool GpuScene::CanRefitTlas(size_t count) const
     {
@@ -330,39 +302,29 @@ void GpuScene::LeanAndBuildTlas(nvrhi::ICommandList* commandList, Profiler* prof
         return m_tlasRefit && !m_tlasDirty && m_tlas && m_tlas.Get() == m_tlasFullFor && count == m_tlasFullCount && SolidSlotCount() == 0;
     }
 
-void GpuScene::TlasBuilt(bool refitted, size_t count)
-{
-    TlasWhy why = TlasWhy::Changed;   // (also: the TLAS made again, bigger)
-    if (refitted)
+    void GpuScene::TlasBuilt(bool refitted, size_t count)
     {
-        why = TlasWhy::Refit;
+        TlasWhy why = TlasWhy::Changed;   // (also: the TLAS made again, bigger)
+        if (refitted)
+            why = TlasWhy::Refit;
+        else if (!m_tlasRefit)
+            why = TlasWhy::Switch;
+        else if (m_tlasSceneChanged)
+            why = TlasWhy::Changed;
+        else if (m_tlasMoved)
+            why = TlasWhy::Moved;
+        else if (SolidSlotCount() > 0)
+            why = TlasWhy::Particles;
+        m_tlasTally.Add(why, m_frameMoves, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        m_tlasSceneChanged = false;
+        m_tlasMoved = false;
+        if (!refitted)
+        {
+            m_tlasFullFor = m_tlas.Get();
+            m_tlasFullCount = count;
+        }
+        m_tlasBuilt = true;
     }
-    else if (!m_tlasRefit)
-    {
-        why = TlasWhy::Switch;
-    }
-    else if (m_tlasSceneChanged)
-    {
-        why = TlasWhy::Changed;
-    }
-    else if (m_tlasMoved)
-    {
-        why = TlasWhy::Moved;
-    }
-    else if (SolidSlotCount() > 0)
-    {
-        why = TlasWhy::Particles;
-    }
-    m_tlasTally.Add(why, m_frameMoves, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    m_tlasSceneChanged = false;
-    m_tlasMoved = false;
-    if (!refitted)
-    {
-        m_tlasFullFor = m_tlas.Get();
-        m_tlasFullCount = count;
-    }
-    m_tlasBuilt = true;
-}
 
     void GpuScene::Rebuild(nvrhi::ICommandList* commandList, SceneWorld& world, const MeshLibrary& meshes, Profiler* profiler)
     {
@@ -466,83 +428,74 @@ void GpuScene::TlasBuilt(bool refitted, size_t count)
         TakeChanged(commandList, changed, anyMoved);
     }
 
-void GpuScene::UpdateDirect(nvrhi::ICommandList* commandList, Profiler* profiler)
-{
-    CpuScope timing(profiler, "GPU scene: grass placed");
-    std::vector<uint32_t> changed = ApplyDirect(m_direct, m_data, m_moves, &m_frameMoves);
-    m_lastUpdated += changed.size();
-    const bool gpuList = (LeaningCount() > 0 && m_lean->Ready()) || (SolidSlotCount() > 0 && m_solidWrite);
-    if (!gpuList || !m_lean || !m_lean->CanPlace() || changed.empty())
+    void GpuScene::UpdateDirect(nvrhi::ICommandList* commandList, Profiler* profiler)
     {
-        TakeChanged(commandList, changed, !changed.empty());
-        return;
-    }
-    m_placeQueue.reserve(m_placeQueue.size() + changed.size());
-    for (uint32_t i : changed)
-    {
-        const auto& instance = m_data.instances[i];
-        nvrhi::rt::InstanceDesc& desc = m_tlasInstances[i];
-        std::memcpy(desc.transform, instance.transform, sizeof(desc.transform));
-        if (i < m_solidStart && i < m_tlasBlas.size())
+        CpuScope timing(profiler, "GPU scene: grass placed");
+        std::vector<uint32_t> changed = ApplyDirect(m_direct, m_data, m_moves, &m_frameMoves);
+        m_lastUpdated += changed.size();
+        // With the TLAS built from its GPU list this frame (leaning instances or solid particles), a
+        // compact list placed by the place pass (LeanPass::Place) rather than uploads of the runs
+        // that cover them, which climbed to 10 ms as streaming spread over the pool.
+        const bool gpuList = (LeaningCount() > 0 && m_lean->Ready()) || (SolidSlotCount() > 0 && m_solidWrite);
+        if (!gpuList || !m_lean || !m_lean->CanPlace() || changed.empty())
         {
-            bool isScaledToNothing = ScaledToNothing(instance.transform);
-            desc.bottomLevelAS = isScaledToNothing ? nullptr : m_tlasBlas[i];
+            TakeChanged(commandList, changed, !changed.empty());
+            return;
         }
-        shader::PlacedInstance placed = Zeroed<shader::PlacedInstance>();
-        placed.instance = i;
-        placed.leanSlot = PLACE_NOT_LEANING;
-        if (i < m_leanSlot.size() && m_leanSlot[i] >= 0)
-        {
-            placed.leanSlot = uint32_t(m_leanSlot[i]);
-            m_leanRest[size_t(m_leanSlot[i])] = instance;   // (the CPU's copy, for a whole upload later)
-        }
-        const uint64_t address = desc.bottomLevelAS ? desc.bottomLevelAS->getDeviceAddress() : 0;
-        placed.blasLow = uint32_t(address);
-        placed.blasHigh = uint32_t(address >> 32);
-        std::memcpy(&placed.row0, instance.transform, sizeof(instance.transform));
-        m_placeQueue.push_back(placed);
-    }
-    ++m_transformVersion;
-    m_tlasDirty = true;
-    m_tlasMoved = true;
-}
-
-void GpuScene::TakeChanged(nvrhi::ICommandList* commandList, std::vector<uint32_t>& changed, bool anyMoved)
-{
-    if (anyMoved)
-    {
+        m_placeQueue.reserve(m_placeQueue.size() + changed.size());
         for (uint32_t i : changed)
         {
-            std::memcpy(m_tlasInstances[i].transform, m_data.instances[i].transform, sizeof(m_tlasInstances[i].transform));
+            const shader::GpuInstance& instance = m_data.instances[i];
+            nvrhi::rt::InstanceDesc& desc = m_tlasInstances[i];
+            std::memcpy(desc.transform, instance.transform, sizeof(desc.transform));
             if (i < m_solidStart && i < m_tlasBlas.size())
+                desc.bottomLevelAS = ScaledToNothing(instance.transform) ? nullptr : m_tlasBlas[i];
+            shader::PlacedInstance placed = Zeroed<shader::PlacedInstance>();
+            placed.instance = i;
+            placed.leanSlot = PLACE_NOT_LEANING;
+            if (i < m_leanSlot.size() && m_leanSlot[i] >= 0)
             {
-                m_tlasInstances[i].bottomLevelAS = ScaledToNothing(m_data.instances[i].transform) ? nullptr : m_tlasBlas[i];
+                placed.leanSlot = uint32_t(m_leanSlot[i]);
+                m_leanRest[size_t(m_leanSlot[i])] = instance;   // (the CPU's copy, for a whole upload later)
             }
-            m_tlasChanged.push_back(i);
+            const uint64_t address = desc.bottomLevelAS ? desc.bottomLevelAS->getDeviceAddress() : 0;
+            placed.blasLow = uint32_t(address);
+            placed.blasHigh = uint32_t(address >> 32);
+            std::memcpy(&placed.row0, instance.transform, sizeof(instance.transform));
+            m_placeQueue.push_back(placed);
         }
+        ++m_transformVersion;
+        m_tlasDirty = true;
+        m_tlasMoved = true;
     }
 
-    for (uint32_t i : changed)
+    void GpuScene::TakeChanged(nvrhi::ICommandList* commandList, std::vector<uint32_t>& changed, bool anyMoved)
     {
-        if (i < m_leanSlot.size() && m_leanSlot[i] >= 0)
-        {
-            m_leanRest[size_t(m_leanSlot[i])] = m_data.instances[i];
-            m_leanRestDirty = true;
-        }
+        if (anyMoved)
+            for (uint32_t i : changed)
+            {
+                std::memcpy(m_tlasInstances[i].transform, m_data.instances[i].transform, sizeof(m_tlasInstances[i].transform));
+                if (i < m_solidStart && i < m_tlasBlas.size())   // (scaled to nothing: inactive, ScaledToNothing)
+                    m_tlasInstances[i].bottomLevelAS = ScaledToNothing(m_data.instances[i].transform) ? nullptr : m_tlasBlas[i];
+                m_tlasChanged.push_back(i);   // (its GPU copy's entry written again, not the whole list)
+            }
+        // Leaning instances that moved: the pass leans their new placement.
+        for (uint32_t i : changed)
+            if (i < m_leanSlot.size() && m_leanSlot[i] >= 0)
+            {
+                m_leanRest[size_t(m_leanSlot[i])] = m_data.instances[i];
+                m_leanRestDirty = true;
+            }
+        UploadInstances(commandList, changed);
+        if (!anyMoved)
+            return;   // only previous transforms caught up: the TLAS is unchanged
+        ++m_transformVersion;
+        m_tlasBufferDirty = true;
+        // Built again rather than refitted: a refit keeps the old tree's shape, which gets slow
+        // to trace once things have moved far; a build of 100,000 instances measured 1.3 ms.
+        m_tlasDirty = true;
+        m_tlasMoved = true;
     }
-
-    UploadInstances(commandList, changed);
-
-    if (!anyMoved)
-    {
-        return;
-    }
-
-    ++m_transformVersion;
-    m_tlasBufferDirty = true;
-    m_tlasDirty = true;
-    m_tlasMoved = true;
-}
 
     void GpuScene::UploadInstances(nvrhi::ICommandList* commandList, std::vector<uint32_t>& changed)
     {

@@ -23,28 +23,22 @@ namespace ray
 
         // `path`: the pass's file without ".hlsl" ("rayengine/lighting/GBufferDxr"). False if a file
         // is missing (the factory says which).
-bool Load(donut::engine::ShaderFactory& factory, const std::string& path, uint32_t surfaceShaders, bool apart)
-{
-    hits.clear();
-    reordered = nullptr;
-    base = factory.CreateShaderLibrary((path + (apart ? "Base.hlsl" : ".hlsl")).c_str(), nullptr);
-    if (!base)
-        return false;
-    
-    if (apart)
-    {
-        std::string hitPrefix = path + "Hit";
-        for (uint32_t i = 0; i < surfaceShaders; ++i)
+        bool Load(donut::engine::ShaderFactory& factory, const std::string& path, uint32_t surfaceShaders, bool apart)
         {
-            std::string hitPath = hitPrefix + std::to_string(i) + ".hlsl";
-            hits.push_back(factory.CreateShaderLibrary(hitPath.c_str(), nullptr));
-            if (!hits.back())
+            hits.clear();
+            reordered = nullptr;
+            base = factory.CreateShaderLibrary((path + (apart ? "Base.hlsl" : ".hlsl")).c_str(), nullptr);
+            if (!base)
                 return false;
+            if (apart)
+                for (uint32_t i = 0; i < surfaceShaders; ++i)
+                {
+                    hits.push_back(factory.CreateShaderLibrary((path + "Hit" + std::to_string(i) + ".hlsl").c_str(), nullptr));
+                    if (!hits.back())
+                        return false;
+                }
+            return true;
         }
-    }
-    
-    return true;
-}
 
         // An entry point of the pipeline's own (ray generation, miss, a shared any-hit).
         [[nodiscard]] nvrhi::ShaderHandle Shader(const char* name, nvrhi::ShaderType type) const

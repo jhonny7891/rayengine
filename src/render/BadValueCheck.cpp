@@ -57,68 +57,65 @@ namespace ray
         return m_pipeline != nullptr;
     }
 
-void BadValueCheck::BeginFrame(nvrhi::ICommandList* commandList)
-{
-    m_frameOpen = false;
-    m_sets.clear();
-    m_thisFrame.clear();
-    m_probeBytes = 0;
-    if (m_waiting && m_device->pollEventQuery(m_done))
+    void BadValueCheck::BeginFrame(nvrhi::ICommandList* commandList)
     {
-        if (const auto* words = static_cast<const uint32_t*>(m_device->mapBuffer(m_readback, nvrhi::CpuAccessMode::Read)))
+        m_frameOpen = false;
+        m_sets.clear();
+        m_thisFrame.clear();
+        m_probeBytes = 0;
+        if (m_waiting && m_device->pollEventQuery(m_done))
         {
-            m_latest.clear();
-            m_latest.reserve(m_inFlight.size());
-            const size_t slotWords = BAD_VALUE_SLOTS * BAD_VALUE_SLOT_WORDS;
-            for (size_t slot = 0; slot < m_inFlight.size(); ++slot)
+            if (const auto* words = static_cast<const uint32_t*>(m_device->mapBuffer(m_readback, nvrhi::CpuAccessMode::Read)))
             {
-                const auto& inFlightSlot = m_inFlight[slot];
-                m_latest.push_back(ReadBadValueSlot(words + slot * BAD_VALUE_SLOT_WORDS, inFlightSlot.name, inFlightSlot.width, inFlightSlot.height));
+                m_latest.clear();
+                for (size_t slot = 0; slot < m_inFlight.size(); ++slot)
+                    m_latest.push_back(ReadBadValueSlot(words + slot * BAD_VALUE_SLOT_WORDS, m_inFlight[slot].name,
+                        m_inFlight[slot].width, m_inFlight[slot].height));
+                const uint32_t slotWords = BAD_VALUE_SLOTS * BAD_VALUE_SLOT_WORDS;
+                m_latestProbe.assign(words + slotWords, words + slotWords + m_probeInFlight / sizeof(uint32_t));
+                m_device->unmapBuffer(m_readback);
+                ++m_serial;
             }
-            m_latestProbe.assign(words + slotWords, words + slotWords + m_probeInFlight / sizeof(uint32_t));
-            m_device->unmapBuffer(m_readback);
-            ++m_serial;
+            m_waiting = false;
         }
-        m_waiting = false;
+        if (m_waiting || !m_pipeline)
+            return;   // (one frame's findings on their way back at a time: the others aren't checked)
+        // Every slot to nothing found: count, kinds, the largest 0; the first bad one past the end.
+        uint32_t empty[BAD_VALUE_SLOTS * BAD_VALUE_SLOT_WORDS] = {};
+        for (uint32_t slot = 0; slot < BAD_VALUE_SLOTS; ++slot)
+            empty[slot * BAD_VALUE_SLOT_WORDS + BAD_VALUE_FIRST_AT] = 0xFFFFFFFFu;
+        commandList->writeBuffer(m_result, empty, sizeof(empty));
+        m_frameOpen = true;
     }
-    if (m_waiting || !m_pipeline)
-        return;   // (one frame's findings on their way back at a time: the others aren't checked)
-    // Every slot to nothing found: count, kinds, the largest 0; the first bad one past the end.
-    uint32_t empty[BAD_VALUE_SLOTS * BAD_VALUE_SLOT_WORDS] = {};
-    for (uint32_t slot = 0; slot < BAD_VALUE_SLOTS; ++slot)
-        empty[slot * BAD_VALUE_SLOT_WORDS + BAD_VALUE_FIRST_AT] = 0xFFFFFFFFu;
-    commandList->writeBuffer(m_result, empty, sizeof(empty));
-    m_frameOpen = true;
-}
 
-void BadValueCheck::Check(nvrhi::ICommandList* commandList, nvrhi::ITexture* texture, const char* name)
-{
-    if (!m_frameOpen || !texture || m_thisFrame.size() >= BAD_VALUE_SLOTS)
-        return;
-    const auto& desc = texture->getDesc();
-    if (desc.dimension != nvrhi::TextureDimension::Texture2D)
-        return;
-    nvrhi::BindingSetDesc set;
-    set.bindings = {
-        nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::BadValueConstants)),
-        nvrhi::BindingSetItem::Texture_SRV(0, texture, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet(0, 1, 0, 1)),
-        nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_result),
-    };
-    nvrhi::BindingSetHandle handle = m_device->createBindingSet(set, m_layout);
-    if (!handle)
-        return;
-    m_sets.push_back(handle);
-    shader::BadValueConstants constants = Zeroed<shader::BadValueConstants>();
-    constants.size = shader::uint2(desc.width, desc.height);
-    constants.slot = uint32_t(m_thisFrame.size());
-    nvrhi::ComputeState state;
-    state.pipeline = m_pipeline;
-    state.bindings = { handle };
-    commandList->setComputeState(state);
-    commandList->setPushConstants(&constants, sizeof(constants));
-    commandList->dispatch((desc.width + 7) / 8, (desc.height + 7) / 8);
-    m_thisFrame.push_back({ name, desc.width, desc.height });
-}
+    void BadValueCheck::Check(nvrhi::ICommandList* commandList, nvrhi::ITexture* texture, const char* name)
+    {
+        if (!m_frameOpen || !texture || m_thisFrame.size() >= BAD_VALUE_SLOTS)
+            return;
+        const nvrhi::TextureDesc& desc = texture->getDesc();
+        if (desc.dimension != nvrhi::TextureDimension::Texture2D)
+            return;
+        nvrhi::BindingSetDesc set;
+        set.bindings = {
+            nvrhi::BindingSetItem::PushConstants(0, sizeof(shader::BadValueConstants)),
+            nvrhi::BindingSetItem::Texture_SRV(0, texture, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet(0, 1, 0, 1)),
+            nvrhi::BindingSetItem::StructuredBuffer_UAV(0, m_result),
+        };
+        nvrhi::BindingSetHandle handle = m_device->createBindingSet(set, m_layout);
+        if (!handle)
+            return;
+        m_sets.push_back(handle);
+        shader::BadValueConstants constants = Zeroed<shader::BadValueConstants>();
+        constants.size = shader::uint2(desc.width, desc.height);
+        constants.slot = uint32_t(m_thisFrame.size());
+        nvrhi::ComputeState state;
+        state.pipeline = m_pipeline;
+        state.bindings = { handle };
+        commandList->setComputeState(state);
+        commandList->setPushConstants(&constants, sizeof(constants));
+        commandList->dispatch((desc.width + 7) / 8, (desc.height + 7) / 8);
+        m_thisFrame.push_back({ name, desc.width, desc.height });
+    }
 
     void BadValueCheck::Probe(nvrhi::ICommandList* commandList, nvrhi::IBuffer* buffer, uint32_t bytes)
     {
