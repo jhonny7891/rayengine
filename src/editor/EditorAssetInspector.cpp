@@ -68,158 +68,158 @@ namespace ray
         }
     }
 
-void Editor::InspectAsset(const std::string& path)
-{
-    m_inspectedAssetPath = path;
-    const AssetDatabase* assets = m_viewer.Assets();
-    const AssetRecord* record = assets && !path.empty() ? assets->FindByPath(path) : nullptr;
-    m_inspectedAssetGuid = record ? record->guid : Guid();
-    m_selectedAssetField.clear();
-    // Selecting an asset deselects the scene's instances, as in Unity (one undo step).
-    if (!path.empty() && m_scene && !m_scene->Selection().empty())
-        Execute(std::make_unique<SelectCommand>(std::vector<std::string>()));
-    m_inspectedAssetScene = m_scene.get();
-    m_inspectedAssetSelection = m_scene ? m_scene->SelectionVersion() : 0;
-}
-
-void Editor::DrawLicenseSection(const std::string& assetPath)
-{
-    // Read again when the asset changes; a file's every few seconds (a sidecar edited by hand shows up).
-    // A folder's only when selected or after an edit: it reads every sidecar under it.
-    LicenseLookup& l = m_licenseLookup;
-    if (l.path != assetPath || (!l.isFolder && ImGui::GetTime() - l.at > 3.0))
+    void Editor::InspectAsset(const std::string& path)
     {
-        l = LicenseLookup();
-        l.path = assetPath;
-        l.at = ImGui::GetTime();
-        const auto& assets = m_viewer.AssetsFolder();
-        const auto& full = assets / FromUtf8(assetPath);
-        std::error_code ec;
-        l.isFolder = std::filesystem::is_directory(full, ec);
-        if (l.isFolder)
+        m_inspectedAssetPath = path;
+        const AssetDatabase* assets = m_viewer.Assets();
+        const AssetRecord* record = assets && !path.empty() ? assets->FindByPath(path) : nullptr;
+        m_inspectedAssetGuid = record ? record->guid : Guid();
+        m_selectedAssetField.clear();
+        // Selecting an asset deselects the scene's instances, as in Unity (one undo step).
+        if (!path.empty() && m_scene && !m_scene->Selection().empty())
+            Execute(std::make_unique<SelectCommand>(std::vector<std::string>()));
+        m_inspectedAssetScene = m_scene.get();
+        m_inspectedAssetSelection = m_scene ? m_scene->SelectionVersion() : 0;
+    }
+
+    void Editor::DrawLicenseSection(const std::string& assetPath)
+    {
+        // Read again when the asset changes; a file's every few seconds (a sidecar edited by hand shows up).
+        // A folder's only when selected or after an edit: it reads every sidecar under it.
+        LicenseLookup& l = m_licenseLookup;
+        if (l.path != assetPath || (!l.isFolder && ImGui::GetTime() - l.at > 3.0))
         {
-            l.folderSources = ReadFolderSources(assets, full);
-            l.found = l.folderSources.shared && l.folderSources.recorded == l.folderSources.files;
-            if (l.found)
-                l.source = *l.folderSources.shared;
-        }
-        else
-            l.found = FindAssetSource(assets, full, l.source);
-        // A license file: in its folder or the nearest one above (a pack keeps it at its top). "From"
-        // links to that folder (the pack), else the file's own.
-        std::filesystem::path at = l.isFolder ? full : full.parent_path();
-        l.from = ToUtf8(std::filesystem::relative(at, assets, ec));
-        for (; l.found && !at.empty() && at.lexically_normal() != assets.lexically_normal() && at.has_parent_path(); at = at.parent_path())
-        {
-            for (const auto& item : std::filesystem::directory_iterator(at, ec))
-                if (item.is_regular_file(ec) && ImportFileKindOf(ToUtf8(item.path().filename())) == ImportFileKind::License)
-                    l.licenseFile = item.path();
-            if (!l.licenseFile.empty())
+            l = LicenseLookup();
+            l.path = assetPath;
+            l.at = ImGui::GetTime();
+            const std::filesystem::path assets = m_viewer.AssetsFolder();
+            const std::filesystem::path full = assets / FromUtf8(assetPath);
+            std::error_code ec;
+            l.isFolder = std::filesystem::is_directory(full, ec);
+            if (l.isFolder)
             {
-                l.from = ToUtf8(std::filesystem::relative(at, assets, ec));
-                break;
+                l.folderSources = ReadFolderSources(assets, full);
+                l.found = l.folderSources.shared && l.folderSources.recorded == l.folderSources.files;
+                if (l.found)
+                    l.source = *l.folderSources.shared;
             }
+            else
+                l.found = FindAssetSource(assets, full, l.source);
+            // A license file: in its folder or the nearest one above (a pack keeps it at its top). "From"
+            // links to that folder (the pack), else the file's own.
+            std::filesystem::path at = l.isFolder ? full : full.parent_path();
+            l.from = ToUtf8(std::filesystem::relative(at, assets, ec));
+            for (; l.found && !at.empty() && at.lexically_normal() != assets.lexically_normal() && at.has_parent_path(); at = at.parent_path())
+            {
+                for (const auto& item : std::filesystem::directory_iterator(at, ec))
+                    if (item.is_regular_file(ec) && ImportFileKindOf(ToUtf8(item.path().filename())) == ImportFileKind::License)
+                        l.licenseFile = item.path();
+                if (!l.licenseFile.empty())
+                {
+                    l.from = ToUtf8(std::filesystem::relative(at, assets, ec));
+                    break;
+                }
+            }
+            if (l.from == ".")
+                l.from.clear();
         }
-        if (l.from == ".")
-            l.from.clear();
-    }
 
-    ImGui::Spacing();
-    ImGui::BeginDisabled();
-    ImGui::SeparatorText("License");
-    ImGui::EndDisabled();
-    ImGui::PushTextWrapPos(0.f);
-    // An add-on's, with nothing of its own recorded: what its Addon.json says, as a game's credits have it.
-    if (const Addon* addon = l.found ? nullptr : AddonOf(Addons(), l.isFolder ? assetPath + "/" : assetPath);
-        addon && l.folderSources.recorded == 0)
-    {
-        ImGui::TextUnformatted(("From the add-on " + addon->info.name + (addon->info.author.empty() ? "" : ", by " + addon->info.author)
-            + (addon->info.license.empty() ? "" : " (" + addon->info.license + ")") + ".").c_str());
-        ImGui::PopTextWrapPos();
-        return;
-    }
-    if (l.isFolder && !l.found)
-    {
-        // A folder of files with no source, or with different ones: say so, and offer one for all.
-        const FolderSources& f = l.folderSources;
-        if (f.files == 0)
-            ImGui::TextDisabled("No files in it.");
-        else if (f.recorded == 0)
-            ImGui::TextDisabled("None of its %zu files has a source recorded.", f.files);
-        else
-            ImGui::TextDisabled("%zu of its %zu files have a source recorded%s%s.", f.recorded, f.files,
-                f.kinds > 1 ? ", " : "", f.kinds > 1 ? (std::to_string(f.kinds) + " different ones").c_str() : "");
-        ImGui::PopTextWrapPos();
-        if (f.files > 0)
+        ImGui::Spacing();
+        ImGui::BeginDisabled();
+        ImGui::SeparatorText("License");
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(0.f);
+        // An add-on's, with nothing of its own recorded: what its Addon.json says, as a game's credits have it.
+        if (const Addon* addon = l.found ? nullptr : AddonOf(Addons(), l.isFolder ? assetPath + "/" : assetPath);
+            addon && l.folderSources.recorded == 0)
         {
+            ImGui::TextUnformatted(("From the add-on " + addon->info.name + (addon->info.author.empty() ? "" : ", by " + addon->info.author)
+                + (addon->info.license.empty() ? "" : " (" + addon->info.license + ")") + ".").c_str());
+            ImGui::PopTextWrapPos();
+            return;
+        }
+        if (l.isFolder && !l.found)
+        {
+            // A folder of files with no source, or with different ones: say so, and offer one for all.
+            const FolderSources& f = l.folderSources;
+            if (f.files == 0)
+                ImGui::TextDisabled("No files in it.");
+            else if (f.recorded == 0)
+                ImGui::TextDisabled("None of its %zu files has a source recorded.", f.files);
+            else
+                ImGui::TextDisabled("%zu of its %zu files have a source recorded%s%s.", f.recorded, f.files,
+                    f.kinds > 1 ? ", " : "", f.kinds > 1 ? (std::to_string(f.kinds) + " different ones").c_str() : "");
+            ImGui::PopTextWrapPos();
+            if (f.files > 0)
+            {
+                if (ImGui::SmallButton("Record Source..."))
+                    OpenEditSource(assetPath, true, f.shared ? *f.shared : AssetSource());
+                ImGui::SetItemTooltip("Where the files in Assets/%s came from: written into each file's sidecar (asks first if "
+                                      "some have one already).", assetPath.c_str());
+            }
+            return;
+        }
+        if (!l.found)
+        {
+            ImGui::TextDisabled("No source recorded (where it came from, its license: the Import Assistant records one).");
+            ImGui::PopTextWrapPos();
             if (ImGui::SmallButton("Record Source..."))
-                OpenEditSource(assetPath, true, f.shared ? *f.shared : AssetSource());
-            ImGui::SetItemTooltip("Where the files in Assets/%s came from: written into each file's sidecar (asks first if "
-                                  "some have one already).", assetPath.c_str());
+                OpenEditSource(assetPath, false, AssetSource());
+            ImGui::SetItemTooltip("Where this file came from, saved in its sidecar. To record one for a whole folder, select "
+                                  "the folder.");
+            return;
         }
-        return;
-    }
-    if (!l.found)
-    {
-        ImGui::TextDisabled("No source recorded (where it came from, its license: the Import Assistant records one).");
-        ImGui::PopTextWrapPos();
-        if (ImGui::SmallButton("Record Source..."))
-            OpenEditSource(assetPath, false, AssetSource());
-        ImGui::SetItemTooltip("Where this file came from, saved in its sidecar. To record one for a whole folder, select "
-                              "the folder.");
-        return;
-    }
-    const AssetSource& s = l.source;
-    if (l.isFolder)
-        ImGui::TextDisabled("All %zu files in it share one source:", l.folderSources.files);
-    ImGui::TextDisabled("%s%s%s", s.license.empty() ? "License not recorded" : s.license.c_str(), s.author.empty() ? "" : ", by ",
-        s.author.c_str());
-    if (!s.assetName.empty())
-    {
-        // A link to its pack's folder, shown in the Explorer (2026-11-20).
-        ImGui::TextDisabled("From");
-        ImGui::SameLine();
-        if (!l.isFolder || l.from != assetPath)
+        const AssetSource& s = l.source;
+        if (l.isFolder)
+            ImGui::TextDisabled("All %zu files in it share one source:", l.folderSources.files);
+        ImGui::TextDisabled("%s%s%s", s.license.empty() ? "License not recorded" : s.license.c_str(), s.author.empty() ? "" : ", by ",
+            s.author.c_str());
+        if (!s.assetName.empty())
         {
-            if (ImGui::TextLink(s.assetName.c_str()))
+            // A link to its pack's folder, shown in the Explorer (2026-11-20).
+            ImGui::TextDisabled("From");
+            ImGui::SameLine();
+            if (!l.isFolder || l.from != assetPath)
             {
-                SelectAsset(l.from);
-                m_explorerReveal = l.from;
+                if (ImGui::TextLink(s.assetName.c_str()))
+                {
+                    SelectAsset(l.from);
+                    m_explorerReveal = l.from;
+                }
+                ImGui::SetItemTooltip("Show Assets/%s in the Explorer", l.from.c_str());
             }
-            ImGui::SetItemTooltip("Show Assets/%s in the Explorer", l.from.c_str());
+            else
+                ImGui::TextDisabled("%s", s.assetName.c_str());
         }
-        else
-            ImGui::TextDisabled("%s", s.assetName.c_str());
-    }
-    if (s.attribution)
-        ImGui::TextDisabled("Attribution required%s%s", s.attributionText.empty() ? "" : ": ", s.attributionText.c_str());
-    if (s.generativeAi == GenerativeAi::Yes)
-        ImGui::TextDisabled("Made with generative AI%s%s", s.generativeAiTool.empty() ? "" : ": ", s.generativeAiTool.c_str());
-    else if (s.generativeAi == GenerativeAi::Unknown)
-        ImGui::TextDisabled("Made with generative AI: unknown");
-    ImGui::PopTextWrapPos();
-    if (!l.licenseFile.empty())
-    {
-        const std::string label = "Open " + ToUtf8(l.licenseFile.filename());
-        if (ImGui::TextLink(label.c_str()))
+        if (s.attribution)
+            ImGui::TextDisabled("Attribution required%s%s", s.attributionText.empty() ? "" : ": ", s.attributionText.c_str());
+        if (s.generativeAi == GenerativeAi::Yes)
+            ImGui::TextDisabled("Made with generative AI%s%s", s.generativeAiTool.empty() ? "" : ": ", s.generativeAiTool.c_str());
+        else if (s.generativeAi == GenerativeAi::Unknown)
+            ImGui::TextDisabled("Made with generative AI: unknown");
+        ImGui::PopTextWrapPos();
+        if (!l.licenseFile.empty())
         {
-            std::string error;
-            if (!OpenWithDefaultProgram(l.licenseFile, error))
-                log::warning("Couldn't open %s: %s", ToUtf8(l.licenseFile).c_str(), error.c_str());
+            const std::string label = "Open " + ToUtf8(l.licenseFile.filename());
+            if (ImGui::TextLink(label.c_str()))
+            {
+                std::string error;
+                if (!OpenWithDefaultProgram(l.licenseFile, error))
+                    log::warning("Couldn't open %s: %s", ToUtf8(l.licenseFile).c_str(), error.c_str());
+            }
+            ImGui::SetItemTooltip("%s", ToUtf8(l.licenseFile).c_str());
         }
-        ImGui::SetItemTooltip("%s", ToUtf8(l.licenseFile).c_str());
+        if (!s.link.empty())
+            ImGui::TextLinkOpenURL("Source page", s.link.c_str());
+        // Changed after the import (a wrong license, the generative AI answer learnt later).
+        if (ImGui::SmallButton("Edit Source..."))
+            OpenEditSource(assetPath, l.isFolder, s);
+        if (l.isFolder)
+            ImGui::SetItemTooltip("Change where the %zu files in Assets/%s came from (each file's sidecar).", l.folderSources.files,
+                assetPath.c_str());
+        else
+            ImGui::SetItemTooltip("Change where this file came from (its sidecar). To change a whole pack's, select its folder.");
     }
-    if (!s.link.empty())
-        ImGui::TextLinkOpenURL("Source page", s.link.c_str());
-    // Changed after the import (a wrong license, the generative AI answer learnt later).
-    if (ImGui::SmallButton("Edit Source..."))
-        OpenEditSource(assetPath, l.isFolder, s);
-    if (l.isFolder)
-        ImGui::SetItemTooltip("Change where the %zu files in Assets/%s came from (each file's sidecar).", l.folderSources.files,
-            assetPath.c_str());
-    else
-        ImGui::SetItemTooltip("Change where this file came from (its sidecar). To change a whole pack's, select its folder.");
-}
 
     void Editor::OpenEditSource(const std::string& target, bool folder, const AssetSource& start)
     {
@@ -251,252 +251,228 @@ void Editor::DrawLicenseSection(const std::string& assetPath)
         m_editSourceOpen = true;
     }
 
-void Editor::DrawEditSourcePrompt()
-{
-    static const char* kTitle = "Edit Source";
-    if (std::exchange(m_editSourceOpen, false))
-        ImGui::OpenPopup(kTitle);
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(520.f * m_scale, 0.f), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoSavedSettings))
-        return;
-    widgets::ModalBackdrop();
-    ImGui::PushTextWrapPos(0.f);
-    const size_t files = m_editSourceFiles.size();
-    if (m_editSourceFolder)
+    void Editor::DrawEditSourcePrompt()
     {
-        // Says how many first (2026-11-20: a folder can hold files from different places).
-        ImGui::Text(m_editSourceJustAdded ? "Where the %zu %s just added to Assets/%s came from." : "Where the %zu %s in Assets/%s came from.",
-            files, files == 1 ? "file" : "files", m_editSourceTarget.c_str());
-        if (m_editSourceOther > 0)
+        static const char* kTitle = "Edit Source";
+        if (std::exchange(m_editSourceOpen, false))
+            ImGui::OpenPopup(kTitle);
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(520.f * m_scale, 0.f), ImGuiCond_Appearing);
+        if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoSavedSettings))
+            return;
+        widgets::ModalBackdrop();
+        ImGui::PushTextWrapPos(0.f);
+        const size_t files = m_editSourceFiles.size();
+        if (m_editSourceFolder)
         {
-            ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.23f, 1.f), "%zu of them %s a different source, which this replaces.",
-                m_editSourceOther, m_editSourceOther == 1 ? "has" : "have");
-            if (m_editSourceMissing > 0)
+            // Says how many first (2026-11-20: a folder can hold files from different places).
+            ImGui::Text(m_editSourceJustAdded ? "Where the %zu %s just added to Assets/%s came from." : "Where the %zu %s in Assets/%s came from.",
+                files, files == 1 ? "file" : "files", m_editSourceTarget.c_str());
+            if (m_editSourceOther > 0)
             {
-                bool only = m_editSourceOnlyMissing;
-                const std::string label = "Only the " + std::to_string(m_editSourceMissing) + " with none";
-                if (ImGui::Checkbox(label.c_str(), &only))
-                    m_editSourceOnlyMissing = only;
-                ImGui::SetItemTooltip("Keep the sources already recorded; write this one only into the files with none.");
+                ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.23f, 1.f), "%zu of them %s a different source, which this replaces.",
+                    m_editSourceOther, m_editSourceOther == 1 ? "has" : "have");
+                if (m_editSourceMissing > 0)
+                {
+                    bool only = m_editSourceOnlyMissing;
+                    const std::string label = "Only the " + std::to_string(m_editSourceMissing) + " with none";
+                    if (ImGui::Checkbox(label.c_str(), &only))
+                        m_editSourceOnlyMissing = only;
+                    ImGui::SetItemTooltip("Keep the sources already recorded; write this one only into the files with none.");
+                }
             }
         }
-    }
-    else
-        ImGui::Text("Where %s came from.", ToUtf8(FromUtf8(m_editSourceTarget).filename()).c_str());
-    ImGui::TextDisabled("Saved in each file's sidecar, so it goes wherever the file goes.");
-    ImGui::PopTextWrapPos();
-    ImGui::Spacing();
-    DrawSourceFields(m_editSource, false);
-    ImGui::Spacing();
-    ImGui::Separator();
-    const float width = 150.f * m_scale;
-    if (widgets::AccentButton("Save", ImVec2(width, 0.f)))
-    {
-        std::vector<std::filesystem::path> targets;
-        for (const std::filesystem::path& file : m_editSourceFiles)
+        else
+            ImGui::Text("Where %s came from.", ToUtf8(FromUtf8(m_editSourceTarget).filename()).c_str());
+        ImGui::TextDisabled("Saved in each file's sidecar, so it goes wherever the file goes.");
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        DrawSourceFields(m_editSource, false);
+        ImGui::Spacing();
+        ImGui::Separator();
+        const float width = 150.f * m_scale;
+        if (widgets::AccentButton("Save", ImVec2(width, 0.f)))
         {
-            AssetSource own;
-            if (m_editSourceOnlyMissing && ReadMetaSource(MetaPathFor(file), own))
-                continue;
-            targets.push_back(file);
+            std::vector<std::filesystem::path> targets;
+            for (const std::filesystem::path& file : m_editSourceFiles)
+            {
+                AssetSource own;
+                if (!m_editSourceOnlyMissing || !ReadMetaSource(MetaPathFor(file), own))
+                    targets.push_back(file);
+            }
+            std::vector<std::string> paths;
+            std::error_code ec;
+            for (const std::filesystem::path& file : targets)
+                paths.push_back(ToUtf8(std::filesystem::relative(file, m_viewer.AssetsFolder(), ec)));
+            m_viewer.NoteSourcesWritten(paths, !m_editSource.Empty());
+            std::vector<std::string> problems;
+            const size_t written = WriteFilesSource(targets, m_editSource, problems);
+            log::info("Saved the source of %zu %s in Assets/%s.", written, written == 1 ? "file" : "files", m_editSourceTarget.c_str());
+            for (const std::string& problem : problems)
+                log::error("Couldn't save the source of %s", problem.c_str());
+            m_licenseLookup = LicenseLookup();   // (read again at once)
+            m_missingSourcesAt = -10.0;          // (the Explorer's dots counted again)
+            ImGui::CloseCurrentPopup();
         }
-        std::vector<std::string> paths;
-        std::error_code ec;
-        const std::filesystem::path& assetsFolder = m_viewer.AssetsFolder();
-        for (const std::filesystem::path& file : targets)
-            paths.push_back(ToUtf8(std::filesystem::relative(file, assetsFolder, ec)));
-        m_viewer.NoteSourcesWritten(paths, !m_editSource.Empty());
-        std::vector<std::string> problems;
-        const size_t written = WriteFilesSource(targets, m_editSource, problems);
-        log::info("Saved the source of %zu %s in Assets/%s.", written, written == 1 ? "file" : "files", m_editSourceTarget.c_str());
-        for (const std::string& problem : problems)
-            log::error("Couldn't save the source of %s", problem.c_str());
-        m_licenseLookup = LicenseLookup();   // (read again at once)
-        m_missingSourcesAt = -10.0;          // (the Explorer's dots counted again)
-        ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(width, 0.f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(width, 0.f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-        ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-}
 
-bool Editor::DrawOutsideAssetInspector()
-{
-    const std::string& path = m_inspectedAssetPath;
-    const bool shader = path.rfind(kEngineShaderSelection, 0) == 0;
-    if (!shader)
+    bool Editor::DrawOutsideAssetInspector()
+    {
+        const std::string& path = m_inspectedAssetPath;
+        const bool shader = path.rfind(kEngineShaderSelection, 0) == 0;
+        if (!shader)
+            return false;
+        auto title = [&](const std::string& name) {
+            if (ImFont* bold = m_boldFont ? m_boldFont->GetScaledFont() : nullptr)
+                ImGui::PushFont(bold, bold->LegacySize * 1.15f);
+            else
+                ImGui::PushFont(nullptr, 0.f);
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::PopFont();
+        };
+        if (shader)
+        {
+            const std::string include = path.substr(std::string(kEngineShaderSelection).size());
+            const SurfaceShader* found = nullptr;
+            for (const SurfaceShader& s : m_viewer.EngineShaders().Shaders())
+                if (s.include == include)
+                    found = &s;
+            if (!found)
+                return false;
+            title(found->header.name);
+            ImGui::TextDisabled("The engine's own shader: read-only. Copy to Assets to make your own version.");
+            const std::filesystem::path file = m_viewer.ShaderFile(*found);
+            ImGui::TextDisabled("%s", ToUtf8(file.filename()).c_str());
+            if (ImGui::Button("Open (read-only)"))
+            {
+                std::string error;
+                if (!OpenInTextEditor(file, error))
+                    log::warning("Couldn't open %s: %s", ToUtf8(file).c_str(), error.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Copy to Assets"))
+            {
+                const std::string copy = m_viewer.CreateShader("Shaders", *found, found->header.name + " Copy");
+                if (!copy.empty())
+                {
+                    m_touchedAssets.push_back(copy);
+                    m_explorerReveal = copy;
+                    SelectAsset(copy);
+                    InspectAsset(copy);
+                    return true;
+                }
+            }
+            ImGui::Spacing();
+            ImGui::SeparatorText("Properties");
+            for (const ShaderProperty& property : found->header.properties)
+            {
+                ImGui::BulletText("%s", property.label.c_str());
+                if (!property.tooltip.empty())
+                    ImGui::SetItemTooltip("%s", property.tooltip.c_str());
+            }
+            return true;
+        }
         return false;
-    auto title = [&](const std::string& name) {
+    }
+
+    bool Editor::DrawAssetInspector()
+    {
+        if (m_inspectedAssetPath.empty())
+            return false;
+        // Selecting in the scene (or opening another scene, or prefab mode) brings the Inspector back.
+        // A selection that changed but stayed empty (a reload) doesn't.
+        if (m_scene && m_scene.get() == m_inspectedAssetScene && m_scene->SelectionVersion() != m_inspectedAssetSelection
+            && m_scene->Selection().empty())
+            m_inspectedAssetSelection = m_scene->SelectionVersion();
+        if (m_scene.get() != m_inspectedAssetScene || (m_scene && m_scene->SelectionVersion() != m_inspectedAssetSelection))
+        {
+            m_inspectedAssetPath.clear();
+            m_inspectedAssetGuid = Guid();
+            return false;
+        }
+        if (DrawOutsideAssetInspector())
+            return true;
+        const AssetDatabase* assets = m_viewer.Assets();
+        const AssetRecord* record = assets && !m_inspectedAssetGuid.IsNull() ? assets->Find(m_inspectedAssetGuid) : nullptr;
+        if (!m_inspectedAssetGuid.IsNull() && !record)
+        {
+            m_inspectedAssetPath.clear();   // deleted
+            m_inspectedAssetGuid = Guid();
+            return false;
+        }
+        if (record)
+            m_inspectedAssetPath = record->path;   // follows a rename or move
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_selectedAssetField.clear();
+
+        // The header: the asset's name (bold), what it is and where.
+        const bool folder = !record;
         if (ImFont* bold = m_boldFont ? m_boldFont->GetScaledFont() : nullptr)
             ImGui::PushFont(bold, bold->LegacySize * 1.15f);
         else
             ImGui::PushFont(nullptr, 0.f);
-        ImGui::TextUnformatted(name.c_str());
+        // Its kind's icon (as the Explorer's), at the name's height.
+        {
+            const Icon icon = folder ? Icon::Folder
+                                     : IconFor(record->type, record->path, record->type == AssetType::Mesh && MeshIsAnimated(*record));
+            const float size = ImGui::GetFontSize();
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            DrawIcon(ImGui::GetWindowDrawList(), ImVec2(std::floor(at.x), std::floor(at.y)), size, icon, IconColour(icon));
+            ImGui::SetCursorScreenPos(ImVec2(at.x + (icon == Icon::None ? 0.f : size + ImGui::GetStyle().ItemInnerSpacing.x + 2.f), at.y));
+        }
+        ImGui::TextUnformatted(folder ? ToUtf8(FromUtf8(m_inspectedAssetPath).filename()).c_str() : NameOf(m_inspectedAssetPath).c_str());
         ImGui::PopFont();
-    };
-    if (shader)
-    {
-        const std::string include = path.substr(std::string(kEngineShaderSelection).size());
-        const SurfaceShader* found = nullptr;
-        for (const SurfaceShader& s : m_viewer.EngineShaders().Shaders())
-            if (s.include == include)
-                found = &s;
-        if (!found)
-            return false;
-        title(found->header.name);
-        ImGui::TextDisabled("The engine's own shader: read-only. Copy to Assets to make your own version.");
-        const std::filesystem::path file = m_viewer.ShaderFile(*found);
-        ImGui::TextDisabled("%s", ToUtf8(file.filename()).c_str());
-        if (ImGui::Button("Open (read-only)"))
-        {
-            std::string error;
-            if (!OpenInTextEditor(file, error))
-                log::warning("Couldn't open %s: %s", ToUtf8(file).c_str(), error.c_str());
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Copy to Assets"))
-        {
-            const std::string copy = m_viewer.CreateShader("Shaders", *found, found->header.name + " Copy");
-            if (!copy.empty())
-            {
-                m_touchedAssets.push_back(copy);
-                m_explorerReveal = copy;
-                SelectAsset(copy);
-                InspectAsset(copy);
-                return true;
-            }
-        }
+        ImGui::TextDisabled("%s   Assets/%s", folder ? "Folder" : AssetTypeName(record->type), m_inspectedAssetPath.c_str());
+        if (m_explorerSelection.size() > 1 && IsAssetSelected(m_inspectedAssetPath))
+            ImGui::TextDisabled("%zu assets selected: this shows the one clicked last.", m_explorerSelection.size());
+        ImGui::Separator();
         ImGui::Spacing();
-        ImGui::SeparatorText("Properties");
-        for (const ShaderProperty& property : found->header.properties)
+
+        if (folder)
         {
-            const char* label = property.label.c_str();
-            ImGui::BulletText("%s", label);
-            if (!property.tooltip.empty())
-            {
-                const char* tooltip = property.tooltip.c_str();
-                ImGui::SetItemTooltip("%s", tooltip);
-            }
+            DrawAddonNote(m_inspectedAssetPath);
+            ImGui::TextDisabled("A folder. Its files are in the Explorer.");
+        }
+        else if (record->type == AssetType::Material)
+            DrawMaterialInspector(*record);
+        else if (record->type == AssetType::Mesh)
+            DrawMeshInspector(*record);
+        else if (record->type == AssetType::Texture)
+            DrawTextureInspector(*record);
+        else if (record->type == AssetType::Prefab)
+            DrawPrefabInspector(*record);
+        else if (record->type == AssetType::Scene)
+            ImGui::TextDisabled("A scene. Double-click it in the Explorer to open it.");
+        else if (record->type == AssetType::Shader)
+            DrawShaderInspector(*record);
+        else if (record->type == AssetType::Lookup)
+            ImGui::TextWrapped("A colour lookup table (.cube), made in an image editor or grading program. Set it as a Colour "
+                               "Lookup component's Lookup (on the Settings prefab) to grade the picture with it.");
+        else if (record->type == AssetType::Theme)
+            DrawThemeInspector(*record);
+        else if (record->type == AssetType::Code)
+            DrawCodeInspector(*record);
+        else if (record->type == AssetType::Sound)
+            DrawSoundInspector(*record);
+        else if (record->type == AssetType::Font)
+            ImGui::TextWrapped("A font. Set it as a Text component's Font to write in it; its letters are drawn sharp at any size, "
+                               "made the first time each one shows.");
+        else
+            ImGui::TextDisabled("Nothing to show for this kind of file. Double-click opens it in its own program.");
+
+        // A held field (a drag, the colour picker) is one undo step; it ends when nothing is held.
+        if (m_assetGestureOpen && !ImGui::IsAnyItemActive())
+        {
+            m_history.EndGesture();
+            m_assetGestureOpen = false;
         }
         return true;
     }
-    return false;
-}
-
-bool Editor::DrawAssetInspector()
-{
-    if (m_inspectedAssetPath.empty())
-        return false;
-    // Selecting in the scene (or opening another scene, or prefab mode) brings the Inspector back.
-    // A selection that changed but stayed empty (a reload) doesn't.
-    if (m_scene && m_scene.get() == m_inspectedAssetScene && m_scene->SelectionVersion() != m_inspectedAssetSelection
-        && m_scene->Selection().empty())
-        m_inspectedAssetSelection = m_scene->SelectionVersion();
-    if (m_scene.get() != m_inspectedAssetScene || (m_scene && m_scene->SelectionVersion() != m_inspectedAssetSelection))
-    {
-        m_inspectedAssetPath.clear();
-        m_inspectedAssetGuid = Guid();
-        return false;
-    }
-    if (DrawOutsideAssetInspector())
-        return true;
-    const AssetDatabase* assets = m_viewer.Assets();
-    const AssetRecord* record = assets && !m_inspectedAssetGuid.IsNull() ? assets->Find(m_inspectedAssetGuid) : nullptr;
-    if (!m_inspectedAssetGuid.IsNull() && !record)
-    {
-        m_inspectedAssetPath.clear();   // deleted
-        m_inspectedAssetGuid = Guid();
-        return false;
-    }
-    if (record)
-        m_inspectedAssetPath = record->path;   // follows a rename or move
-    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-        m_selectedAssetField.clear();
-
-    // The header: the asset's name (bold), what it is and where.
-    const bool folder = !record;
-    if (ImFont* bold = m_boldFont ? m_boldFont->GetScaledFont() : nullptr)
-        ImGui::PushFont(bold, bold->LegacySize * 1.15f);
-    else
-        ImGui::PushFont(nullptr, 0.f);
-    // Its kind's icon (as the Explorer's), at the name's height.
-    {
-        const Icon icon = folder ? Icon::Folder
-                                 : IconFor(record->type, record->path, record->type == AssetType::Mesh && MeshIsAnimated(*record));
-        const float size = ImGui::GetFontSize();
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        DrawIcon(ImGui::GetWindowDrawList(), ImVec2(std::floor(at.x), std::floor(at.y)), size, icon, IconColour(icon));
-        ImGui::SetCursorScreenPos(ImVec2(at.x + (icon == Icon::None ? 0.f : size + ImGui::GetStyle().ItemInnerSpacing.x + 2.f), at.y));
-    }
-    ImGui::TextUnformatted(folder ? ToUtf8(FromUtf8(m_inspectedAssetPath).filename()).c_str() : NameOf(m_inspectedAssetPath).c_str());
-    ImGui::PopFont();
-    ImGui::TextDisabled("%s   Assets/%s", folder ? "Folder" : AssetTypeName(record->type), m_inspectedAssetPath.c_str());
-    if (m_explorerSelection.size() > 1 && IsAssetSelected(m_inspectedAssetPath))
-        ImGui::TextDisabled("%zu assets selected: this shows the one clicked last.", m_explorerSelection.size());
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (folder)
-    {
-        DrawAddonNote(m_inspectedAssetPath);
-        ImGui::TextDisabled("A folder. Its files are in the Explorer.");
-    }
-    else
-    {
-        switch (record->type)
-        {
-            case AssetType::Material:
-                DrawMaterialInspector(*record);
-                break;
-            case AssetType::Mesh:
-                DrawMeshInspector(*record);
-                break;
-            case AssetType::Texture:
-                DrawTextureInspector(*record);
-                break;
-            case AssetType::Prefab:
-                DrawPrefabInspector(*record);
-                break;
-            case AssetType::Scene:
-                ImGui::TextDisabled("A scene. Double-click it in the Explorer to open it.");
-                break;
-            case AssetType::Shader:
-                DrawShaderInspector(*record);
-                break;
-            case AssetType::Lookup:
-                ImGui::TextWrapped("A colour lookup table (.cube), made in an image editor or grading program. Set it as a Colour "
-                                   "Lookup component's Lookup (on the Settings prefab) to grade the picture with it.");
-                break;
-            case AssetType::Theme:
-                DrawThemeInspector(*record);
-                break;
-            case AssetType::Code:
-                DrawCodeInspector(*record);
-                break;
-            case AssetType::Sound:
-                DrawSoundInspector(*record);
-                break;
-            case AssetType::Font:
-                ImGui::TextWrapped("A font. Set it as a Text component's Font to write in it; its letters are drawn sharp at any size, "
-                                   "made the first time each one shows.");
-                break;
-            default:
-                ImGui::TextDisabled("Nothing to show for this kind of file. Double-click opens it in its own program.");
-                break;
-        }
-    }
-
-    // A held field (a drag, the colour picker) is one undo step; it ends when nothing is held.
-    if (m_assetGestureOpen && !ImGui::IsAnyItemActive())
-    {
-        m_history.EndGesture();
-        m_assetGestureOpen = false;
-    }
-    return true;
-}
 
     // ---- Sounds ----------------------------------------------------------------------------------
 
@@ -732,113 +708,113 @@ bool Editor::DrawAssetInspector()
         return chosen;
     }
 
-bool Editor::AssetSlotField(const char* label, const char* tooltip, AssetType type, const Guid& current, const char* none, Guid& chosen)
-{
-    bool changed = false;
-    ImGui::PushID(label);
-    widgets::PropertyLabel(label);
-    const bool labelHovered = ImGui::IsItemHovered();
-    const std::string& path = current.IsNull() ? std::string() : m_viewer.AssetPath(current);
-    const std::string& text = current.IsNull() ? std::string("None") : path.empty() ? "Missing (" + current.ToString().substr(0, 8) + ")" : NameOf(path);
-    const widgets::AssetFieldClick click = widgets::AssetField("value", text.c_str());
-    const bool fieldHovered = ImGui::IsItemHovered();
+    bool Editor::AssetSlotField(const char* label, const char* tooltip, AssetType type, const Guid& current, const char* none, Guid& chosen)
+    {
+        bool changed = false;
+        ImGui::PushID(label);
+        widgets::PropertyLabel(label);
+        const bool labelHovered = ImGui::IsItemHovered();
+        const std::string path = current.IsNull() ? std::string() : m_viewer.AssetPath(current);
+        const std::string text = current.IsNull() ? std::string("None") : path.empty() ? "Missing (" + current.ToString().substr(0, 8) + ")" : NameOf(path);
+        const widgets::AssetFieldClick click = widgets::AssetField("value", text.c_str());
+        const bool fieldHovered = ImGui::IsItemHovered();
 
-    // Clicked: pinged in the Explorer and selected (outlined); Delete or Backspace sets None.
-    const std::string key = "asset|" + m_inspectedAssetGuid.ToString() + "|" + label;
-    if (click == widgets::AssetFieldClick::Field)
-    {
-        m_selectedAssetField = key;
-        if (!path.empty())
-            RevealAsset(path);
-    }
-    if (m_selectedAssetField == key && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-    {
-        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kEditorAccent, ImGui::GetStyle().FrameRounding, 0,
-            1.5f * m_scale);
-        if (!ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false))
-            && !current.IsNull())
+        // Clicked: pinged in the Explorer and selected (outlined); Delete or Backspace sets None.
+        const std::string key = "asset|" + m_inspectedAssetGuid.ToString() + "|" + label;
+        if (click == widgets::AssetFieldClick::Field)
         {
-            chosen = Guid();
-            changed = true;
+            m_selectedAssetField = key;
+            if (!path.empty())
+                RevealAsset(path);
         }
-    }
-    if (fieldHovered || labelHovered)
-    {
-        ImGui::BeginTooltip();
-        ImGui::TextUnformatted(path.empty() ? text.c_str() : path.c_str());
-        if (tooltip)
-            ImGui::TextDisabled("%s", tooltip);
-        ImGui::EndTooltip();
-    }
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
+        if (m_selectedAssetField == key && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
         {
-            const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
-            const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
-            if (record && record->type == type)
+            ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kEditorAccent, ImGui::GetStyle().FrameRounding, 0,
+                1.5f * m_scale);
+            if (!ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false))
+                && !current.IsNull())
             {
-                chosen = record->guid;
-                changed = record->guid != current;
+                chosen = Guid();
+                changed = true;
             }
-            else
-                log::warning("%s can't go in %s: it takes a %s.", dropped.c_str(), label, AssetTypeName(type));
         }
-        ImGui::EndDragDropTarget();
+        if (fieldHovered || labelHovered)
+        {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(path.empty() ? text.c_str() : path.c_str());
+            if (tooltip)
+                ImGui::TextDisabled("%s", tooltip);
+            ImGui::EndTooltip();
+        }
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetPayload))
+            {
+                const std::string dropped(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+                const AssetRecord* record = m_viewer.Assets() ? m_viewer.Assets()->FindByPath(dropped) : nullptr;
+                if (record && record->type == type)
+                {
+                    chosen = record->guid;
+                    changed = record->guid != current;
+                }
+                else
+                    log::warning("%s can't go in %s: it takes a %s.", dropped.c_str(), label, AssetTypeName(type));
+            }
+            ImGui::EndDragDropTarget();
+        }
+        if (click == widgets::AssetFieldClick::Picker)
+        {
+            m_pickerFilter[0] = 0;
+            ImGui::OpenPopup("picker");
+        }
+        if (const std::optional<Guid> picked = AssetPicker("picker", type, current, none))
+        {
+            chosen = *picked;
+            changed = *picked != current;
+        }
+        ImGui::PopID();
+        return changed;
     }
-    if (click == widgets::AssetFieldClick::Picker)
-    {
-        m_pickerFilter[0] = 0;
-        ImGui::OpenPopup("picker");
-    }
-    if (const std::optional<Guid> picked = AssetPicker("picker", type, current, none))
-    {
-        chosen = *picked;
-        changed = *picked != current;
-    }
-    ImGui::PopID();
-    return changed;
-}
 
     // ---- Materials ------------------------------------------------------------------------------
 
-void Editor::SetMaterial(const MaterialAsset& next, const char* what)
-{
-    if (!m_assetGestureOpen)
+    void Editor::SetMaterial(const MaterialAsset& next, const char* what)
     {
-        ++m_gesture;
-        m_assetGestureOpen = true;
+        if (!m_assetGestureOpen)
+        {
+            ++m_gesture;
+            m_assetGestureOpen = true;
+        }
+        const std::string name = NameOf(m_viewer.AssetPath(m_materialGuid));
+        Execute(std::make_unique<SetMaterialCommand>(m_materialGuid, name, m_material, next, what, m_gesture,
+            [this](const Guid& guid, const MaterialAsset& data) {
+                if (!m_viewer.WriteMaterial(guid, data))
+                    return false;
+                if (guid == m_materialGuid)
+                    m_material = data;   // undo and redo show at once, before the file is read again
+                return true;
+            }));
+        m_material = next;
     }
-    const std::string name = NameOf(m_viewer.AssetPath(m_materialGuid));
-    Execute(std::make_unique<SetMaterialCommand>(m_materialGuid, name, m_material, next, what, m_gesture,
-        [this](const Guid& guid, const MaterialAsset& data) {
-            if (!m_viewer.WriteMaterial(guid, data))
-                return false;
-            if (guid == m_materialGuid)
-                m_material = data;   // undo and redo show at once, before the file is read again
-            return true;
-        }));
-    m_material = next;
-}
 
-void Editor::SetTheme(const ThemeData& next, const std::string& what)
-{
-    if (!m_assetGestureOpen)
+    void Editor::SetTheme(const ThemeData& next, const std::string& what)
     {
-        ++m_gesture;
-        m_assetGestureOpen = true;
+        if (!m_assetGestureOpen)
+        {
+            ++m_gesture;
+            m_assetGestureOpen = true;
+        }
+        const std::string name = NameOf(m_viewer.AssetPath(m_themeGuid));
+        Execute(std::make_unique<SetThemeCommand>(m_themeGuid, name, m_theme, next, what, m_gesture,
+            [this](const Guid& guid, const ThemeData& data) {
+                if (!m_viewer.WriteTheme(guid, data))
+                    return false;
+                if (guid == m_themeGuid)
+                    m_theme = data;   // undo and redo show at once, before the file is read again
+                return true;
+            }));
+        m_theme = next;
     }
-    const std::string name = NameOf(m_viewer.AssetPath(m_themeGuid));
-    Execute(std::make_unique<SetThemeCommand>(m_themeGuid, name, m_theme, next, what, m_gesture,
-        [this](const Guid& guid, const ThemeData& data) {
-            if (!m_viewer.WriteTheme(guid, data))
-                return false;
-            if (guid == m_themeGuid)
-                m_theme = data;   // undo and redo show at once, before the file is read again
-            return true;
-        }));
-    m_theme = next;
-}
 
     void Editor::DrawThemeInspector(const AssetRecord& record)
     {
@@ -1422,710 +1398,659 @@ void Editor::SetTheme(const ThemeData& next, const std::string& what)
 
     // ---- Meshes ---------------------------------------------------------------------------------
 
-void Editor::DrawMeshInspector(const AssetRecord& record)
-{
-    const Viewer::MeshSummary& mesh = m_viewer.SummarizeMesh(record.guid);
-    if (!mesh.ok)
+    void Editor::DrawMeshInspector(const AssetRecord& record)
     {
-        ImGui::TextWrapped("This mesh can't be read (the Console says why).");
-        return;
-    }
-    if (widgets::BeginProperties("mesh"))
-    {
-        if (mesh.triangles == 0 && !mesh.clips.empty())
-            InfoRow("Contents", "Animations only (nothing to draw)");
-        else
+        const Viewer::MeshSummary& mesh = m_viewer.SummarizeMesh(record.guid);
+        if (!mesh.ok)
         {
-            InfoRow("Vertices", "%u", mesh.vertices);
-            InfoRow("Triangles", "%u", mesh.triangles);
+            ImGui::TextWrapped("This mesh can't be read (the Console says why).");
+            return;
         }
-        if (mesh.bones > 0)
-            InfoRow("Skeleton", "%u bones%s", mesh.bones, mesh.skinned ? ", skinned" : "");
-        const float3 size = mesh.bounds.isempty() ? float3(0.f) : mesh.bounds.diagonal();
-        if (mesh.triangles > 0)   // (a file of animations only has no size)
-            InfoRow("Size", "%.2f x %.2f x %.2f m", size.x, size.y, size.z);
-        InfoRow("File", "%s", FileSize(record.state.size).c_str());
-        widgets::EndProperties();
-    }
-    if (!mesh.clips.empty() && widgets::ComponentHeader("Animations"))
-    {
-        // (Animation A1: listed with their GUIDs in the sidecar; A6b: each opens to its events.)
-        for (const Viewer::MeshSummary::Clip& clip : mesh.clips)
+        if (widgets::BeginProperties("mesh"))
         {
-            const auto listed = mesh.events.clips.find(clip.name);
-            const size_t count = listed == mesh.events.clips.end() ? 0 : listed->second.size();
-            ImGui::PushID(clip.name.c_str());
-            const bool open = ImGui::TreeNodeEx("clip", ImGuiTreeNodeFlags_SpanAvailWidth, "%s    %.2f s, %u frames%s", clip.name.c_str(),
-                clip.seconds, clip.frames, count ? ("    " + std::to_string(count) + (count == 1 ? " event" : " events")).c_str() : "");
-            if (open)
+            if (mesh.triangles == 0 && !mesh.clips.empty())
+                InfoRow("Contents", "Animations only (nothing to draw)");
+            else
             {
-                DrawClipEvents(record, clip.name, clip.guid, clip.seconds);
-                ImGui::TreePop();
+                InfoRow("Vertices", "%u", mesh.vertices);
+                InfoRow("Triangles", "%u", mesh.triangles);
             }
-            ImGui::PopID();
-        }
-    }
-    if (!mesh.skeleton.empty() && widgets::ComponentHeader("Humanoid"))
-        DrawHumanoidSection(record);
-    if (widgets::ComponentHeader("Material Slots"))
-    {
-        if (mesh.slots.empty())
-            ImGui::TextDisabled("The file has no material slots.");
-        else if (widgets::BeginProperties("slots"))
-        {
-            for (const std::string& slot : mesh.slots)
-            {
-                const auto it = mesh.assignments.slots.find(slot);
-                if (it == mesh.assignments.slots.end())
-                    continue;
-                const Guid current = it->second;
-                Guid chosen;
-                if (AssetSlotField(slot.c_str(), "This mesh's material for the slot, wherever it's used. A prefab's Materials component, "
-                                                     "or an instance's override, wins over it. None: the mesh file's own colours.",
-                            AssetType::Material, current, "None (the file's own colours)", chosen))
-                {
-                    MetaMaterials after = mesh.assignments;
-                    after.slots[slot] = chosen;
-                    Execute(std::make_unique<SetMeshMaterialsCommand>(record.guid, NameOf(record.path), mesh.assignments, after,
-                        "Assign Material to " + slot, [this](const Guid& guid, const MetaMaterials& slots) {
-                            return m_viewer.WriteMeshMaterials(guid, slots);
-                        }));
-                }
-            }
+            if (mesh.bones > 0)
+                InfoRow("Skeleton", "%u bones%s", mesh.bones, mesh.skinned ? ", skinned" : "");
+            const float3 size = mesh.bounds.isempty() ? float3(0.f) : mesh.bounds.diagonal();
+            if (mesh.triangles > 0)   // (a file of animations only has no size)
+                InfoRow("Size", "%.2f x %.2f x %.2f m", size.x, size.y, size.z);
+            InfoRow("File", "%s", FileSize(record.state.size).c_str());
             widgets::EndProperties();
         }
-    }
-    // An object of a split file: the file's settings.
-    if (!record.object.empty())
-    {
-        ImGui::PushTextWrapPos(0.f);
-        ImGui::TextDisabled("One object of %s (Split objects): its Import Settings are the file's.",
-            ToUtf8(AssetFile(std::filesystem::path(), record)).c_str());
-        ImGui::PopTextWrapPos();
-    }
-    if (record.file.empty() && record.object.empty() && mesh.triangles > 0 && widgets::ComponentHeader("Import Settings")
-        && widgets::BeginProperties("import"))
-    {
-        widgets::PropertyLabel("Pivot");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        int pivot = mesh.import.pivotBottomCentre ? 1 : 0;
-        const int before = pivot;
-        if (ImGui::BeginCombo("##pivot", pivot ? "Bottom centre" : "As authored"))
+        if (!mesh.clips.empty() && widgets::ComponentHeader("Animations"))
         {
-            if (ImGui::Selectable("As authored", pivot == 0))
-                pivot = 0;
-            if (ImGui::Selectable("Bottom centre", pivot == 1))
-                pivot = 1;
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("Where the mesh's origin is. Bottom centre: moved to the middle of its bottom, so it stands on what "
-                              "it's placed on and scales from there. Applied when the mesh is read: the file is untouched.");
-        if (pivot != before)
-        {
-            MeshImportSettings after = mesh.import;
-            after.pivotBottomCentre = pivot == 1;
-            Execute(std::make_unique<SetMeshImportCommand>(record.guid, NameOf(record.path), mesh.import, after,
-                [this](const Guid& guid, const MeshImportSettings& settings) { return m_viewer.WriteMeshImport(guid, settings); }));
-        }
-        // Split objects: offered for a file of two or more (a sheet of props), static meshes only.
-        if (mesh.objects.size() > 1 || mesh.import.splitObjects)
-        {
-            widgets::PropertyLabel("Split objects");
-            bool split = mesh.import.splitObjects;
-            ImGui::BeginDisabled(mesh.skinned);
-            if (ImGui::Checkbox("##split", &split))
+            // (Animation A1: listed with their GUIDs in the sidecar; A6b: each opens to its events.)
+            for (const Viewer::MeshSummary::Clip& clip : mesh.clips)
             {
-                MeshImportSettings after = mesh.import;
-                after.splitObjects = split;
-                Execute(std::make_unique<SetMeshImportCommand>(record.guid, NameOf(record.path), mesh.import, after,
-                    [this](const Guid& guid, const MeshImportSettings& settings) { return m_viewer.WriteMeshImport(guid, settings); }));
-                m_explorerTreeDirty = true;
+                const auto listed = mesh.events.clips.find(clip.name);
+                const size_t count = listed == mesh.events.clips.end() ? 0 : listed->second.size();
+                ImGui::PushID(clip.name.c_str());
+                const bool open = ImGui::TreeNodeEx("clip", ImGuiTreeNodeFlags_SpanAvailWidth, "%s    %.2f s, %u frames%s", clip.name.c_str(),
+                    clip.seconds, clip.frames, count ? ("    " + std::to_string(count) + (count == 1 ? " event" : " events")).c_str() : "");
+                if (open)
+                {
+                    DrawClipEvents(record, clip.name, clip.guid, clip.seconds);
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
             }
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip("%s", mesh.skinned ? "A skinned mesh stays whole (its objects share one skeleton)."
-                : "Each object in the file (a sheet of props) becomes a mesh of its own, listed under the file in the Explorer, "
-                  "at its own origin, with this file's materials. Pivot applies to each. The file is untouched; off again, "
-                  "they go (their GUIDs kept for next time).");
         }
-        widgets::EndProperties();
-        if (mesh.import.splitObjects)
+        if (!mesh.skeleton.empty() && widgets::ComponentHeader("Humanoid"))
+            DrawHumanoidSection(record);
+        if (widgets::ComponentHeader("Material Slots"))
+        {
+            if (mesh.slots.empty())
+                ImGui::TextDisabled("The file has no material slots.");
+            else if (widgets::BeginProperties("slots"))
+            {
+                for (const std::string& slot : mesh.slots)
+                {
+                    const auto it = mesh.assignments.slots.find(slot);
+                    const Guid current = it != mesh.assignments.slots.end() ? it->second : Guid();
+                    Guid chosen;
+                    if (AssetSlotField(slot.c_str(), "This mesh's material for the slot, wherever it's used. A prefab's Materials component, "
+                                                     "or an instance's override, wins over it. None: the mesh file's own colours.",
+                            AssetType::Material, current, "None (the file's own colours)", chosen))
+                    {
+                        MetaMaterials after = mesh.assignments;
+                        after.slots[slot] = chosen;
+                        Execute(std::make_unique<SetMeshMaterialsCommand>(record.guid, NameOf(record.path), mesh.assignments, after,
+                            "Assign Material to " + slot, [this](const Guid& guid, const MetaMaterials& slots) {
+                                return m_viewer.WriteMeshMaterials(guid, slots);
+                            }));
+                    }
+                }
+                widgets::EndProperties();
+            }
+        }
+        // An object of a split file: the file's settings.
+        if (!record.object.empty())
         {
             ImGui::PushTextWrapPos(0.f);
-            ImGui::TextDisabled("%zu objects: %s", mesh.objects.size(), [&] {
-                std::string names;
-                for (size_t i = 0; i < mesh.objects.size() && i < 8; ++i)
-                    names += (i ? ", " : "") + mesh.objects[i];
-                return names + (mesh.objects.size() > 8 ? ", ..." : "");
-            }().c_str());
+            ImGui::TextDisabled("One object of %s (Split objects): its Import Settings are the file's.",
+                ToUtf8(AssetFile(std::filesystem::path(), record)).c_str());
             ImGui::PopTextWrapPos();
-            if (ImGui::Button("Create a Prefab for Each"))
-                for (const std::string& name : mesh.objects)
+        }
+        if (record.file.empty() && record.object.empty() && mesh.triangles > 0 && widgets::ComponentHeader("Import Settings")
+            && widgets::BeginProperties("import"))
+        {
+            widgets::PropertyLabel("Pivot");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            int pivot = mesh.import.pivotBottomCentre ? 1 : 0;
+            const int before = pivot;
+            if (ImGui::BeginCombo("##pivot", pivot ? "Bottom centre" : "As authored"))
+            {
+                if (ImGui::Selectable("As authored", pivot == 0))
+                    pivot = 0;
+                if (ImGui::Selectable("Bottom centre", pivot == 1))
+                    pivot = 1;
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Where the mesh's origin is. Bottom centre: moved to the middle of its bottom, so it stands on what "
+                                  "it's placed on and scales from there. Applied when the mesh is read: the file is untouched.");
+            if (pivot != before)
+            {
+                MeshImportSettings after = mesh.import;
+                after.pivotBottomCentre = pivot == 1;
+                Execute(std::make_unique<SetMeshImportCommand>(record.guid, NameOf(record.path), mesh.import, after,
+                    [this](const Guid& guid, const MeshImportSettings& settings) { return m_viewer.WriteMeshImport(guid, settings); }));
+            }
+            // Split objects: offered for a file of two or more (a sheet of props), static meshes only.
+            if (mesh.objects.size() > 1 || mesh.import.splitObjects)
+            {
+                widgets::PropertyLabel("Split objects");
+                bool split = mesh.import.splitObjects;
+                ImGui::BeginDisabled(mesh.skinned);
+                if (ImGui::Checkbox("##split", &split))
                 {
-                    const std::string prefab = m_viewer.CreatePrefabForMesh(ObjectAssetPath(record.path, name));
-                    if (!prefab.empty())
-                        m_touchedAssets.push_back(prefab);
+                    MeshImportSettings after = mesh.import;
+                    after.splitObjects = split;
+                    Execute(std::make_unique<SetMeshImportCommand>(record.guid, NameOf(record.path), mesh.import, after,
+                        [this](const Guid& guid, const MeshImportSettings& settings) { return m_viewer.WriteMeshImport(guid, settings); }));
+                    m_explorerTreeDirty = true;
                 }
-            ImGui::SetItemTooltip("A prefab beside the file for every object, named after it.");
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("%s", mesh.skinned ? "A skinned mesh stays whole (its objects share one skeleton)."
+                    : "Each object in the file (a sheet of props) becomes a mesh of its own, listed under the file in the Explorer, "
+                      "at its own origin, with this file's materials. Pivot applies to each. The file is untouched; off again, "
+                      "they go (their GUIDs kept for next time).");
+            }
+            widgets::EndProperties();
+            if (mesh.import.splitObjects)
+            {
+                ImGui::PushTextWrapPos(0.f);
+                ImGui::TextDisabled("%zu objects: %s", mesh.objects.size(), [&] {
+                    std::string names;
+                    for (size_t i = 0; i < mesh.objects.size() && i < 8; ++i)
+                        names += (i ? ", " : "") + mesh.objects[i];
+                    return names + (mesh.objects.size() > 8 ? ", ..." : "");
+                }().c_str());
+                ImGui::PopTextWrapPos();
+                if (ImGui::Button("Create a Prefab for Each"))
+                    for (const std::string& name : mesh.objects)
+                    {
+                        const std::string prefab = m_viewer.CreatePrefabForMesh(ObjectAssetPath(record.path, name));
+                        if (!prefab.empty())
+                            m_touchedAssets.push_back(prefab);
+                    }
+                ImGui::SetItemTooltip("A prefab beside the file for every object, named after it.");
+            }
         }
     }
-}
 
     // Animation A6b: a clip's events on a timeline: click or drag along it to see that moment on the
     // scene's characters playing the clip; Add Event there; each event's name and time below.
-void Editor::DrawClipEvents(const AssetRecord& record, const std::string& clip, const std::string& clipGuid, float seconds)
-{
-    const auto& mesh = m_viewer.SummarizeMesh(record.guid);
-    if (!m_eventsEditing || m_eventsDraftFor != record.guid)
+    void Editor::DrawClipEvents(const AssetRecord& record, const std::string& clip, const std::string& clipGuid, float seconds)
     {
-        m_eventsDraft = mesh.events;
-        m_eventsDraftFor = record.guid;
-    }
-    std::vector<MetaEvent>& events = m_eventsDraft.clips[clip];
-    const float length = std::max(seconds, 1e-3f);
-    bool commit = false;
-    std::string what = "Edit Event";
-
-    // The timeline.
-    const float width = std::max(ImGui::GetContentRegionAvail().x, 50.f);
-    const float height = ImGui::GetFrameHeight() * 1.6f;
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("timeline", ImVec2(width, height));
-    const bool scrubbing = ImGui::IsItemActive();
-    if (scrubbing && !clipGuid.empty())
-    {
-        m_scrubClip = clipGuid;
-        m_scrubTime = std::clamp((ImGui::GetIO().MousePos.x - at.x) / width, 0.f, 1.f) * seconds;
-    }
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImU32 back = ImGui::GetColorU32(ImGuiCol_FrameBg);
-    const ImU32 line = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-    draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), back, ImGui::GetStyle().FrameRounding);
-    // (A tick each second, or tenth for short clips.)
-    const float tick = seconds > 4.f ? 1.f : seconds > 0.8f ? 0.25f : 0.1f;
-    for (float t = 0.f; t <= seconds + 1e-4f; t += tick)
-    {
-        const float x = at.x + t / length * width;
-        draw->AddLine(ImVec2(x, at.y + height * 0.75f), ImVec2(x, at.y + height), line);
-    }
-    for (const MetaEvent& event : events)
-    {
-        const float x = at.x + std::clamp(event.time / length, 0.f, 1.f) * width;
-        const float y = at.y + height * 0.35f;
-        const float r = height * 0.18f;
-        draw->AddQuadFilled(ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImVec2(x - r, y), kEditorAccent);
-        if (ImGui::IsMouseHoveringRect(ImVec2(x - r, y - r), ImVec2(x + r, y + r)))
-            ImGui::SetTooltip("%s at %.2f s", event.name.c_str(), event.time);
-    }
-    const bool scrubbed = m_scrubClip == clipGuid && !clipGuid.empty();
-    if (scrubbed)
-    {
-        const float x = at.x + std::clamp(m_scrubTime / length, 0.f, 1.f) * width;
-        draw->AddLine(ImVec2(x, at.y), ImVec2(x, at.y + height), ImGui::GetColorU32(ImGuiCol_Text), 2.f * m_scale);
-        m_viewer.PreviewClip(clipGuid, m_scrubTime);
-    }
-    if (ImGui::IsItemHovered() && !scrubbing)
-        ImGui::SetTooltip("Click or drag to see this moment on the scene's characters playing the clip.");
-    const size_t showing = clipGuid.empty() ? 0 : m_viewer.AnimatorsWithClip(clipGuid);
-    if (scrubbed && showing == 0)
-        ImGui::TextDisabled("To see the pose, place a character whose Animator plays this clip.");
-    else if (scrubbed)
-        ImGui::TextDisabled("%.2f s, shown on %zu character%s in the scene.", m_scrubTime, showing, showing == 1 ? "" : "s");
-
-    // Add one at the moment chosen (or the start).
-    if (ImGui::Button("Add Event"))
-    {
-        MetaEvent event;
-        event.name = events.empty() ? "Event" : events.back().name;
-        event.time = scrubbed ? m_scrubTime : 0.f;
-        events.push_back(event);
-        what = "Add Event";
-        commit = true;
-    }
-    ImGui::SetItemTooltip("A named moment in the clip, at the time on the timeline: game code asks whether it fired "
-                          "(Animator Fired(\"Footstep\")) to play a sound, deal a hit or spawn dust.");
-
-    // Each event: its name and time.
-    int remove = -1;
-    for (size_t i = 0; i < events.size(); ++i)
-    {
-        ImGui::PushID(int(i));
-        char name[64] = {};
-        std::snprintf(name, sizeof(name), "%s", events[i].name.c_str());
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-        if (ImGui::InputText("##name", name, sizeof(name)))
-            events[i].name = name;
-        m_eventsEditing = m_eventsEditing || ImGui::IsItemActive();
-        commit = commit || ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() * 2.4f);
-        if (ImGui::DragFloat("##time", &events[i].time, seconds / 200.f + 1e-3f, 0.f, seconds, "%.2f s"))
-            events[i].time = std::clamp(events[i].time, 0.f, seconds);
-        m_eventsEditing = m_eventsEditing || ImGui::IsItemActive();
-        commit = commit || ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::SameLine();
-        if (ImGui::Button("Here", ImVec2(ImGui::GetFrameHeight() * 2.f, 0.f)) && scrubbed)
+        const Viewer::MeshSummary& mesh = m_viewer.SummarizeMesh(record.guid);
+        if (!m_eventsEditing || m_eventsDraftFor != record.guid)
         {
-            events[i].time = m_scrubTime;
+            m_eventsDraft = mesh.events;
+            m_eventsDraftFor = record.guid;
+        }
+        std::vector<MetaEvent>& events = m_eventsDraft.clips[clip];
+        const float length = std::max(seconds, 1e-3f);
+        bool commit = false;
+        std::string what = "Edit Event";
+
+        // The timeline.
+        const float width = std::max(ImGui::GetContentRegionAvail().x, 50.f);
+        const float height = ImGui::GetFrameHeight() * 1.6f;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("timeline", ImVec2(width, height));
+        const bool scrubbing = ImGui::IsItemActive();
+        if (scrubbing && !clipGuid.empty())
+        {
+            m_scrubClip = clipGuid;
+            m_scrubTime = std::clamp((ImGui::GetIO().MousePos.x - at.x) / width, 0.f, 1.f) * seconds;
+        }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImU32 back = ImGui::GetColorU32(ImGuiCol_FrameBg);
+        const ImU32 line = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        draw->AddRectFilled(at, ImVec2(at.x + width, at.y + height), back, ImGui::GetStyle().FrameRounding);
+        // (A tick each second, or tenth for short clips.)
+        const float tick = seconds > 4.f ? 1.f : seconds > 0.8f ? 0.25f : 0.1f;
+        for (float t = 0.f; t <= seconds + 1e-4f; t += tick)
+        {
+            const float x = at.x + t / length * width;
+            draw->AddLine(ImVec2(x, at.y + height * 0.75f), ImVec2(x, at.y + height), line);
+        }
+        for (const MetaEvent& event : events)
+        {
+            const float x = at.x + std::clamp(event.time / length, 0.f, 1.f) * width;
+            const float y = at.y + height * 0.35f;
+            const float r = height * 0.18f;
+            draw->AddQuadFilled(ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImVec2(x - r, y), kEditorAccent);
+            if (ImGui::IsMouseHoveringRect(ImVec2(x - r, y - r), ImVec2(x + r, y + r)))
+                ImGui::SetTooltip("%s at %.2f s", event.name.c_str(), event.time);
+        }
+        const bool scrubbed = m_scrubClip == clipGuid && !clipGuid.empty();
+        if (scrubbed)
+        {
+            const float x = at.x + std::clamp(m_scrubTime / length, 0.f, 1.f) * width;
+            draw->AddLine(ImVec2(x, at.y), ImVec2(x, at.y + height), ImGui::GetColorU32(ImGuiCol_Text), 2.f * m_scale);
+            m_viewer.PreviewClip(clipGuid, m_scrubTime);
+        }
+        if (ImGui::IsItemHovered() && !scrubbing)
+            ImGui::SetTooltip("Click or drag to see this moment on the scene's characters playing the clip.");
+        const size_t showing = clipGuid.empty() ? 0 : m_viewer.AnimatorsWithClip(clipGuid);
+        if (scrubbed && showing == 0)
+            ImGui::TextDisabled("To see the pose, place a character whose Animator plays this clip.");
+        else if (scrubbed)
+            ImGui::TextDisabled("%.2f s, shown on %zu character%s in the scene.", m_scrubTime, showing, showing == 1 ? "" : "s");
+
+        // Add one at the moment chosen (or the start).
+        if (ImGui::Button("Add Event"))
+        {
+            MetaEvent event;
+            event.name = events.empty() ? "Event" : events.back().name;
+            event.time = scrubbed ? m_scrubTime : 0.f;
+            events.push_back(event);
+            what = "Add Event";
             commit = true;
         }
-        ImGui::SetItemTooltip(scrubbed ? "Move it to the moment chosen on the timeline. Right-click: remove it."
-                                       : "Click the timeline first to choose a moment. Right-click: remove it.");
-        if (ImGui::BeginPopupContextItem("event"))
+        ImGui::SetItemTooltip("A named moment in the clip, at the time on the timeline: game code asks whether it fired "
+                              "(Animator Fired(\"Footstep\")) to play a sound, deal a hit or spawn dust.");
+
+        // Each event: its name and time.
+        int remove = -1;
+        for (size_t i = 0; i < events.size(); ++i)
         {
-            if (ImGui::MenuItem("Remove Event"))
-                remove = int(i);
-            ImGui::EndPopup();
+            ImGui::PushID(int(i));
+            char name[64] = {};
+            std::snprintf(name, sizeof(name), "%s", events[i].name.c_str());
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+            if (ImGui::InputText("##name", name, sizeof(name)))
+                events[i].name = name;
+            m_eventsEditing = m_eventsEditing || ImGui::IsItemActive();
+            commit = commit || ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() * 2.4f);
+            if (ImGui::DragFloat("##time", &events[i].time, seconds / 200.f + 1e-3f, 0.f, seconds, "%.2f s"))
+                events[i].time = std::clamp(events[i].time, 0.f, seconds);
+            m_eventsEditing = m_eventsEditing || ImGui::IsItemActive();
+            commit = commit || ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::SameLine();
+            if (ImGui::Button("Here", ImVec2(ImGui::GetFrameHeight() * 2.f, 0.f)) && scrubbed)
+            {
+                events[i].time = m_scrubTime;
+                commit = true;
+            }
+            ImGui::SetItemTooltip(scrubbed ? "Move it to the moment chosen on the timeline. Right-click: remove it."
+                                           : "Click the timeline first to choose a moment. Right-click: remove it.");
+            if (ImGui::BeginPopupContextItem("event"))
+            {
+                if (ImGui::MenuItem("Remove Event"))
+                    remove = int(i);
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
         }
-        ImGui::PopID();
-    }
-    if (remove >= 0)
-    {
-        events.erase(events.begin() + remove);
-        what = "Remove Event";
-        commit = true;
-    }
-    if (commit)
-    {
-        m_eventsEditing = false;
-        for (auto it = m_eventsDraft.clips.begin(); it != m_eventsDraft.clips.end();)
+        if (remove >= 0)
         {
-            std::stable_sort(it->second.begin(), it->second.end(), [](const MetaEvent& a, const MetaEvent& b) { return a.time < b.time; });
-            it = it->second.empty() ? m_eventsDraft.clips.erase(it) : std::next(it);
+            events.erase(events.begin() + remove);
+            what = "Remove Event";
+            commit = true;
         }
-        Execute(std::make_unique<SetMeshEventsCommand>(record.guid, NameOf(record.path), mesh.events, m_eventsDraft, what + " on " + clip,
-            [this](const Guid& guid, const MetaEvents& after) { return m_viewer.WriteMeshEvents(guid, after); }));
+        if (commit)
+        {
+            m_eventsEditing = false;
+            for (auto it = m_eventsDraft.clips.begin(); it != m_eventsDraft.clips.end();)
+            {
+                std::stable_sort(it->second.begin(), it->second.end(), [](const MetaEvent& a, const MetaEvent& b) { return a.time < b.time; });
+                it = it->second.empty() ? m_eventsDraft.clips.erase(it) : std::next(it);
+            }
+            Execute(std::make_unique<SetMeshEventsCommand>(record.guid, NameOf(record.path), mesh.events, m_eventsDraft, what + " on " + clip,
+                [this](const Guid& guid, const MetaEvents& after) { return m_viewer.WriteMeshEvents(guid, after); }));
+        }
+        else if (!ImGui::IsAnyItemActive())
+            m_eventsEditing = false;
     }
-    else if (!ImGui::IsAnyItemActive())
-        m_eventsEditing = false;
-}
 
     // Animation A5: which bone is each body part, guessed from the bones' names, each pickable by hand
     // (kept in the file's sidecar); what lets clips play between different humanoids.
-void Editor::DrawHumanoidSection(const AssetRecord& record)
-{
-    const auto& mesh = m_viewer.SummarizeMesh(record.guid);
-    const HumanoidMap& map = mesh.humanoid;
-    if (map.IsHumanoid())
-        ImGui::TextWrapped("A humanoid: %zu of %zu body parts found. Clips made for other humanoids play on it through these "
-                           "parts, and its clips on them.", map.Matched(), kHumanParts);
-    else
+    void Editor::DrawHumanoidSection(const AssetRecord& record)
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.78f, 0.35f, 1.f));
-        ImGui::TextWrapped("Not recognised as a humanoid: no %s. Pick their bones below to play other humanoids' clips on it; "
-                           "until then clips play on it by bone names only.", map.MissingRequired().c_str());
-        ImGui::PopStyleColor();
-    }
-    auto choose = [&](const MetaHumanoid& after, const std::string& what) {
-        Execute(std::make_unique<SetMeshHumanoidCommand>(record.guid, NameOf(record.path), mesh.choices, after, what,
-            [this](const Guid& guid, const MetaHumanoid& choices) { return m_viewer.WriteMeshHumanoid(guid, choices); }));
-    };
-    if (!mesh.choices.parts.empty())
-    {
-        if (ImGui::Button("Guess All Again"))
-            choose(MetaHumanoid(), "Guess Humanoid Again");
-        ImGui::SetItemTooltip("Forget the bones picked by hand: every body part guessed from the bones' names again.");
-    }
-    auto row = [&](HumanPart part) {
-        const std::string key = HumanPartKey(part);
-        const std::string label = HumanPartLabel(part);
-        ImGui::PushID(key.c_str());
-        const int32_t bone = map[part];
-        const bool picked = mesh.choices.parts.count(key) != 0;
-        const bool missing = bone < 0 && HumanPartRequired(part);
-        if (missing)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.4f, 1.f));
-        widgets::PropertyLabel(label.c_str(), picked ? widgets::Origin::Overridden : widgets::Origin::Prefab);
-        if (missing)
+        const Viewer::MeshSummary& mesh = m_viewer.SummarizeMesh(record.guid);
+        const HumanoidMap& map = mesh.humanoid;
+        if (map.IsHumanoid())
+            ImGui::TextWrapped("A humanoid: %zu of %zu body parts found. Clips made for other humanoids play on it through these "
+                               "parts, and its clips on them.", map.Matched(), kHumanParts);
+        else
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.78f, 0.35f, 1.f));
+            ImGui::TextWrapped("Not recognised as a humanoid: no %s. Pick their bones below to play other humanoids' clips on it; "
+                               "until then clips play on it by bone names only.", map.MissingRequired().c_str());
             ImGui::PopStyleColor();
-        const bool labelHovered = ImGui::IsItemHovered();
-        const std::string shown = bone >= 0 && size_t(bone) < mesh.skeleton.size() ? mesh.skeleton[size_t(bone)].name
-            : HumanPartRequired(part) ? std::string("None (needed)") : std::string("None");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        MetaHumanoid after = mesh.choices;
-        bool changed = false;
-        if (ImGui::BeginCombo("##bone", shown.c_str(), ImGuiComboFlags_HeightLarge))
+        }
+        auto choose = [&](const MetaHumanoid& after, const std::string& what) {
+            Execute(std::make_unique<SetMeshHumanoidCommand>(record.guid, NameOf(record.path), mesh.choices, after, what,
+                [this](const Guid& guid, const MetaHumanoid& choices) { return m_viewer.WriteMeshHumanoid(guid, choices); }));
+        };
+        if (!mesh.choices.parts.empty())
         {
-            if (ImGui::IsWindowAppearing())
-            {
-                m_pickerFilter[0] = 0;
-                ImGui::SetKeyboardFocusHere();
-            }
+            if (ImGui::Button("Guess All Again"))
+                choose(MetaHumanoid(), "Guess Humanoid Again");
+            ImGui::SetItemTooltip("Forget the bones picked by hand: every body part guessed from the bones' names again.");
+        }
+        auto row = [&](HumanPart part) {
+            const std::string key = HumanPartKey(part);
+            const std::string label = HumanPartLabel(part);
+            ImGui::PushID(key.c_str());
+            const int32_t bone = map[part];
+            const bool picked = mesh.choices.parts.count(key) != 0;
+            const bool missing = bone < 0 && HumanPartRequired(part);
+            if (missing)
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.4f, 1.f));
+            widgets::PropertyLabel(label.c_str(), picked ? widgets::Origin::Overridden : widgets::Origin::Prefab);
+            if (missing)
+                ImGui::PopStyleColor();
+            const bool labelHovered = ImGui::IsItemHovered();
+            const std::string shown = bone >= 0 && size_t(bone) < mesh.skeleton.size() ? mesh.skeleton[size_t(bone)].name
+                : HumanPartRequired(part) ? std::string("None (needed)") : std::string("None");
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##search", "Search bones", m_pickerFilter, sizeof(m_pickerFilter));
-            const int32_t guessed = mesh.guessed[part];
-            auto set = [&](int32_t chosen) {
-                if (chosen == guessed)
+            MetaHumanoid after = mesh.choices;
+            bool changed = false;
+            if (ImGui::BeginCombo("##bone", shown.c_str(), ImGuiComboFlags_HeightLarge))
+            {
+                if (ImGui::IsWindowAppearing())
+                {
+                    m_pickerFilter[0] = 0;
+                    ImGui::SetKeyboardFocusHere();
+                }
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::InputTextWithHint("##search", "Search bones", m_pickerFilter, sizeof(m_pickerFilter));
+                const int32_t guessed = mesh.guessed[part];
+                // (A pick the same as the guess isn't kept: the sidecar lists only what differs.)
+                auto set = [&](int32_t chosen) {
+                    if (chosen == guessed)
+                        after.parts.erase(key);
+                    else
+                        after.parts[key] = chosen >= 0 ? mesh.skeleton[size_t(chosen)].name : std::string();
+                    changed = true;
+                };
+                if (m_pickerFilter[0] == 0 && ImGui::Selectable("None", bone < 0) && bone >= 0)
+                    set(-1);
+                for (size_t b = 0; b < mesh.skeleton.size(); ++b)
+                {
+                    const std::string& name = mesh.skeleton[b].name;
+                    if (ContainsIgnoringCase(name, m_pickerFilter) && ImGui::Selectable(name.c_str(), int32_t(b) == bone) && int32_t(b) != bone)
+                        set(int32_t(b));
+                }
+                ImGui::EndCombo();
+            }
+            if (labelHovered || ImGui::IsItemHovered())
+                ImGui::SetItemTooltip(picked ? "Picked by hand (right-click: guess it again)."
+                                             : "Guessed from the bones' names. Pick another bone to change it.");
+            if ((ImGui::IsItemHovered() || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && picked)
+                ImGui::OpenPopup("part");
+            if (ImGui::BeginPopup("part"))
+            {
+                if (ImGui::MenuItem("Guess Again"))
+                {
                     after.parts.erase(key);
-                else
-                    after.parts[key] = chosen >= 0 ? mesh.skeleton[size_t(chosen)].name : std::string();
-                changed = true;
-            };
-            if (m_pickerFilter[0] == 0 && ImGui::Selectable("None", bone < 0) && bone >= 0)
-                set(-1);
-            for (size_t b = 0; b < mesh.skeleton.size(); ++b)
-            {
-                const std::string& name = mesh.skeleton[b].name;
-                if (ContainsIgnoringCase(name, m_pickerFilter) && ImGui::Selectable(name.c_str(), int32_t(b) == bone) && int32_t(b) != bone)
-                    set(int32_t(b));
+                    changed = true;
+                }
+                ImGui::EndPopup();
             }
-            ImGui::EndCombo();
-        }
-        if (labelHovered || ImGui::IsItemHovered())
-            ImGui::SetItemTooltip(picked ? "Picked by hand (right-click: guess it again)."
-                                         : "Guessed from the bones' names. Pick another bone to change it.");
-        if ((ImGui::IsItemHovered() || labelHovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && picked)
-            ImGui::OpenPopup("part");
-        if (ImGui::BeginPopup("part"))
+            if (changed)
+                choose(after, "Set " + label);
+            ImGui::PopID();
+        };
+        if (widgets::BeginProperties("humanoid"))
         {
-            if (ImGui::MenuItem("Guess Again"))
-            {
-                after.parts.erase(key);
-                changed = true;
-            }
-            ImGui::EndPopup();
-        }
-        if (changed)
-            choose(after, "Set " + label);
-        ImGui::PopID();
-    };
-    if (widgets::BeginProperties("humanoid"))
-    {
-        for (size_t p = 0; p < size_t(HumanPart::LeftThumb1); ++p)
-            row(HumanPart(p));
-        widgets::EndProperties();
-    }
-    if (ImGui::TreeNode("Fingers"))
-    {
-        if (widgets::BeginProperties("fingers"))
-        {
-            for (size_t p = size_t(HumanPart::LeftThumb1); p < kHumanParts; ++p)
+            for (size_t p = 0; p < size_t(HumanPart::LeftThumb1); ++p)
                 row(HumanPart(p));
             widgets::EndProperties();
         }
-        ImGui::TreePop();
+        if (ImGui::TreeNode("Fingers"))
+        {
+            if (widgets::BeginProperties("fingers"))
+            {
+                for (size_t p = size_t(HumanPart::LeftThumb1); p < kHumanParts; ++p)
+                    row(HumanPart(p));
+                widgets::EndProperties();
+            }
+            ImGui::TreePop();
+        }
     }
-}
 
     // ---- Textures -------------------------------------------------------------------------------
 
-void Editor::DrawTextureInspector(const AssetRecord& record)
-{
-    const auto& preview = m_viewer.PreviewTexture(record.guid);
-    if (widgets::BeginProperties("texture"))
+    void Editor::DrawTextureInspector(const AssetRecord& record)
     {
-        if (preview.texture)
+        const Viewer::TexturePreview& preview = m_viewer.PreviewTexture(record.guid);
+        if (widgets::BeginProperties("texture"))
         {
-            InfoRow("Size", "%u x %u", preview.width, preview.height);
-            InfoRow("Format", "%s", preview.format.c_str());
-        }
-        InfoRow("File", "%s", FileSize(record.state.size).c_str());
-        widgets::PropertyLabel("Colour space");
-        ImGui::TextWrapped("Set by the slot it's in: sRGB as a base colour or emissive map, linear as a roughness, metallic, height or normal map.");
-        // (Its compressed copies: docs/assets.md, "The texture cache".)
-        const auto& copies = m_viewer.CompressedCopies(record.guid);
-        if (!copies.compressible)
-        {
-            InfoRow("Compression", "None: HDR pictures are drawn as they are");
-            widgets::EndProperties();
-            ImGui::Spacing();
-            if (!preview.texture)
+            if (preview.texture)
             {
-                ImGui::TextWrapped("This texture can't be shown (PNG, TGA, JPG and EXR are supported).");
-                return;
+                InfoRow("Size", "%u x %u", preview.width, preview.height);
+                InfoRow("Format", "%s", preview.format.c_str());
             }
-            if (preview.texture.Get() != m_previewShown)
+            InfoRow("File", "%s", FileSize(record.state.size).c_str());
+            widgets::PropertyLabel("Colour space");
+            ImGui::TextWrapped("Set by the slot it's in: sRGB as a base colour or emissive map, linear as a roughness, metallic, height or normal map.");
+            // (Its compressed copies: docs/assets.md, "The texture cache".)
+            const Viewer::TextureCopies copies = m_viewer.CompressedCopies(record.guid);
+            if (!copies.compressible)
+                InfoRow("Compression", "None: HDR pictures are drawn as they are");
+            else if (copies.made.empty())
+                InfoRow("Compression", "BC7, made in the background the first time something draws it (not yet)");
+            else
             {
-                if (m_previewShown && imgui_nvrhi)
-                    imgui_nvrhi->bindingsCache.erase(m_previewShown);
-                m_previewShown = preview.texture.Get();
-            }
-            // The picture, as wide as the panel (not wider than it is), keeping its proportions.
-            const float available = ImGui::GetContentRegionAvail().x;
-            const float width = std::min(available, float(preview.width) * m_scale * 2.f);
-            const float height = width * float(preview.height) / float(std::max(1u, preview.width));
-            const ImVec2 corner = ImGui::GetCursorScreenPos();
-            ImDrawList* drawList = ImGui::GetWindowDrawList();
-            // A checkerboard behind it, so transparent parts read as transparent.
-            const float cell = 8.f * m_scale;
-            for (float y = 0.f; y < height; y += cell)
-                for (float x = 0.f; x < width; x += cell)
+                // (BC7: a byte a pixel, and a third more for the smaller copies; the plain picture four. At
+                // its Max Size, if that's smaller.)
+                uint32_t width = preview.width, height = preview.height;
+                while (record.textureImport.maxSize > 0 && std::max(width, height) > record.textureImport.maxSize && (width > 1 || height > 1))
                 {
-                    const bool dark = (int(x / cell) + int(y / cell)) % 2 == 0;
-                    drawList->AddRectFilled(ImVec2(corner.x + x, corner.y + y), ImVec2(corner.x + std::min(x + cell, width), corner.y + std::min(y + cell, height)),
-                        dark ? IM_COL32(60, 60, 60, 255) : IM_COL32(90, 90, 90, 255));
+                    width = std::max(1u, width / 2);
+                    height = std::max(1u, height / 2);
                 }
-            drawList->AddImage(ImTextureRef(ImTextureID(reinterpret_cast<uintptr_t>(preview.texture.Get()))), corner,
-                ImVec2(corner.x + width, corner.y + height));
-            ImGui::Dummy(ImVec2(width, height));
+                const uint64_t gpu = preview.texture ? uint64_t((width + 3) / 4) * ((height + 3) / 4) * 16 * 4 / 3 : 0;
+                if (gpu)
+                    InfoRow("Compression", "BC7 with its mips: %s on the GPU, a quarter of the plain picture's", FileSize(gpu).c_str());
+                else
+                    InfoRow("Compression", "BC7 with its mips");
+                std::string made;
+                for (const auto& [use, bytes] : copies.made)
+                    made += (made.empty() ? "" : ", ") + std::string(use == TextureUse::Color ? "colour" : use == TextureUse::Normal ? "normal map" : "data")
+                        + " (" + FileSize(bytes) + ")";
+                widgets::PropertyLabel("Compressed copies");
+                ImGui::TextWrapped("%s: one for each way it's used, in the project's Cache/Textures. A game's pack carries them "
+                                   "instead of the picture.", made.c_str());
+            }
+            if (copies.compressible && !m_viewer.CompressTextures())
+            {
+                widgets::PropertyLabel("");
+                ImGui::TextDisabled("Drawn as the plain picture: View > Debug > Compressed Textures is off.");
+            }
+            // Import settings (2026-11-18): applied when its compressed copies (and the packed
+            // textures it goes into) are made; the file never changes. Kept in its sidecar; undoable.
+            if (copies.compressible && record.file.empty())
+            {
+                TextureImportSettings next = record.textureImport;
+                widgets::PropertyLabel("Flip Green");
+                ImGui::SetItemTooltip("Read its green the other way up. For a normal map made green-down (the DirectX style, "
+                                      "common in store assets): its dents look raised until this is on. Any texture can use it. "
+                                      "The file isn't changed; its compressed copy is made again.");
+                bool flip = next.flipGreen;
+                if (ImGui::Checkbox("##flipGreen", &flip))
+                    next.flipGreen = flip;
+                widgets::PropertyLabel("Max Size");
+                ImGui::SetItemTooltip("The most pixels along its longer side on the graphics card: a bigger picture is halved "
+                                      "until it fits (a quarter of the memory each time). None keeps it as it is. The file isn't "
+                                      "changed; its compressed copy (and any packed texture it's in) is made again.");
+                auto sizeName = [](uint32_t size) { return size == 0 ? std::string("None") : std::to_string(size); };
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##maxSize", sizeName(next.maxSize).c_str()))
+                {
+                    for (const uint32_t size : kTextureMaxSizes)
+                        if (ImGui::Selectable(sizeName(size).c_str(), size == next.maxSize))
+                            next.maxSize = size;
+                    ImGui::EndCombo();
+                }
+                if (!(next == record.textureImport))
+                    Execute(std::make_unique<SetTextureImportCommand>(record.guid, NameOf(record.path), record.textureImport, next,
+                        [this](const Guid& guid, const TextureImportSettings& settings) { return m_viewer.WriteTextureImport(guid, settings); }));
+            }
+            widgets::EndProperties();
+        }
+        ImGui::Spacing();
+        if (!preview.texture)
+        {
+            ImGui::TextWrapped("This texture can't be shown (PNG, TGA, JPG and EXR are supported).");
             return;
         }
-        else if (copies.made.empty())
+        if (preview.texture.Get() != m_previewShown)
         {
-            InfoRow("Compression", "BC7, made in the background the first time something draws it (not yet)");
+            if (m_previewShown && imgui_nvrhi)
+                imgui_nvrhi->bindingsCache.erase(m_previewShown);
+            m_previewShown = preview.texture.Get();
         }
-        else
-        {
-            // (BC7: a byte a pixel, and a third more for the smaller copies; the plain picture four. At
-            // its Max Size, if that's smaller.)
-            uint32_t width = preview.width, height = preview.height;
-            while (record.textureImport.maxSize > 0 && std::max(width, height) > record.textureImport.maxSize && (width > 1 || height > 1))
+        // The picture, as wide as the panel (not wider than it is), keeping its proportions.
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float width = std::min(available, float(preview.width) * m_scale * 2.f);
+        const float height = width * float(preview.height) / float(std::max(1u, preview.width));
+        const ImVec2 corner = ImGui::GetCursorScreenPos();
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        // A checkerboard behind it, so transparent parts read as transparent.
+        const float cell = 8.f * m_scale;
+        for (float y = 0.f; y < height; y += cell)
+            for (float x = 0.f; x < width; x += cell)
             {
-                width = std::max(1u, width / 2);
-                height = std::max(1u, height / 2);
+                const bool dark = (int(x / cell) + int(y / cell)) % 2 == 0;
+                drawList->AddRectFilled(ImVec2(corner.x + x, corner.y + y), ImVec2(corner.x + std::min(x + cell, width), corner.y + std::min(y + cell, height)),
+                    dark ? IM_COL32(60, 60, 60, 255) : IM_COL32(90, 90, 90, 255));
             }
-            const uint64_t gpu = preview.texture ? uint64_t((width + 3) / 4) * ((height + 3) / 4) * 16 * 4 / 3 : 0;
-            if (gpu)
-                InfoRow("Compression", "BC7 with its mips: %s on the GPU, a quarter of the plain picture's", FileSize(gpu).c_str());
-            else
-                InfoRow("Compression", "BC7 with its mips");
-            std::string made;
-            for (const auto& [use, bytes] : copies.made)
-                made += (made.empty() ? "" : ", ") + std::string(use == TextureUse::Color ? "colour" : use == TextureUse::Normal ? "normal map" : "data")
-                    + " (" + FileSize(bytes) + ")";
-            widgets::PropertyLabel("Compressed copies");
-            ImGui::TextWrapped("%s: one for each way it's used, in the project's Cache/Textures. A game's pack carries them "
-                               "instead of the picture.", made.c_str());
-        }
-        if (copies.compressible && !m_viewer.CompressTextures())
-        {
-            widgets::PropertyLabel("");
-            ImGui::TextDisabled("Drawn as the plain picture: View > Debug > Compressed Textures is off.");
-        }
-        // Import settings (2026-11-18): applied when its compressed copies (and the packed
-        // textures it goes into) are made; the file never changes. Kept in its sidecar; undoable.
-        if (copies.compressible && record.file.empty())
-        {
-            TextureImportSettings next = record.textureImport;
-            widgets::PropertyLabel("Flip Green");
-            ImGui::SetItemTooltip("Read its green the other way up. For a normal map made green-down (the DirectX style, "
-                                  "common in store assets): its dents look raised until this is on. Any texture can use it. "
-                                  "The file isn't changed; its compressed copy is made again.");
-            bool flip = next.flipGreen;
-            if (ImGui::Checkbox("##flipGreen", &flip))
-                next.flipGreen = flip;
-            widgets::PropertyLabel("Max Size");
-            ImGui::SetItemTooltip("The most pixels along its longer side on the graphics card: a bigger picture is halved "
-                                  "until it fits (a quarter of the memory each time). None keeps it as it is. The file isn't "
-                                  "changed; its compressed copy (and any packed texture it's in) is made again.");
-            auto sizeName = [](uint32_t size) { return size == 0 ? std::string("None") : std::to_string(size); };
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##maxSize", sizeName(next.maxSize).c_str()))
-            {
-                for (const uint32_t size : kTextureMaxSizes)
-                    if (ImGui::Selectable(sizeName(size).c_str(), size == next.maxSize))
-                        next.maxSize = size;
-                ImGui::EndCombo();
-            }
-            if (!(next == record.textureImport))
-                Execute(std::make_unique<SetTextureImportCommand>(record.guid, NameOf(record.path), record.textureImport, next,
-                    [this](const Guid& guid, const TextureImportSettings& settings) { return m_viewer.WriteTextureImport(guid, settings); }));
-        }
-        widgets::EndProperties();
+        drawList->AddImage(ImTextureRef(ImTextureID(reinterpret_cast<uintptr_t>(preview.texture.Get()))), corner,
+            ImVec2(corner.x + width, corner.y + height));
+        ImGui::Dummy(ImVec2(width, height));
     }
-    ImGui::Spacing();
-    if (!preview.texture)
-    {
-        ImGui::TextWrapped("This texture can't be shown (PNG, TGA, JPG and EXR are supported).");
-        return;
-    }
-    if (preview.texture.Get() != m_previewShown)
-    {
-        if (m_previewShown && imgui_nvrhi)
-            imgui_nvrhi->bindingsCache.erase(m_previewShown);
-        m_previewShown = preview.texture.Get();
-    }
-    // The picture, as wide as the panel (not wider than it is), keeping its proportions.
-    const float available = ImGui::GetContentRegionAvail().x;
-    const float width = std::min(available, float(preview.width) * m_scale * 2.f);
-    const float height = width * float(preview.height) / float(std::max(1u, preview.width));
-    const ImVec2 corner = ImGui::GetCursorScreenPos();
-    ImDrawList* drawList = ImGui::GetWindowDrawList();
-    // A checkerboard behind it, so transparent parts read as transparent.
-    const float cell = 8.f * m_scale;
-    for (float y = 0.f; y < height; y += cell)
-        for (float x = 0.f; x < width; x += cell)
-        {
-            const bool dark = (int(x / cell) + int(y / cell)) % 2 == 0;
-            drawList->AddRectFilled(ImVec2(corner.x + x, corner.y + y), ImVec2(corner.x + std::min(x + cell, width), corner.y + std::min(y + cell, height)),
-                dark ? IM_COL32(60, 60, 60, 255) : IM_COL32(90, 90, 90, 255));
-        }
-    drawList->AddImage(ImTextureRef(ImTextureID(reinterpret_cast<uintptr_t>(preview.texture.Get()))), corner,
-        ImVec2(corner.x + width, corner.y + height));
-    ImGui::Dummy(ImVec2(width, height));
-}
 
     // ---- Prefabs --------------------------------------------------------------------------------
 
-void Editor::DrawShaderInspector(const AssetRecord& record)
-{
-    // A project's surface shader (docs/shaders.md): whether it compiled, what's wrong if not,
-    // and the properties materials get from it. Edited in a text editor; saving compiles it.
-    const std::filesystem::path file = AssetFile(m_viewer.AssetsFolder(), record);
-    if (ImGui::Button("Open in Text Editor"))
+    void Editor::DrawShaderInspector(const AssetRecord& record)
     {
-        std::string error;
-        if (!OpenInTextEditor(file, error))
-            log::warning("Couldn't open %s: %s", record.path.c_str(), error.c_str());
-    }
-    ImGui::SetItemTooltip("Edit the HLSL (double-clicking it in the Explorer does the same). Saving it compiles it again.");
-    ImGui::Spacing();
-
-    const SurfaceShader* compiled = m_viewer.SurfaceShaders().Find(record.guid);
-    const std::vector<std::string>& problems = *m_viewer.ShaderProblems(record.path);
-    if (widgets::BeginProperties("shader"))
-    {
-        widgets::PropertyLabel("State");
-        if (!m_viewer.CanCompileShaders())
-            ImGui::TextWrapped("Can't be compiled here (it needs the engine's source folder); materials using it draw as Standard.");
-        else if (m_viewer.ShadersCompiling())
-            ImGui::TextUnformatted("Compiling...");
-        else if (!problems.empty())
-            ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "Not compiled: see below and the Console");
-        else if (compiled)
-            ImGui::TextUnformatted("Compiled");
-        else
-            ImGui::TextUnformatted("Not compiled");
-        if (compiled)
+        // A project's surface shader (docs/shaders.md): whether it compiled, what's wrong if not,
+        // and the properties materials get from it. Edited in a text editor; saving compiles it.
+        const std::filesystem::path file = AssetFile(m_viewer.AssetsFolder(), record);
+        if (ImGui::Button("Open in Text Editor"))
         {
-            InfoRow("Name", "%s", compiled->header.name.c_str());
-            InfoRow("Shading Model", "%s", ShadingModelName(compiled->header.model));
+            std::string error;
+            if (!OpenInTextEditor(file, error))
+                log::warning("Couldn't open %s: %s", record.path.c_str(), error.c_str());
         }
-        widgets::EndProperties();
-    }
-    if (!problems.empty())
-    {
+        ImGui::SetItemTooltip("Edit the HLSL (double-clicking it in the Explorer does the same). Saving it compiles it again.");
         ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.55f, 0.5f, 1.f));
-        for (const std::string& problem : problems)
-            ImGui::TextWrapped("%s", problem.c_str());
-        ImGui::PopStyleColor();
-        if (compiled)
-            ImGui::TextDisabled("The last version that compiled keeps running meanwhile.");
-    }
-    if (compiled && widgets::ComponentHeader("Properties") && widgets::BeginProperties("properties"))
-    {
-        for (const ShaderProperty& p : compiled->header.properties)
-        {
-            if (p.engine)
-                continue;   // (a Terrain shader's layers, listed once below)
-            const char* type;
-            switch (p.type)
-            {
-                case ShaderPropertyType::Texture:
-                    type = "texture";
-                    break;
-                case ShaderPropertyType::Color:
-                    type = "color";
-                    break;
-                case ShaderPropertyType::Toggle:
-                    type = "toggle";
-                    break;
-                default:
-                    type = "float";
-                    break;
-            }
-            InfoRow(p.label.c_str(), "%s %s", type, p.name.c_str());
-        }
-        if (compiled->header.terrain)
-            InfoRow("Layers", "%d, from the Terrain's Layers (TerrainLayers)", kTerrainLayers);
-        widgets::EndProperties();
-    }
-}
 
-void Editor::DrawPrefabInspector(const AssetRecord& record)
-{
-    if (m_prefabViewGuid != record.guid || m_prefabViewRead != m_viewer.AssetsVersion())
-    {
-        m_prefabViewGuid = record.guid;
-        m_prefabViewRead = m_viewer.AssetsVersion();
-        PrefabFileData data;
-        m_prefabView.reset();
-        if (m_viewer.ReadPrefabFile(record.path, data))
-            m_prefabView = std::move(data);
-    }
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kEditorAccent));
-    const bool open = ImGui::Button("Open Prefab", ImVec2(-FLT_MIN, 0.f));
-    ImGui::PopStyleColor();
-    ImGui::SetItemTooltip("Edit it in prefab edit mode (or double-click it in the Explorer).");
-    if (open)
-    {
-        OpenPrefab(record.guid);
-        return;
-    }
-    ImGui::Spacing();
-    const PrefabEntityData* root = m_prefabView ? m_prefabView->Root() : nullptr;
-    if (!root)
-    {
-        ImGui::TextWrapped("This prefab can't be read (the Console says why).");
-        return;
-    }
-    // A value as shown: an asset's name, or the JSON as written.
-    auto valueText = [&](const Json::Value& value) {
-        if (!value.isString())
+        const SurfaceShader* compiled = m_viewer.SurfaceShaders().Find(record.guid);
+        const std::vector<std::string>* problems = m_viewer.ShaderProblems(record.path);
+        if (widgets::BeginProperties("shader"))
         {
-            Json::StreamWriterBuilder builder;
-            builder["indentation"] = "";
-            return Json::writeString(builder, value);
-        }
-        const std::string text = value.asString();
-        if (text.empty())
-            return std::string("None");
-        if (const std::optional<Guid> guid = Guid::Parse(text))
-        {
-            const std::string path = m_viewer.AssetPath(*guid);
-            return path.empty() ? "Missing (" + text.substr(0, 8) + ")" : NameOf(path);
-        }
-        return text;
-    };
-    if (root->IsNested())
-        ImGui::Text("A variant of %s", NameOf(m_viewer.AssetPath(root->prefab)).c_str());
-
-    // The root's components, read-only (edited in prefab mode).
-    ImGui::BeginDisabled();
-    for (const ComponentData& component : root->components)
-    {
-        ImGui::PushID(component.id.c_str());
-        if (widgets::ComponentHeader(ComponentLabel(component.Type()).c_str()) && widgets::BeginProperties("fields"))
-        {
-            if (component.fields.empty())
+            widgets::PropertyLabel("State");
+            if (!m_viewer.CanCompileShaders())
+                ImGui::TextWrapped("Can't be compiled here (it needs the engine's source folder); materials using it draw as Standard.");
+            else if (m_viewer.ShadersCompiling())
+                ImGui::TextUnformatted("Compiling...");
+            else if (problems && !problems->empty())
+                ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "Not compiled: see below and the Console");
+            else if (compiled)
+                ImGui::TextUnformatted("Compiled");
+            else
+                ImGui::TextUnformatted("Not compiled");
+            if (compiled)
             {
-                widgets::PropertyLabel("");
-                ImGui::TextUnformatted("(nothing set)");
-            }
-            for (const std::string& field : component.fields.getMemberNames())
-            {
-                const std::string label = component.Type() == "StaticMesh" && field == "mesh" ? "Mesh" : field;
-                InfoRow(label.c_str(), "%s", valueText(component.fields[field]).c_str());
+                InfoRow("Name", "%s", compiled->header.name.c_str());
+                InfoRow("Shading Model", "%s", ShadingModelName(compiled->header.model));
             }
             widgets::EndProperties();
         }
-        ImGui::PopID();
-    }
-    ImGui::EndDisabled();
-    if (root->components.empty() && !root->IsNested())
-        ImGui::TextDisabled("No components on the root.");
-
-    // What's inside it.
-    size_t children = 0;
-    for (const PrefabEntityData& entity : m_prefabView->entities)
-        children += &entity != root ? 1 : 0;
-    if (children > 0 && widgets::ComponentHeader("Inside"))
-    {
-        for (const PrefabEntityData& entity : m_prefabView->entities)
+        if (problems && !problems->empty())
         {
-            if (&entity == root)
-                continue;
-            const int depth = int(std::count(entity.parent.begin(), entity.parent.end(), '/'));
-            ImGui::Indent(float(depth + 1) * 12.f * m_scale);
-            const std::string name = !entity.name.empty() ? entity.name : entity.IsNested() ? NameOf(m_viewer.AssetPath(entity.prefab)) : entity.id;
-            if (entity.IsNested())
-                ImGui::TextColored(kPrefabTextColour, "%s", name.c_str());
-            else
-                ImGui::TextUnformatted(name.c_str());
-            ImGui::Unindent(float(depth + 1) * 12.f * m_scale);
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.55f, 0.5f, 1.f));
+            for (const std::string& problem : *problems)
+                ImGui::TextWrapped("%s", problem.c_str());
+            ImGui::PopStyleColor();
+            if (compiled)
+                ImGui::TextDisabled("The last version that compiled keeps running meanwhile.");
+        }
+        if (compiled && widgets::ComponentHeader("Properties") && widgets::BeginProperties("properties"))
+        {
+            for (const ShaderProperty& p : compiled->header.properties)
+            {
+                if (p.engine)
+                    continue;   // (a Terrain shader's layers, listed once below)
+                const char* type = p.type == ShaderPropertyType::Texture ? "texture"
+                    : p.type == ShaderPropertyType::Color ? "color" : p.type == ShaderPropertyType::Toggle ? "toggle" : "float";
+                InfoRow(p.label.c_str(), "%s %s", type, p.name.c_str());
+            }
+            if (compiled->header.terrain)
+                InfoRow("Layers", "%d, from the Terrain's Layers (TerrainLayers)", kTerrainLayers);
+            widgets::EndProperties();
         }
     }
-    ImGui::Spacing();
-    ImGui::TextDisabled("Open it in prefab edit mode to change it.");
-}
+
+    void Editor::DrawPrefabInspector(const AssetRecord& record)
+    {
+        if (m_prefabViewGuid != record.guid || m_prefabViewRead != m_viewer.AssetsVersion())
+        {
+            m_prefabViewGuid = record.guid;
+            m_prefabViewRead = m_viewer.AssetsVersion();
+            PrefabFileData data;
+            m_prefabView.reset();
+            if (m_viewer.ReadPrefabFile(record.path, data))
+                m_prefabView = std::move(data);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kEditorAccent));
+        const bool open = ImGui::Button("Open Prefab", ImVec2(-FLT_MIN, 0.f));
+        ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("Edit it in prefab edit mode (or double-click it in the Explorer).");
+        if (open)
+        {
+            OpenPrefab(record.guid);
+            return;
+        }
+        ImGui::Spacing();
+        const PrefabEntityData* root = m_prefabView ? m_prefabView->Root() : nullptr;
+        if (!root)
+        {
+            ImGui::TextWrapped("This prefab can't be read (the Console says why).");
+            return;
+        }
+        // A value as shown: an asset's name, or the JSON as written.
+        auto valueText = [&](const Json::Value& value) {
+            if (value.isString())
+            {
+                const std::string text = value.asString();
+                if (text.empty())
+                    return std::string("None");
+                if (const std::optional<Guid> guid = Guid::Parse(text))
+                {
+                    const std::string path = m_viewer.AssetPath(*guid);
+                    return path.empty() ? "Missing (" + text.substr(0, 8) + ")" : NameOf(path);
+                }
+                return text;
+            }
+            Json::StreamWriterBuilder builder;
+            builder["indentation"] = "";
+            return Json::writeString(builder, value);
+        };
+        if (root->IsNested())
+            ImGui::Text("A variant of %s", NameOf(m_viewer.AssetPath(root->prefab)).c_str());
+
+        // The root's components, read-only (edited in prefab mode).
+        ImGui::BeginDisabled();
+        for (const ComponentData& component : root->components)
+        {
+            ImGui::PushID(component.id.c_str());
+            if (widgets::ComponentHeader(ComponentLabel(component.Type()).c_str()) && widgets::BeginProperties("fields"))
+            {
+                if (component.fields.empty())
+                {
+                    widgets::PropertyLabel("");
+                    ImGui::TextUnformatted("(nothing set)");
+                }
+                for (const std::string& field : component.fields.getMemberNames())
+                {
+                    const std::string label = component.Type() == "StaticMesh" && field == "mesh" ? "Mesh" : field;
+                    InfoRow(label.c_str(), "%s", valueText(component.fields[field]).c_str());
+                }
+                widgets::EndProperties();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndDisabled();
+        if (root->components.empty() && !root->IsNested())
+            ImGui::TextDisabled("No components on the root.");
+
+        // What's inside it.
+        size_t children = 0;
+        for (const PrefabEntityData& entity : m_prefabView->entities)
+            children += &entity != root ? 1 : 0;
+        if (children > 0 && widgets::ComponentHeader("Inside"))
+        {
+            for (const PrefabEntityData& entity : m_prefabView->entities)
+            {
+                if (&entity == root)
+                    continue;
+                const int depth = int(std::count(entity.parent.begin(), entity.parent.end(), '/'));
+                ImGui::Indent(float(depth + 1) * 12.f * m_scale);
+                const std::string name = !entity.name.empty() ? entity.name : entity.IsNested() ? NameOf(m_viewer.AssetPath(entity.prefab)) : entity.id;
+                if (entity.IsNested())
+                    ImGui::TextColored(kPrefabTextColour, "%s", name.c_str());
+                else
+                    ImGui::TextUnformatted(name.c_str());
+                ImGui::Unindent(float(depth + 1) * 12.f * m_scale);
+            }
+        }
+        ImGui::Spacing();
+        ImGui::TextDisabled("Open it in prefab edit mode to change it.");
+    }
 }

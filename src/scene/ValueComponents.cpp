@@ -23,18 +23,17 @@ namespace ray
 {
     namespace
     {
-float3 ColourField(const ValueType& type, const Json::Value& fields, const char* name)
-{
-    // Just this field, checked as WithDefaults checks it (which remade every field of the
-    // component: most of the cost of a light changed from code each frame, 2026-11-08).
-    size_t nameLength = std::strlen(name);
-    const Json::Value* given = fields.isObject() ? fields.find(name, name + nameLength) : nullptr;
-    std::string error;
-    if (given && CheckValueField(type, name, *given, error))
-        return float3((*given)[0].asFloat(), (*given)[1].asFloat(), (*given)[2].asFloat());
-    const ValueField* field = FindValueField(type, name);
-    return field ? float3(field->defaults[0], field->defaults[1], field->defaults[2]) : float3(0.f);
-}
+        float3 ColourField(const ValueType& type, const Json::Value& fields, const char* name)
+        {
+            // Just this field, checked as WithDefaults checks it (which remade every field of the
+            // component: most of the cost of a light changed from code each frame, 2026-11-08).
+            const Json::Value* given = fields.isObject() ? fields.find(name, name + std::strlen(name)) : nullptr;
+            std::string error;
+            if (given && CheckValueField(type, name, *given, error))
+                return float3((*given)[0].asFloat(), (*given)[1].asFloat(), (*given)[2].asFloat());
+            const ValueField* field = FindValueField(type, name);
+            return field ? float3(field->defaults[0], field->defaults[1], field->defaults[2]) : float3(0.f);
+        }
 
         const ValueType& HeightFogType();
 
@@ -1229,56 +1228,56 @@ float3 ColourField(const ValueType& type, const Json::Value& fields, const char*
             entity.set<Water>(water);
         }
 
-const ValueType& WaterType()
-{
-    // As Unity HDRP's Water Surface, in fewer settings (2026-10-16).
-    static const ValueType type = [] {
-        ValueType made = {
-            "Water",
-            "Water",
-            {
-                { "enabled", "Enabled", ValueKind::Toggle, { 1.f }, 0.f, 1.f, 0.f, "", "Switch the water on or off." },
-                { "mode", "Mode", ValueKind::Choice, { 1.f }, 0.f, 0.f, 0.f, "",   // (Ocean by default: 2026-10-17)
-                    "Plane: a patch of water Width by Length metres around this entity (ponds, pools, a lake), turned "
-                    "and scaled with it; as many as you like. Ocean: water to the horizon around the camera, level at "
-                    "this entity's height (one per scene; the default). The engine makes the water's tiles itself.",
-                    "Plane|Ocean" },
-                { "width", "Width", ValueKind::Number, { 20.f }, 0.1f, 100000.f, 0.1f, "%.1f m",
-                    "Plane: how wide the water is along this entity's X, in metres, times its X scale. The tiles are "
-                    "made again to fit, so the waves never stretch." },
-                { "length", "Length", ValueKind::Number, { 20.f }, 0.1f, 100000.f, 0.1f, "%.1f m",
-                    "Plane: how long the water is along this entity's Z, in metres, times its Z scale." },
-                { "underwaterBounces", "Underwater Bounces", ValueKind::Choice, { 0.f }, 0.f, 0.f, 0.f, "",
-                    "How many times light bounces on its way from what you see through the water (the seabed, "
-                    "rocks under it): fewer is faster and darker in the bounce light under water, where the water "
-                    "dims it anyway. Global follows Edit > Graphics Settings > Bounces; a number is never more than that "
-                    "(higher ones are greyed out). With several Waters, the lowest set counts. Also counts for "
-                    "what's seen through solid glass.",
-                    "Global|1|2|3|4" },
-                { "shader", "Shader", ValueKind::Shader, { 0.f }, 0.f, 0.f, 0.f, "",
-                    "What the water looks like: Water (waves simulated from a swell and the wind; new Waters start on it), Water Simple "
-                    "(a few waves set by hand), or a copy of either of your own. Its settings show "
-                    "below and belong to this Water (decision 0006); switching shader keeps them.",
-                    "Water" },
-            },
-            &SetWater,
-            [](flecs::entity entity) { entity.remove<Water>(); },
-            [](flecs::entity entity) { return entity.owns<Water>(); },
-        };
-        // A new Water starts on the Water shader (2026-10-21); one saved with no shader is
-        // still Water Simple, as it always was. (kWaterRealisticShader: the scene library
-        // doesn't see the shaders'; a test holds them equal.)
-        for (ValueField& field : made.fields)
+        const ValueType& WaterType()
         {
-            if (std::strcmp(field.name, "shader") == 0)
-                field.makeDefault = [] { return Json::Value(kNewWaterShader); };
-            if (std::strcmp(field.name, "underwaterBounces") == 0)
-                field.upToGlobalBounces = true;
+            // As Unity HDRP's Water Surface, in fewer settings (2026-10-16).
+            static const ValueType type = [] {
+            ValueType made = {
+                "Water",
+                "Water",
+                {
+                    { "enabled", "Enabled", ValueKind::Toggle, { 1.f }, 0.f, 1.f, 0.f, "", "Switch the water on or off." },
+                    { "mode", "Mode", ValueKind::Choice, { 1.f }, 0.f, 0.f, 0.f, "",   // (Ocean by default: 2026-10-17)
+                        "Plane: a patch of water Width by Length metres around this entity (ponds, pools, a lake), turned "
+                        "and scaled with it; as many as you like. Ocean: water to the horizon around the camera, level at "
+                        "this entity's height (one per scene; the default). The engine makes the water's tiles itself.",
+                        "Plane|Ocean" },
+                    { "width", "Width", ValueKind::Number, { 20.f }, 0.1f, 100000.f, 0.1f, "%.1f m",
+                        "Plane: how wide the water is along this entity's X, in metres, times its X scale. The tiles are "
+                        "made again to fit, so the waves never stretch." },
+                    { "length", "Length", ValueKind::Number, { 20.f }, 0.1f, 100000.f, 0.1f, "%.1f m",
+                        "Plane: how long the water is along this entity's Z, in metres, times its Z scale." },
+                    { "underwaterBounces", "Underwater Bounces", ValueKind::Choice, { 0.f }, 0.f, 0.f, 0.f, "",
+                        "How many times light bounces on its way from what you see through the water (the seabed, "
+                        "rocks under it): fewer is faster and darker in the bounce light under water, where the water "
+                        "dims it anyway. Global follows Edit > Graphics Settings > Bounces; a number is never more than that "
+                        "(higher ones are greyed out). With several Waters, the lowest set counts. Also counts for "
+                        "what's seen through solid glass.",
+                        "Global|1|2|3|4" },
+                    { "shader", "Shader", ValueKind::Shader, { 0.f }, 0.f, 0.f, 0.f, "",
+                        "What the water looks like: Water (waves simulated from a swell and the wind; new Waters start on it), Water Simple "
+                        "(a few waves set by hand), or a copy of either of your own. Its settings show "
+                        "below and belong to this Water (decision 0006); switching shader keeps them.",
+                        "Water" },
+                },
+                &SetWater,
+                [](flecs::entity entity) { entity.remove<Water>(); },
+                [](flecs::entity entity) { return entity.owns<Water>(); },
+            };
+            // A new Water starts on the Water shader (2026-10-21); one saved with no shader is
+            // still Water Simple, as it always was. (kWaterRealisticShader: the scene library
+            // doesn't see the shaders'; a test holds them equal.)
+            for (ValueField& field : made.fields)
+            {
+                if (std::strcmp(field.name, "shader") == 0)
+                    field.makeDefault = [] { return Json::Value(kNewWaterShader); };
+                if (std::strcmp(field.name, "underwaterBounces") == 0)
+                    field.upToGlobalBounces = true;
+            }
+            return made;
+            }();
+            return type;
         }
-        return made;
-    }();
-    return type;
-}
     }
 
     namespace
@@ -2130,29 +2129,29 @@ const ValueType& WaterType()
             return name == "roughness" ? kRoughnessMapProperty : name == "metallic" ? kMetallicMapProperty : "HeightMap";
         }
 
-void LayerTextureChanged(Json::Value& entry, const char* field, const std::string& before, const std::string& fileName)
-{
-    const std::string chosen = entry[field].isString() ? entry[field].asString() : std::string();
-    const std::string own = field;
-    entry[own + "Channel"] = "Red";
-    entry[own + "Invert"] = false;
-    if (chosen.empty())
-        return;
-    static const char* kNames[] = { "Red", "Green", "Blue", "Alpha" };
-    const std::string other = own == "roughness" ? "roughness" : own == "metallic" ? "metallic" : "height";
-    for (const ChannelPick& pick : ChannelPicksForTexture(fileName, LayerMapProperty(field)))
-    {
-        if (other != own)
+        void LayerTextureChanged(Json::Value& entry, const char* field, const std::string& before, const std::string& fileName)
         {
-            const std::string held = entry[other].isString() ? entry[other].asString() : std::string();
-            if (!held.empty() && (before.empty() || held != before))
-                continue;   // (the other slot keeps a texture of its own)
-            entry[other] = chosen;
+            const std::string chosen = entry[field].isString() ? entry[field].asString() : std::string();
+            const std::string own = field;
+            entry[own + "Channel"] = "Red";
+            entry[own + "Invert"] = false;
+            if (chosen.empty())
+                return;
+            static const char* kNames[] = { "Red", "Green", "Blue", "Alpha" };
+            for (const ChannelPick& pick : ChannelPicksForTexture(fileName, LayerMapProperty(field)))
+            {
+                const std::string other = pick.property == kRoughnessMapProperty ? "roughness" : pick.property == kMetallicMapProperty ? "metallic" : "height";
+                if (other != own)
+                {
+                    const std::string held = entry[other].isString() ? entry[other].asString() : std::string();
+                    if (!held.empty() && (before.empty() || held != before))
+                        continue;   // (the other slot keeps a texture of its own)
+                    entry[other] = chosen;
+                }
+                entry[other + "Channel"] = kNames[pick.channel & 3u];
+                entry[other + "Invert"] = pick.invert;
+            }
         }
-        entry[other + "Channel"] = kNames[pick.channel & 3u];
-        entry[other + "Invert"] = pick.invert;
-    }
-}
 
         ValueField LayerMapField(const char* name, const char* label, const char* tooltip)
         {
@@ -2308,24 +2307,24 @@ void LayerTextureChanged(Json::Value& entry, const char* field, const std::strin
             std::unordered_map<std::string, RecordedValues> entries;
         };
 
-void Record(flecs::entity entity, const char* type, const Json::Value* fields, bool present)
-{
-    flecs::world world = entity.world();
-    const flecs::entity component = world.component<ValueRecord>();
-    if (!component.has(flecs::OnInstantiate, flecs::DontInherit))
-        component.add(flecs::OnInstantiate, flecs::DontInherit);
-    if (!fields)
-    {
-        if (ValueRecord* record = entity.try_get_mut<ValueRecord>())
-            record->entries.erase(type);
-        return;
-    }
-    RecordedValues& entry = entity.ensure<ValueRecord>().entries[type];
-    entry.present = present;
-    if (&entry.fields != fields)   // (edited in place: OwnRecord)
-        entry.fields = *fields;
-    entry.packed.clear();
-}
+        void Record(flecs::entity entity, const char* type, const Json::Value* fields, bool present)
+        {
+            flecs::world world = entity.world();
+            const flecs::entity component = world.component<ValueRecord>();
+            if (!component.has(flecs::OnInstantiate, flecs::DontInherit))
+                component.add(flecs::OnInstantiate, flecs::DontInherit);
+            if (!fields)
+            {
+                if (ValueRecord* record = entity.try_get_mut<ValueRecord>())
+                    record->entries.erase(type);
+                return;
+            }
+            RecordedValues& entry = entity.ensure<ValueRecord>().entries[type];
+            entry.present = present;
+            if (&entry.fields != fields)   // (edited in place: OwnRecord)
+                entry.fields = *fields;
+            entry.packed.clear();
+        }
 
         using ComponentIdOf = flecs::entity_t (*)(flecs::world&);
         const std::unordered_map<std::string, ComponentIdOf>& EngineComponentIds()
@@ -2428,39 +2427,31 @@ void Record(flecs::entity entity, const char* type, const Json::Value* fields, b
         return types;
     }
 
-const Json::Value* CurrentValues(flecs::entity entity, const ValueType& type)
-{
-    flecs::entity e = entity;
-    auto isa = flecs::IsA;
-    for (int depth = 0; e && depth < 32; ++depth)
+    const Json::Value* CurrentValues(flecs::entity entity, const ValueType& type)
     {
-        if (const ValueRecord* record = e.try_get<ValueRecord>())
+        flecs::entity e = entity;
+        for (int depth = 0; e && depth < 32; ++depth)
         {
-            if (const auto found = record->entries.find(type.type); found != record->entries.end())
-            {
-                if (found->second.present)
-                {
-                    return &found->second.fields;
-                }
-            }
+            if (const ValueRecord* record = e.try_get<ValueRecord>())
+                if (const auto found = record->entries.find(type.type); found != record->entries.end())
+                    return found->second.present ? &found->second.fields : nullptr;
+            e = e.target(flecs::IsA);
         }
-        e = e.target(isa);
+        return nullptr;
     }
-    return nullptr;
-}
 
-const RecordedValues* CurrentRecord(flecs::entity entity, const ValueType& type)
-{
-    flecs::entity e = entity;
-    for (int depth = 0; e && depth < 32; ++depth)
+    const RecordedValues* CurrentRecord(flecs::entity entity, const ValueType& type)
     {
-        if (const ValueRecord* record = e.try_get<ValueRecord>())
-            if (const auto& found = record->entries.find(type.type); found != record->entries.end())
-                return found->second.present ? &found->second : nullptr;
-        e = e.target(flecs::IsA);
+        flecs::entity e = entity;
+        for (int depth = 0; e && depth < 32; ++depth)
+        {
+            if (const ValueRecord* record = e.try_get<ValueRecord>())
+                if (const auto found = record->entries.find(type.type); found != record->entries.end())
+                    return found->second.present ? &found->second : nullptr;
+            e = e.target(flecs::IsA);
+        }
+        return nullptr;
     }
-    return nullptr;
-}
 
     RecordedValues* OwnRecord(flecs::entity entity, const ValueType& type)
     {
@@ -2498,24 +2489,17 @@ const RecordedValues* CurrentRecord(flecs::entity entity, const ValueType& type)
         return true;
     }
 
-void RetireValueType(const std::string& type)
-{
-    std::string existingType; // Cache the string construction
-    for (ValueType& existing : AllValueTypes())
+    void RetireValueType(const std::string& type)
     {
-        if (!existing.fromProjectCode)
-            continue;
-
-        existingType = existing.type; // Assign once inside the loop
-        if (existingType == type)
-        {
-            existing.retired = true;
-            existing.set = [](flecs::entity, const Json::Value&, bool) {};
-            existing.remove = [](flecs::entity) {};
-            existing.owns = [](flecs::entity) { return false; };
-        }
+        for (ValueType& existing : AllValueTypes())
+            if (existing.fromProjectCode && std::string(existing.type) == type)
+            {
+                existing.retired = true;
+                existing.set = [](flecs::entity, const Json::Value&, bool) {};
+                existing.remove = [](flecs::entity) {};
+                existing.owns = [](flecs::entity) { return false; };
+            }
     }
-}
 
     const ValueType* FindValueType(const std::string& type)
     {
@@ -2533,129 +2517,112 @@ void RetireValueType(const std::string& type)
         return nullptr;
     }
 
-Json::Value DefaultValue(const ValueField& field)
-{
-    switch (field.kind)
+    Json::Value DefaultValue(const ValueField& field)
     {
-    case ValueKind::Toggle:
-        return field.defaults[0] != 0.f;
-    case ValueKind::Whole:
-        return int(field.defaults[0]);
-    case ValueKind::Choice:
-    {
-        const auto& names = ChoiceNames(field);
-        const size_t i = size_t(field.defaults[0]);
-        return i < names.size() ? names[i] : std::string();
+        switch (field.kind)
+        {
+        case ValueKind::Toggle:
+            return field.defaults[0] != 0.f;
+        case ValueKind::Whole:
+            return int(field.defaults[0]);
+        case ValueKind::Choice:
+        {
+            const std::vector<std::string> names = ChoiceNames(field);
+            const size_t i = size_t(field.defaults[0]);
+            return i < names.size() ? names[i] : std::string();
+        }
+        case ValueKind::Shader:
+            return field.makeDefault ? field.makeDefault() : Json::Value(std::string());   // (a new component's shader)
+        case ValueKind::Text:
+            return std::string(field.defaultText ? field.defaultText : "");
+        case ValueKind::Material:
+        case ValueKind::Id:
+        case ValueKind::Texture:
+        case ValueKind::Heightmap:
+        case ValueKind::Prefab:
+        case ValueKind::Scene:
+        case ValueKind::Sound:
+        case ValueKind::Mesh:
+        case ValueKind::Lookup:
+        case ValueKind::Clip:
+        case ValueKind::Font:
+        case ValueKind::Object:
+        case ValueKind::Bone:
+        case ValueKind::LayerRef:
+            return std::string();
+        case ValueKind::List:
+            return field.makeDefault ? field.makeDefault() : Json::Value(Json::arrayValue);
+        case ValueKind::Colour:
+        case ValueKind::Vector:
+        {
+            Json::Value colour(Json::arrayValue);
+            for (int i = 0; i < 3; ++i)
+                colour.append(field.defaults[i]);
+            return colour;
+        }
+        case ValueKind::Number:
+        default:
+            return field.defaults[0];
+        }
     }
-    case ValueKind::Shader:
-        return field.makeDefault ? field.makeDefault() : Json::Value(std::string());   // (a new component's shader)
-    case ValueKind::Text:
-        return std::string(field.defaultText ? field.defaultText : "");
-    case ValueKind::Material:
-    case ValueKind::Id:
-    case ValueKind::Texture:
-    case ValueKind::Heightmap:
-    case ValueKind::Prefab:
-    case ValueKind::Scene:
-    case ValueKind::Sound:
-    case ValueKind::Mesh:
-    case ValueKind::Lookup:
-    case ValueKind::Clip:
-    case ValueKind::Font:
-    case ValueKind::Object:
-    case ValueKind::Bone:
-    case ValueKind::LayerRef:
-        return std::string();
-    case ValueKind::List:
-        return field.makeDefault ? field.makeDefault() : Json::Value(Json::arrayValue);
-    case ValueKind::Colour:
-    case ValueKind::Vector:
-    {
-        Json::Value colour(Json::arrayValue);
-        for (int i = 0; i < 3; ++i)
-            colour.append(field.defaults[i]);
-        return colour;
-    }
-    case ValueKind::Number:
-    default:
-        return field.defaults[0];
-    }
-}
 
-Json::Value WithDefaults(const ValueType& type, const Json::Value& fields)
-{
-    Json::Value out(Json::objectValue);
-    const bool isFieldsObject = fields.isObject();
-    const size_t fieldCount = type.fields.size();
-    for (size_t i = 0; i < fieldCount; ++i)
+    Json::Value WithDefaults(const ValueType& type, const Json::Value& fields)
     {
-        const ValueField& field = type.fields[i];
-        std::string error;
-        const bool has = isFieldsObject && fields.isMember(field.name);
-        if (has && CheckValueField(type, field.name, fields[field.name], error))
+        Json::Value out(Json::objectValue);
+        for (const ValueField& field : type.fields)
         {
-            out[field.name] = fields[field.name];
+            std::string error;
+            const bool has = fields.isObject() && fields.isMember(field.name);
+            out[field.name] = has && CheckValueField(type, field.name, fields[field.name], error) ? fields[field.name] : DefaultValue(field);
         }
-        else
-        {
-            out[field.name] = DefaultValue(field);
-        }
+        // Fields this engine doesn't know are kept (a newer engine's).
+        if (fields.isObject())
+            for (const std::string& name : fields.getMemberNames())
+                if (!FindValueField(type, name))
+                    out[name] = fields[name];
+        return out;
     }
-    // Fields this engine doesn't know are kept (a newer engine's).
-    if (isFieldsObject)
-    {
-        for (const std::string& name : fields.getMemberNames())
-        {
-            if (!FindValueField(type, name))
-            {
-                out[name] = fields[name];
-            }
-        }
-    }
-    return out;
-}
 
-bool CheckValueField(const ValueType& type, const std::string& name, const Json::Value& value, std::string& error)
-{
-    const ValueField* field = FindValueField(type, name);
-    // A shader setting (decision 0006): a number, true or false, a colour, or a texture's GUID;
-    // which kind the shader wants is its header's business (a mismatch reads as its default).
-    if (!field && HoldsShaderSettings(type) && name.rfind(kShaderFieldPrefix, 0) == 0 && name.size() > std::strlen(kShaderFieldPrefix))
+    bool CheckValueField(const ValueType& type, const std::string& name, const Json::Value& value, std::string& error)
     {
-        const bool isNumericOrBool = value.isNumeric() || value.isBool();
-        const bool colour = value.isArray() && value.size() == 3 && value[0].isNumeric() && value[1].isNumeric() && value[2].isNumeric();
-        const bool texture = value.isString() && (value.asString().empty() || Guid::Parse(value.asString()));
-        if (isNumericOrBool || colour || texture)
-            return true;
-        error = name.substr(std::strlen(kShaderFieldPrefix)) + " is a number, true or false, three numbers, or a texture's GUID";
-        return false;
+        const ValueField* field = FindValueField(type, name);
+        // A shader setting (decision 0006): a number, true or false, a colour, or a texture's GUID;
+        // which kind the shader wants is its header's business (a mismatch reads as its default).
+        if (!field && HoldsShaderSettings(type) && name.rfind(kShaderFieldPrefix, 0) == 0 && name.size() > std::strlen(kShaderFieldPrefix))
+        {
+            const bool colour = value.isArray() && value.size() == 3 && value[0].isNumeric() && value[1].isNumeric() && value[2].isNumeric();
+            const bool texture = value.isString() && (value.asString().empty() || Guid::Parse(value.asString()));
+            if (value.isNumeric() || value.isBool() || colour || texture)
+                return true;
+            error = name.substr(std::strlen(kShaderFieldPrefix)) + " is a number, true or false, three numbers, or a texture's GUID";
+            return false;
+        }
+        // A link to a Theme value (game UI U4b, scene/Theme.h): "<field>@theme", the link or "" (none).
+        static const std::string linkSuffix = "@theme";
+        if (!field && name.size() > linkSuffix.size() && name.compare(name.size() - linkSuffix.size(), linkSuffix.size(), linkSuffix) == 0)
+        {
+            const ValueField* linked = FindValueField(type, name.substr(0, name.size() - linkSuffix.size()));
+            if (linked && value.isString())
+                return true;
+            error = linked ? name + " is a Theme value's link (\"<theme GUID>/<value id>\") or \"\"" : std::string(type.label) + " has no field \"" + name + "\"";
+            return false;
+        }
+        if (!field)
+        {
+            // With the names it does have: whoever asked (an agent, most often) guessed one, and
+            // would guess again ("color" for "colour": the author's agentTest, 2026-11-26).
+            error = std::string(type.label) + " has no field \"" + name + "\"";
+            std::string names;
+            for (const ValueField& known : type.fields)
+                names += (names.empty() ? "" : ", ") + std::string(known.name);
+            if (!names.empty())
+                error += ". Its fields: " + names;
+            if (HoldsShaderSettings(type))
+                error += std::string(names.empty() ? ". " : "; ") + "its shader's settings as \"" + kShaderFieldPrefix + "<Name>\"";
+            return false;
+        }
+        return CheckFieldValue(*field, value, error);
     }
-    // A link to a Theme value (game UI U4b, scene/Theme.h): "<field>@theme", the link or "" (none).
-    static const std::string linkSuffix = "@theme";
-    if (!field && name.size() > linkSuffix.size() && name.compare(name.size() - linkSuffix.size(), linkSuffix.size(), linkSuffix) == 0)
-    {
-        const ValueField* linked = FindValueField(type, name.substr(0, name.size() - linkSuffix.size()));
-        if (linked && value.isString())
-            return true;
-        error = linked ? name + " is a Theme value's link (\"<theme GUID>/<value id>\") or \"\"" : std::string(type.label) + " has no field \"" + name + "\"";
-        return false;
-    }
-    if (!field)
-    {
-        // With the names it does have: whoever asked (an agent, most often) guessed one, and
-        // would guess again ("color" for "colour": the author's agentTest, 2026-11-26).
-        error = std::string(type.label) + " has no field \"" + name + "\"";
-        std::string names;
-        for (const ValueField& known : type.fields)
-            names += (names.empty() ? "" : ", ") + std::string(known.name);
-        if (!names.empty())
-            error += ". Its fields: " + names;
-        if (HoldsShaderSettings(type))
-            error += std::string(names.empty() ? ". " : "; ") + "its shader's settings as \"" + kShaderFieldPrefix + "<Name>\"";
-        return false;
-    }
-    return CheckFieldValue(*field, value, error);
-}
 
     bool CheckFieldValue(const ValueField& f, const Json::Value& value, std::string& error)
     {
@@ -2767,60 +2734,58 @@ bool CheckValueField(const ValueType& type, const std::string& name, const Json:
         }
     }
 
-std::vector<std::string> ChoiceNames(const ValueField& field)
-{
-    std::vector<std::string> names;
-    names.reserve(8); // Pre-allocate with a reasonable default size
-    std::string name;
-    for (const char* c = field.choices; *c; ++c)
+    std::vector<std::string> ChoiceNames(const ValueField& field)
     {
-        if (*c == '|')
+        std::vector<std::string> names;
+        std::string name;
+        for (const char* c = field.choices; *c; ++c)
         {
-            names.push_back(name);
-            name.clear();
+            if (*c == '|')
+            {
+                names.push_back(name);
+                name.clear();
+            }
+            else
+                name += *c;
         }
-        else
-            name += *c;
+        if (!name.empty() || !names.empty())
+            names.push_back(name);
+        return names;
     }
-    if (!name.empty() || !names.empty())
-        names.push_back(name);
-    return names;
-}
 
     namespace
     {
         // "field=A|B": whether `value` (the other field's) is one of them; "field!=A|B", whether it's
         // none of them ("field!=": not empty); true without a condition.
-bool Satisfies(const std::string& condition, const std::function<Json::Value(const std::string&)>& valueOf)
-{
-    const size_t equals = condition.find('=');
-    if (condition.empty() || equals == std::string::npos)
-        return true;
-    if (equals > 0 && condition[equals - 1] == '!')
-    {
-        const std::string positive = condition.substr(0, equals - 1) + condition.substr(equals);
-        Json::Value value = valueOf(condition.substr(0, equals - 1));
-        if (value.isNull())
-            value = std::string();
-        return !Satisfies(positive, [&](const std::string&) { return value; });
-    }
-    Json::Value value = valueOf(condition.substr(0, equals));
-    if (value.isBool())
-        value = value.asBool() ? "On" : "Off";   // (a toggle: "shrinkToFit=On")
-    if (!value.isString())
-        return true;
-    const std::string wanted = condition.substr(equals + 1);
-    const std::string valueStr = value.asString();
-    for (size_t start = 0; start <= wanted.size();)
-    {
-        const size_t bar = wanted.find('|', start);
-        const size_t end = bar == std::string::npos ? wanted.size() : bar;
-        if (wanted.compare(start, end - start, valueStr) == 0)
-            return true;
-        start = end + 1;
-    }
-    return false;
-}
+        bool Satisfies(const std::string& condition, const std::function<Json::Value(const std::string&)>& valueOf)
+        {
+            const size_t equals = condition.find('=');
+            if (condition.empty() || equals == std::string::npos)
+                return true;
+            if (equals > 0 && condition[equals - 1] == '!')
+            {
+                const std::string positive = condition.substr(0, equals - 1) + condition.substr(equals);
+                Json::Value value = valueOf(condition.substr(0, equals - 1));
+                if (value.isNull())
+                    value = std::string();
+                return !Satisfies(positive, [&](const std::string&) { return value; });
+            }
+            Json::Value value = valueOf(condition.substr(0, equals));
+            if (value.isBool())
+                value = value.asBool() ? "On" : "Off";   // (a toggle: "shrinkToFit=On")
+            if (!value.isString())
+                return true;
+            const std::string wanted = condition.substr(equals + 1);
+            for (size_t start = 0; start <= wanted.size();)
+            {
+                const size_t bar = wanted.find('|', start);
+                const size_t end = bar == std::string::npos ? wanted.size() : bar;
+                if (wanted.compare(start, end - start, value.asString()) == 0)
+                    return true;
+                start = end + 1;
+            }
+            return false;
+        }
     }
 
     bool FieldShown(const ValueType& type, const ValueField& field, const Json::Value& fields)
@@ -2829,61 +2794,54 @@ bool Satisfies(const std::string& condition, const std::function<Json::Value(con
         return Satisfies(field.shownWhen, [&](const std::string& other) { return filled[other]; });
     }
 
-bool EntryFieldShown(const ValueField& list, const ValueField& field, const Json::Value& entry)
-{
-    return Satisfies(field.shownWhen, [&](const std::string& other) {
-        if (entry.isObject() && entry.isMember(other))
-            return entry[other];
-        if (!list.entries)
+    bool EntryFieldShown(const ValueField& list, const ValueField& field, const Json::Value& entry)
+    {
+        return Satisfies(field.shownWhen, [&](const std::string& other) {
+            if (entry.isObject() && entry.isMember(other))
+                return entry[other];
+            if (list.entries)
+                for (const ValueField& sub : *list.entries)
+                    if (other == sub.name)
+                        return DefaultValue(sub);
             return Json::Value();
-        for (const ValueField& sub : *list.entries)
-            if (other == sub.name)
-                return DefaultValue(sub);
-        return Json::Value();
-    });
-}
+        });
+    }
 
-float NumberField(const ValueType& type, const Json::Value& fields, const char* name)
-{
-    const ValueField* field = FindValueField(type, name);
-    if (!field)
-        return 0.f;
-    if (!fields.isObject() || !fields.isMember(name))
-        return field->defaults[0];
-    const Json::Value& value = fields[name];
-    const float v = value.isNumeric() ? value.asFloat() : field->defaults[0];
-    return std::clamp(v, field->min, field->max);
-}
+    float NumberField(const ValueType& type, const Json::Value& fields, const char* name)
+    {
+        const ValueField* field = FindValueField(type, name);
+        if (!field)
+            return 0.f;
+        const Json::Value value = fields.isObject() && fields.isMember(name) ? fields[name] : Json::Value();
+        const float v = value.isNumeric() ? value.asFloat() : field->defaults[0];
+        return std::clamp(v, field->min, field->max);
+    }
 
-int WholeField(const ValueType& type, const Json::Value& fields, const char* name)
-{
-    const ValueField* field = FindValueField(type, name);
-    if (!field)
-        return 0;
+    int WholeField(const ValueType& type, const Json::Value& fields, const char* name)
+    {
+        const ValueField* field = FindValueField(type, name);
+        if (!field)
+            return 0;
+        const Json::Value value = fields.isObject() && fields.isMember(name) ? fields[name] : Json::Value();
+        const double v = value.isNumeric() ? value.asDouble() : double(field->defaults[0]);
+        return int(std::clamp(std::round(v), double(field->min), double(field->max)));
+    }
 
-    const Json::Value& value = fields.isObject() && fields.isMember(name) ? fields[name] : Json::Value();
-    const double defaultValue = field->defaults[0];
-    const double minValue = field->min;
-    const double maxValue = field->max;
-
-    const double v = value.isNumeric() ? value.asDouble() : defaultValue;
-    return int(std::clamp(std::round(v), minValue, maxValue));
-}
-
-int ChoiceField(const ValueType& type, const Json::Value& fields, const char* name)
-{
-    const ValueField* field = FindValueField(type, name);
-    if (!field)
-        return 0;
-    const Json::Value& value = fields.isObject() && fields.isMember(name) ? fields[name] : Json::Value();
-    if (!value.isString())
-        return int(field->defaults[0]);
-    const std::vector<std::string> names = ChoiceNames(*field);
-    for (size_t i = 0; i < names.size(); ++i)
-        if (names[i] == value.asString())
-            return int(i);
-    return int(field->defaults[0]);   // missing, or a name this engine doesn't know
-}
+    int ChoiceField(const ValueType& type, const Json::Value& fields, const char* name)
+    {
+        const ValueField* field = FindValueField(type, name);
+        if (!field)
+            return 0;
+        const Json::Value value = fields.isObject() && fields.isMember(name) ? fields[name] : Json::Value();
+        if (value.isString())
+        {
+            const std::vector<std::string> names = ChoiceNames(*field);
+            for (size_t i = 0; i < names.size(); ++i)
+                if (names[i] == value.asString())
+                    return int(i);
+        }
+        return int(field->defaults[0]);   // missing, or a name this engine doesn't know
+    }
 
     Guid MaterialField(const Json::Value& fields, const char* name)
     {
@@ -2962,25 +2920,23 @@ int ChoiceField(const ValueType& type, const Json::Value& fields, const char* na
         return out;
     }
 
-void GiveListIds(const ValueField& list, Json::Value& entries)
-{
-    if (!entries.isArray())
-        return;
-    std::set<std::string> taken;
-    for (const Json::Value& entry : entries)
-        if (entry.isObject() && entry["id"].isString())
-            taken.insert(entry["id"].asString());
-    for (Json::ArrayIndex i = 0; i < entries.size(); ++i)
+    void GiveListIds(const ValueField& list, Json::Value& entries)
     {
-        Json::Value& entry = entries[i];
-        if (!entry.isObject())
-            continue;
-        if (entry["id"].isString() && !entry["id"].asString().empty())
-            continue;
-        const std::string place = "entry" + std::to_string(i + 1);
-        entry["id"] = taken.insert(place).second ? Json::Value(place) : NewListEntry(list)["id"];
+        if (!entries.isArray())
+            return;
+        std::set<std::string> taken;
+        for (const Json::Value& entry : entries)
+            if (entry.isObject() && entry["id"].isString())
+                taken.insert(entry["id"].asString());
+        for (Json::ArrayIndex i = 0; i < entries.size(); ++i)
+        {
+            Json::Value& entry = entries[i];
+            if (!entry.isObject() || (entry["id"].isString() && !entry["id"].asString().empty()))
+                continue;
+            const std::string place = "entry" + std::to_string(i + 1);
+            entry["id"] = taken.insert(place).second ? Json::Value(place) : NewListEntry(list)["id"];
+        }
     }
-}
 
     Guid ShaderField(const Json::Value& fields, const char* field)
     {
@@ -2998,21 +2954,14 @@ void GiveListIds(const ValueField& list, Json::Value& entries)
         return false;
     }
 
-Json::Value ShaderSettings(const Json::Value& fields)
-{
-    Json::Value settings(Json::objectValue);
-    const size_t prefixLength = std::strlen(kShaderFieldPrefix);
-    if (!fields.isObject())
-        return settings;
-
-    for (const std::string& name : fields.getMemberNames())
+    Json::Value ShaderSettings(const Json::Value& fields)
     {
-        if (name.size() <= prefixLength || name.rfind(kShaderFieldPrefix, 0) != 0)
-            continue;
-
-        settings[name.substr(prefixLength)] = fields[name];
+        Json::Value settings(Json::objectValue);
+        const size_t prefix = std::strlen(kShaderFieldPrefix);
+        if (fields.isObject())
+            for (const std::string& name : fields.getMemberNames())
+                if (name.size() > prefix && name.rfind(kShaderFieldPrefix, 0) == 0)
+                    settings[name.substr(prefix)] = fields[name];
+        return settings;
     }
-
-    return settings;
-}
 }
