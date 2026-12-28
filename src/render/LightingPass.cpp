@@ -549,7 +549,7 @@ namespace ray
         m_frostVerticalPipeline = create("rayengine/lighting/FrostBlur.hlsl", m_layout, "BlurVertical");
         m_frostReflectAcrossPipeline = create("rayengine/lighting/FrostBlur.hlsl", m_layout, "ReflectAcross");
         m_frostReflectDownPipeline = create("rayengine/lighting/FrostBlur.hlsl", m_layout, "ReflectDown");
-        if (!m_frostTemp || !m_frostMaskPipeline || !m_frostHorizontalPipeline || !m_frostVerticalPipeline)
+        if (!m_frostMaskPipeline || !m_frostHorizontalPipeline || !m_frostVerticalPipeline)
             log::warning("The frosted glass blur's shaders didn't load: frosted glass will look clear in real time.");
         // The reflection layer (sharp reflections step 2): bounce light leaves its light to it, so it is
         // as needed as the passes above.
@@ -1681,7 +1681,7 @@ namespace ray
         // new every frame (2026-12-07: rough glass "all noise over time ... like white noise").
         auto frost = [&]() {
             // (A measurement, Frosted Glass Not Blurred: the picture the blur would read, left as it is.)
-            if (!m_frostTemp || !m_frostMaskPipeline || !m_frostHorizontalPipeline || !m_frostVerticalPipeline || settings.testFrostNotBlurred)
+            if (!m_frostMaskPipeline || !m_frostHorizontalPipeline || !m_frostVerticalPipeline || settings.testFrostNotBlurred)
                 return;
             GpuScope timing(m_profiler, commandList, "Frosted glass");
             // (Each pass reads what the one before wrote, through one binding set: nvrhi places a barrier between two
