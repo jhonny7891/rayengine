@@ -1436,7 +1436,8 @@ namespace ray
                 {
                     if (!IsSurfaceModel(candidate.header.model) && candidate.header.model != ShadingModel::SurfaceEffect)
                         continue;
-                    if (candidate.asset.rfind("Cache/", 0) == 0)
+                    if (candidate.asset.rfind("Cache/", 0) == 0 ||
+                        (candidate.asset.empty() && candidate.header.model != ShadingModel::SurfaceEffect))
                         continue;
                     const bool selected = candidate.header.id == layer.shader;
                     const std::string itemLabel = candidate.header.name + (candidate.asset.empty() ? " (Library)" : " (" + candidate.asset + ")");

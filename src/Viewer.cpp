@@ -4198,36 +4198,79 @@ namespace ray
                     if (!prop.engine)
                         hlsl += formatPropLine(prop, al.prefix);
 
-            hlsl += "#define Surface Base_Surface\n";
-            if (baseShader->header.deform)
-                hlsl += "#define Deform Base_Deform\n";
-            hlsl += "#include \"" + baseShader->include + "\"\n";
-            hlsl += "#undef Surface\n";
-            if (baseShader->header.deform)
-                hlsl += "#undef Deform\n";
+            auto resolveShaderPath = [&](const SurfaceShader& s) -> std::filesystem::path {
+                if (!s.asset.empty())
+                    return m_project->AssetsFolder() / FromUtf8(s.asset);
+                return m_shaderSetup.sourceDir / "shaders" / FromUtf8(s.include);
+            };
+            auto inlineShaderCode = [&](const SurfaceShader& s, const std::string& fnPrefix, const std::vector<ShaderProperty>& props, const std::string& propPrefix) -> std::string {
+                std::string code;
+                if (!ReadTextFile(resolveShaderPath(s), code))
+                    return "";
+                // Poistetaan upotetun shaderin [Shader], [Property] ja [Section] -otsikkorivit
+                std::string stripped;
+                size_t lStart = 0;
+                while (lStart < code.size()) {
+                    size_t lEnd = code.find('\n', lStart);
+                    if (lEnd == std::string::npos) lEnd = code.size();
+                    std::string line = code.substr(lStart, lEnd - lStart);
+                    if (line.find("[Shader]") == std::string::npos &&
+                        line.find("[Property]") == std::string::npos &&
+                        line.find("[Section]") == std::string::npos)
+                        stripped += line + "\n";
+                    lStart = lEnd + 1;
+                }
+                code = std::move(stripped);
+                // Poistetaan muuttuja- ja funktiotörmäykset nimeämällä ne fnPrefix-etuliitteellä
+                auto replaceWord = [](std::string& str, const std::string& from, const std::string& to) {
+                    if (from == to || from.empty()) return;
+                    size_t pos = 0;
+                    while ((pos = str.find(from, pos)) != std::string::npos) {
+                        const bool leftOk = (pos == 0) || !(std::isalnum((unsigned char)str[pos - 1]) || str[pos - 1] == '_');
+                        const size_t endPos = pos + from.size();
+                        const bool rightOk = (endPos >= str.size()) || !(std::isalnum((unsigned char)str[endPos]) || str[endPos] == '_');
+                        if (leftOk && rightOk) {
+                            str.replace(pos, from.size(), to);
+                            pos += to.size();
+                        } else {
+                            pos += from.size();
+                        }
+                    }
+                };
+                // Etsitään kaikki tiedostossa määritellyt apufunktiot ja nimetään ne fnPrefix-etuliitteellä
+                std::vector<std::string> localFuncs = { "Surface", "SurfaceEffect", "Deform", "Opacity" };
+                size_t scan = 0;
+                while (scan < code.size()) {
+                    size_t paren = code.find('(', scan);
+                    if (paren == std::string::npos) break;
+                    size_t endId = paren;
+                    while (endId > 0 && std::isspace((unsigned char)code[endId - 1])) --endId;
+                    size_t startId = endId;
+                    while (startId > 0 && (std::isalnum((unsigned char)code[startId - 1]) || code[startId - 1] == '_')) --startId;
+                    if (startId < endId && startId > 0) {
+                        std::string fnName = code.substr(startId, endId - startId);
+                        size_t pre = startId;
+                        while (pre > 0 && std::isspace((unsigned char)code[pre - 1])) --pre;
+                        if (pre > 0 && (std::isalnum((unsigned char)code[pre - 1]) || code[pre - 1] == '_' || code[pre - 1] == '>')) {
+                            if (fnName != "if" && fnName != "for" && fnName != "while" && fnName != "switch" && fnName != "return")
+                                localFuncs.push_back(fnName);
+                        }
+                    }
+                    scan = paren + 1;
+                }
+                std::sort(localFuncs.begin(), localFuncs.end());
+                localFuncs.erase(std::unique(localFuncs.begin(), localFuncs.end()), localFuncs.end());
+                for (const std::string& fn : localFuncs)
+                    replaceWord(code, fn, fnPrefix + fn);
+                for (const ShaderProperty& prop : props)
+                    if (!prop.engine && !propPrefix.empty())
+                        replaceWord(code, prop.name, propPrefix + prop.name);
+                return code + "\n";
+            };
 
+            hlsl += inlineShaderCode(*baseShader, "Base_", baseShader->header.properties, "");
             for (const ActiveLayer& al : active)
-            {
-                for (const ShaderProperty& prop : al.shader->header.properties)
-                    if (!prop.engine)
-                        hlsl += "#define " + prop.name + " " + al.prefix + prop.name + "\n";
-                if (al.shader->header.model == ShadingModel::SurfaceEffect)
-                    hlsl += "#define SurfaceEffect " + al.prefix + "SurfaceEffect\n";
-                else
-                    hlsl += "#define Surface " + al.prefix + "Surface\n";
-                if (al.shader->header.deform)
-                    hlsl += "#define Deform " + al.prefix + "Deform\n";
-                hlsl += "#include \"" + al.shader->include + "\"\n";
-                if (al.shader->header.model == ShadingModel::SurfaceEffect)
-                    hlsl += "#undef SurfaceEffect\n";
-                else
-                    hlsl += "#undef Surface\n";
-                if (al.shader->header.deform)
-                    hlsl += "#undef Deform\n";
-                for (const ShaderProperty& prop : al.shader->header.properties)
-                    if (!prop.engine)
-                        hlsl += "#undef " + prop.name + "\n";
-            }
+                hlsl += inlineShaderCode(*al.shader, al.prefix, al.shader->header.properties, al.prefix);
 
             if (anyDeform)
             {
