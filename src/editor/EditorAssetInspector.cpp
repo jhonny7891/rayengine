@@ -1410,6 +1410,7 @@ namespace ray
             }
             next.layers.push_back(std::move(newLayer));
             SetMaterial(next, "Add Shader Layer");
+            m_viewer.RebuildProjectShaders();
         }
 
         int removeLayer = -1;
@@ -1425,6 +1426,7 @@ namespace ray
             {
                 layer.enabled = enabled;
                 SetMaterial(next, "Toggle Shader Layer");
+            m_viewer.RebuildProjectShaders();
             }
             ImGui::SameLine();
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 32.f);
@@ -1442,6 +1444,7 @@ namespace ray
                     {
                         layer.shader = candidate.header.id;
                         SetMaterial(next, "Change Shader Layer");
+            m_viewer.RebuildProjectShaders();
                     }
                 }
                 ImGui::EndCombo();
@@ -1507,6 +1510,7 @@ namespace ray
         {
             next.layers.erase(next.layers.begin() + removeLayer);
             SetMaterial(next, "Remove Shader Layer");
+            m_viewer.RebuildProjectShaders();
         }
 
         ImGui::Spacing();

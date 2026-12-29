@@ -674,6 +674,7 @@ namespace ray
         // What's wrong with a project's shader (its header, or the last compile), by its Assets path.
         [[nodiscard]] const std::vector<std::string>* ShaderProblems(const std::string& asset) const;
         [[nodiscard]] bool CanCompileShaders() const { std::string why; return m_shaderSetup.Available(why); }
+        void RebuildProjectShaders() { StartShaderBuild(); }
         // A mesh asset's material slot names, as its sidecar lists them (empty if unknown).
         const std::vector<std::string>& MeshSlotNames(const Guid& mesh);
         // Decision 0006: the shaders a component's Shader field can hold ("Sky": Sky shaders;
