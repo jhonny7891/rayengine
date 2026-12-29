@@ -62,6 +62,22 @@ namespace ray
         bool ignoreSurfaceEffect = false;
         MaterialValues values;
 
+        struct Layer
+        {
+            bool enabled = true;
+            Guid shader;
+            MaterialValues values;
+        };
+        std::vector<Layer> layers;
+
+        bool HasActiveLayers() const
+        {
+            for (const Layer& layer : layers)
+                if (layer.enabled && !layer.shader.IsNull())
+                    return true;
+            return false;
+        }
+
         // A value, set (typed as the property it's for).
         void Set(const std::string& property, const MaterialValue& value) { values[property] = value; }
     };
@@ -86,4 +102,5 @@ namespace ray
         ShaderPropertyType type;
     };
     const std::vector<LegacyMaterialKey>& LegacyMaterialKeys();
+    Guid CompositeMaterialShaderGuid(const Guid& materialGuid);
 }

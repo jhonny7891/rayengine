@@ -1393,6 +1393,123 @@ namespace ray
             widgets::EndProperties();
         }
         ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Shader Layers (Stack)");
+        ImGui::SameLine();
+        if (ImGui::Button("+ Add Shader Layer"))
+        {
+            MaterialAsset::Layer newLayer;
+            newLayer.enabled = true;
+            for (const SurfaceShader& candidate : m_viewer.SurfaceShaders().Shaders())
+            {
+                if (!candidate.asset.empty() && candidate.header.id != next.shader)
+                {
+                    newLayer.shader = candidate.header.id;
+                    break;
+                }
+            }
+            next.layers.push_back(std::move(newLayer));
+            SetMaterial(next, "Add Shader Layer");
+        }
+
+        int removeLayer = -1;
+        for (size_t li = 0; li < next.layers.size(); ++li)
+        {
+            ImGui::PushID(int(li));
+            MaterialAsset::Layer& layer = next.layers[li];
+            const SurfaceShader* lShader = m_viewer.SurfaceShaders().Find(layer.shader);
+            const std::string headerTitle = "Layer " + std::to_string(li + 1) + ": " + (lShader ? lShader->header.name : std::string("(Select Shader)"));
+
+            bool enabled = layer.enabled;
+            if (ImGui::Checkbox("##layerEnabled", &enabled))
+            {
+                layer.enabled = enabled;
+                SetMaterial(next, "Toggle Shader Layer");
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 32.f);
+            if (ImGui::BeginCombo("##layerShader", headerTitle.c_str()))
+            {
+                for (const SurfaceShader& candidate : m_viewer.SurfaceShaders().Shaders())
+                {
+                    if (!IsSurfaceModel(candidate.header.model) && candidate.header.model != ShadingModel::SurfaceEffect)
+                        continue;
+                    if (candidate.asset.rfind("Cache/", 0) == 0)
+                        continue;
+                    const bool selected = candidate.header.id == layer.shader;
+                    const std::string itemLabel = candidate.header.name + (candidate.asset.empty() ? " (Library)" : " (" + candidate.asset + ")");
+                    if (ImGui::Selectable(itemLabel.c_str(), selected))
+                    {
+                        layer.shader = candidate.header.id;
+                        SetMaterial(next, "Change Shader Layer");
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("X"))
+                removeLayer = int(li);
+
+            if (lShader && layer.enabled && widgets::BeginProperties("layerProps"))
+            {
+                for (const ShaderProperty& prop : lShader->header.properties)
+                {
+                    if (prop.engine)
+                        continue;
+                    ImGui::PushID(prop.name.c_str());
+                    MaterialValue val = ValueOf(layer.values, prop);
+                    bool lChanged = false;
+                    if (prop.type == ShaderPropertyType::Color)
+                    {
+                        widgets::PropertyLabel(prop.label.c_str());
+                        float3 shown = LinearToDisplay(val.number);
+                        if (widgets::ColorField("##lval", &shown.x))
+                        {
+                            val.number = DisplayToLinear(shown);
+                            lChanged = true;
+                        }
+                    }
+                    else if (prop.type == ShaderPropertyType::Toggle)
+                    {
+                        widgets::PropertyLabel(prop.label.c_str());
+                        bool on = val.number.x != 0.f;
+                        if (ImGui::Checkbox("##lval", &on))
+                        {
+                            val.number.x = on ? 1.f : 0.f;
+                            lChanged = true;
+                        }
+                    }
+                    else if (prop.type == ShaderPropertyType::Float)
+                    {
+                        widgets::PropertyLabel(prop.label.c_str());
+                        ImGui::SetNextItemWidth(-FLT_MIN);
+                        if (prop.hasRange && prop.max - prop.min <= 10.f)
+                            lChanged = ImGui::SliderFloat("##lval", &val.number.x, prop.min, prop.max, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                        else
+                        {
+                            const float speed = prop.hasRange ? std::max((prop.max - prop.min) * 0.0005f, 0.01f) : 0.01f;
+                            lChanged = ImGui::DragFloat("##lval", &val.number.x, speed, prop.hasRange ? prop.min : 0.f,
+                                prop.hasRange ? prop.max : 0.f, "%.3f", prop.hasRange ? ImGuiSliderFlags_AlwaysClamp : 0);
+                        }
+                    }
+                    if (lChanged)
+                    {
+                        layer.values[prop.name] = val;
+                        SetMaterial(next, prop.label.c_str());
+                    }
+                    ImGui::PopID();
+                }
+                widgets::EndProperties();
+            }
+            ImGui::PopID();
+        }
+        if (removeLayer >= 0)
+        {
+            next.layers.erase(next.layers.begin() + removeLayer);
+            SetMaterial(next, "Remove Shader Layer");
+        }
+
+        ImGui::Spacing();
         ImGui::TextDisabled("Changes are saved to the file at once; " RAY_CTRL "+Z undoes them.");
     }
 

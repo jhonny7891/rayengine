@@ -81,6 +81,19 @@ namespace ray
             result.perInstance = asset.perInstance;
             result.ignoreSurfaceEffect = asset.ignoreSurfaceEffect;
             result.values = asset.values;
+            if (asset.HasActiveLayers())
+            {
+                result.shader = CompositeMaterialShaderGuid(guid);
+                int layerIdx = 0;
+                for (const MaterialAsset::Layer& layer : asset.layers)
+                {
+                    if (!layer.enabled || layer.shader.IsNull())
+                        continue;
+                    const std::string prefix = "L" + std::to_string(layerIdx++) + "_";
+                    for (const auto& [propName, propVal] : layer.values)
+                        result.values[prefix + propName] = propVal;
+                }
+            }
             FindTextures(record->path, assets, result, warnings);
             resolved.push_back(result);
         }

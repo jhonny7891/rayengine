@@ -257,6 +257,25 @@ namespace ray
         else if (root.isMember("properties") && !ReadMaterialValues(root["properties"], result.values, error))
             return false;
 
+        if (root.isMember("layers") && root["layers"].isArray())
+        {
+            for (const Json::Value& item : root["layers"])
+            {
+                if (!item.isObject())
+                    continue;
+                MaterialAsset::Layer layer;
+                layer.enabled = !item.isMember("enabled") || item["enabled"].asBool();
+                if (item.isMember("shader") && item["shader"].isString())
+                    if (auto parsed = Guid::Parse(item["shader"].asString())) layer.shader = *parsed;
+                if (item.isMember("properties") && item["properties"].isObject())
+                {
+                    std::string layerErr;
+                    ReadMaterialValues(item["properties"], layer.values, layerErr);
+                }
+                result.layers.push_back(std::move(layer));
+            }
+        }
+
         material = result;
         return true;
     }
@@ -288,6 +307,21 @@ namespace ray
         else
             root.removeMember("ignoreSurfaceEffect");
         root["properties"] = MaterialValuesJson(material.values);
+        if (!material.layers.empty())
+        {
+            Json::Value layersJson(Json::arrayValue);
+            for (const MaterialAsset::Layer& layer : material.layers)
+            {
+                Json::Value item(Json::objectValue);
+                item["enabled"] = layer.enabled;
+                item["shader"] = layer.shader.ToString();
+                item["properties"] = MaterialValuesJson(layer.values);
+                layersJson.append(item);
+            }
+            root["layers"] = layersJson;
+        }
+        else
+            root.removeMember("layers");
 
         Json::StreamWriterBuilder builder;
         builder["indentation"] = "  ";
@@ -298,5 +332,13 @@ namespace ray
             return false;
         }
         return true;
+    }
+
+    Guid CompositeMaterialShaderGuid(const Guid& materialGuid)
+    {
+        Guid g = materialGuid;
+        g.high ^= 0x5AA53C9E3779B97Full;
+        g.low ^= 0x9E3779B97F4A7C15ull;
+        return g;
     }
 }

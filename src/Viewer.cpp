@@ -4120,6 +4120,148 @@ namespace ray
         for (const auto& [path, guid] : m_assets->Paths())
             if (const AssetRecord* record = m_assets->Find(guid); record && record->type == AssetType::Shader)
                 files.push_back({ path, m_project->AssetsFolder() / FromUtf8(path), guid });
+
+        // Generoi synteettiset yhdistelmäshaderit niille materiaaleille, joissa on pinottuja Shader Layer -kerroksia
+        const std::filesystem::path compDir = m_project->CacheFolder() / "Shaders" / "Composite";
+        std::error_code ec;
+        std::filesystem::create_directories(compDir, ec);
+
+        auto formatPropLine = [](const ShaderProperty& prop, const std::string& prefix) -> std::string {
+            const std::string name = prefix + prop.name;
+            const std::string label = prefix.empty() ? prop.label : (prefix + prop.label);
+            const MaterialValue def = DefaultValue(prop);
+            if (prop.type == ShaderPropertyType::Texture)
+            {
+                const char* fb = prop.fallback == TextureFallback::Black ? "black"
+                    : prop.fallback == TextureFallback::FlatNormal ? "normal" : "white";
+                return "// [Property] texture " + name + " \"" + label + "\" " + fb + (prop.channel ? " channel" : "") + "\n";
+            }
+            if (prop.type == ShaderPropertyType::Color)
+            {
+                return "// [Property] color " + name + " = (" + std::to_string(def.number.x) + ", "
+                    + std::to_string(def.number.y) + ", " + std::to_string(def.number.z) + ") \"" + label + "\"\n";
+            }
+            if (prop.type == ShaderPropertyType::Toggle)
+            {
+                return "// [Property] toggle " + name + " = " + std::string(def.number.x != 0.f ? "true" : "false") + " \"" + label + "\"\n";
+            }
+            std::string line = "// [Property] float " + name + " = " + std::to_string(def.number.x);
+            if (prop.hasRange)
+                line += " range(" + std::to_string(prop.min) + ", " + std::to_string(prop.max) + ")";
+            line += " \"" + label + "\"\n";
+            return line;
+        };
+
+        for (const auto& [path, guid] : m_assets->Paths())
+        {
+            const AssetRecord* record = m_assets->Find(guid);
+            if (!record || record->type != AssetType::Material)
+                continue;
+            MaterialAsset mat;
+            std::string err;
+            if (!ReadMaterialFile(m_project->AssetsFolder() / FromUtf8(path), mat, err) || !mat.HasActiveLayers())
+                continue;
+
+            const SurfaceShader* baseShader = m_surfaceShaders.Find(mat.shader);
+            if (!baseShader)
+                baseShader = m_surfaceShaders.Find(kStandardShader);
+            if (!baseShader)
+                continue;
+
+            struct ActiveLayer { const SurfaceShader* shader; std::string prefix; };
+            std::vector<ActiveLayer> active;
+            int idx = 0;
+            for (const MaterialAsset::Layer& layer : mat.layers)
+            {
+                if (!layer.enabled || layer.shader.IsNull())
+                    continue;
+                if (const SurfaceShader* ls = m_surfaceShaders.Find(layer.shader))
+                    active.push_back({ ls, "L" + std::to_string(idx++) + "_" });
+            }
+            if (active.empty())
+                continue;
+
+            bool anyDeform = baseShader->header.deform;
+            for (const ActiveLayer& al : active)
+                anyDeform |= al.shader->header.deform;
+
+            const Guid compGuid = CompositeMaterialShaderGuid(guid);
+            std::string hlsl = "// Auto-generated composite material shader\n";
+            hlsl += "// [Shader] name \"Composite_" + compGuid.ToString() + "\" id \"" + compGuid.ToString() + "\" model Standard"
+                 + std::string(anyDeform ? " deform" : "") + "\n";
+
+            for (const ShaderProperty& prop : baseShader->header.properties)
+                if (!prop.engine)
+                    hlsl += formatPropLine(prop, "");
+            for (const ActiveLayer& al : active)
+                for (const ShaderProperty& prop : al.shader->header.properties)
+                    if (!prop.engine)
+                        hlsl += formatPropLine(prop, al.prefix);
+
+            hlsl += "#define Surface Base_Surface\n";
+            if (baseShader->header.deform)
+                hlsl += "#define Deform Base_Deform\n";
+            hlsl += "#include \"" + baseShader->include + "\"\n";
+            hlsl += "#undef Surface\n";
+            if (baseShader->header.deform)
+                hlsl += "#undef Deform\n";
+
+            for (const ActiveLayer& al : active)
+            {
+                for (const ShaderProperty& prop : al.shader->header.properties)
+                    if (!prop.engine)
+                        hlsl += "#define " + prop.name + " " + al.prefix + prop.name + "\n";
+                if (al.shader->header.model == ShadingModel::SurfaceEffect)
+                    hlsl += "#define SurfaceEffect " + al.prefix + "SurfaceEffect\n";
+                else
+                    hlsl += "#define Surface " + al.prefix + "Surface\n";
+                if (al.shader->header.deform)
+                    hlsl += "#define Deform " + al.prefix + "Deform\n";
+                hlsl += "#include \"" + al.shader->include + "\"\n";
+                if (al.shader->header.model == ShadingModel::SurfaceEffect)
+                    hlsl += "#undef SurfaceEffect\n";
+                else
+                    hlsl += "#undef Surface\n";
+                if (al.shader->header.deform)
+                    hlsl += "#undef Deform\n";
+                for (const ShaderProperty& prop : al.shader->header.properties)
+                    if (!prop.engine)
+                        hlsl += "#undef " + prop.name + "\n";
+            }
+
+            if (anyDeform)
+            {
+                hlsl += "void Deform(inout DeformVertex v, DeformInput input)\n{\n";
+                if (baseShader->header.deform)
+                    hlsl += "    Base_Deform(v, input);\n";
+                for (const ActiveLayer& al : active)
+                    if (al.shader->header.deform)
+                        hlsl += "    " + al.prefix + "Deform(v, input);\n";
+                hlsl += "}\n";
+            }
+
+            hlsl += "void Surface(SurfaceInput input, inout SurfaceOutput o)\n{\n";
+            hlsl += "    Base_Surface(input, o);\n";
+            for (const ActiveLayer& al : active)
+            {
+                if (al.shader->header.model == ShadingModel::SurfaceEffect)
+                    hlsl += "    " + al.prefix + "SurfaceEffect(input, o);\n";
+                else
+                {
+                    hlsl += "    {\n        SurfaceOutput lo = o;\n        " + al.prefix + "Surface(input, lo);\n";
+                    hlsl += "        o.emission += lo.emission;\n";
+                    hlsl += "        o.baseColor = lerp(o.baseColor, lo.baseColor, saturate(length(lo.emission) * 0.1));\n    }\n";
+                }
+            }
+            hlsl += "}\n";
+
+            const std::filesystem::path outFile = compDir / ("Composite_" + compGuid.ToString() + ".surface.hlsl");
+            std::string existing;
+            if (!ReadTextFile(outFile, existing) || existing != hlsl)
+                WriteTextFile(outFile, hlsl);
+            files.push_back({ "Cache/Shaders/Composite/Composite_" + compGuid.ToString() + ".surface.hlsl", outFile, compGuid });
+        }
+
         return files;
     }
 
