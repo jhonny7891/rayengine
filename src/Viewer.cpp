@@ -4048,7 +4048,23 @@ namespace ray
     {
         if (!m_scene || !m_surfaces.buffer || !m_gpuScene)
             return false;
-        const int shaderIndex = MeshShaderIndex(m_surfaceShaders, data.shader);   // (a Sky shader on a mesh: Standard)
+        Guid effectiveShader = data.shader;
+        MaterialValues mergedValues = mergedValues;
+        if (data.HasActiveLayers() && m_assets)
+        {
+            if (auto it = m_assets->Paths().find(asset); it != m_assets->Paths().end())
+                effectiveShader = CompositeMaterialShaderGuid(it->second);
+            int lIdx = 0;
+            for (const MaterialAsset::Layer& layer : data.layers)
+            {
+                if (!layer.enabled || layer.shader.IsNull())
+                    continue;
+                const std::string prefix = "L" + std::to_string(lIdx++) + "_";
+                for (const auto& [k, v] : layer.values)
+                    mergedValues[prefix + k] = v;
+            }
+        }
+        const int shaderIndex = MeshShaderIndex(m_surfaceShaders, effectiveShader);
         if (shaderIndex < 0)
             return false;
         const ShaderHeader& header = m_surfaceShaders.Shaders()[size_t(shaderIndex)].header;
@@ -4071,7 +4087,7 @@ namespace ray
             if (header.deform && data.perInstance != placed.perInstance)   // (D5: as many copies as instances)
                 return false;
             SurfaceBlock block = m_surfaces.blocks[placed.number];
-            if (!UpdateBlockInPlace(shaderIndex, header, placed.values, data.values, block))
+            if (!UpdateBlockInPlace(shaderIndex, header, placed.values, mergedValues, block))
                 return false;
             const float clip = header.model == ShadingModel::Decal ? DecalAlphaClip(data.surface, data.alphaClip)
                              : cutout ? std::clamp(data.alphaClip, 0.f, 1.f) : 0.f;
@@ -4101,7 +4117,7 @@ namespace ray
             m_surfaces.blocks[placed->number] = block;
             commandList->writeBuffer(m_surfaces.buffer, &block, sizeof(SurfaceBlock), SurfaceBlockOffset(placed->number));
             lights |= MaterialEmits(header, placed->values);
-            placed->values = data.values;
+            placed->values = mergedValues;
         }
         commandList->close();
         GetDevice()->executeCommandList(commandList);
@@ -4118,8 +4134,9 @@ namespace ray
         if (!m_project || !m_assets)
             return files;
         for (const auto& [path, guid] : m_assets->Paths())
-            if (const AssetRecord* record = m_assets->Find(guid); record && record->type == AssetType::Shader)
-                files.push_back({ path, m_project->AssetsFolder() / FromUtf8(path), guid });
+            if (path.rfind("Cache/", 0) != 0)
+                if (const AssetRecord* record = m_assets->Find(guid); record && record->type == AssetType::Shader)
+                    files.push_back({ path, m_project->AssetsFolder() / FromUtf8(path), guid });
 
         // Generoi synteettiset yhdistelmäshaderit niille materiaaleille, joissa on pinottuja Shader Layer -kerroksia
         const std::filesystem::path compDir = m_project->CacheFolder() / "Shaders" / "Composite";
@@ -4187,7 +4204,11 @@ namespace ray
 
             const Guid compGuid = CompositeMaterialShaderGuid(guid);
             std::string hlsl = "// Auto-generated composite material shader\n";
-            hlsl += "// [Shader] name \"Composite_" + compGuid.ToString() + "\" id \"" + compGuid.ToString() + "\" model Standard"
+            const char* modelName = baseShader->header.model == ShadingModel::Cloth ? "Cloth"
+                : baseShader->header.model == ShadingModel::Skin ? "Skin"
+                : baseShader->header.model == ShadingModel::Translucent ? "Translucent"
+                : "Standard";
+            hlsl += "// [Shader] name \"Composite_" + compGuid.ToString() + "\" id \"" + compGuid.ToString() + "\" model " + std::string(modelName)
                  + std::string(anyDeform ? " deform" : "") + "\n";
 
             for (const ShaderProperty& prop : baseShader->header.properties)
@@ -4243,16 +4264,25 @@ namespace ray
                 while (scan < code.size()) {
                     size_t paren = code.find('(', scan);
                     if (paren == std::string::npos) break;
-                    size_t endId = paren;
-                    while (endId > 0 && std::isspace((unsigned char)code[endId - 1])) --endId;
-                    size_t startId = endId;
-                    while (startId > 0 && (std::isalnum((unsigned char)code[startId - 1]) || code[startId - 1] == '_')) --startId;
-                    if (startId < endId && startId > 0) {
-                        std::string fnName = code.substr(startId, endId - startId);
-                        size_t pre = startId;
-                        while (pre > 0 && std::isspace((unsigned char)code[pre - 1])) --pre;
-                        if (pre > 0 && (std::isalnum((unsigned char)code[pre - 1]) || code[pre - 1] == '_' || code[pre - 1] == '>')) {
-                            if (fnName != "if" && fnName != "for" && fnName != "while" && fnName != "switch" && fnName != "return")
+                    // Etsi vastaava sulkeva sulku ')'
+                    int depth = 1;
+                    size_t closeParen = paren + 1;
+                    while (closeParen < code.size() && depth > 0) {
+                        if (code[closeParen] == '(') ++depth;
+                        else if (code[closeParen] == ')') --depth;
+                        ++closeParen;
+                    }
+                    size_t afterParen = closeParen;
+                    while (afterParen < code.size() && std::isspace((unsigned char)code[afterParen])) ++afterParen;
+                    // Vain funktion MÄÄRITTELYT (joissa ')' jälkeen tulee '{') nimetään uudelleen!
+                    if (afterParen < code.size() && code[afterParen] == '{') {
+                        size_t endId = paren;
+                        while (endId > 0 && std::isspace((unsigned char)code[endId - 1])) --endId;
+                        size_t startId = endId;
+                        while (startId > 0 && (std::isalnum((unsigned char)code[startId - 1]) || code[startId - 1] == '_')) --startId;
+                        if (startId < endId) {
+                            std::string fnName = code.substr(startId, endId - startId);
+                            if (fnName != "if" && fnName != "for" && fnName != "while" && fnName != "switch")
                                 localFuncs.push_back(fnName);
                         }
                     }
@@ -4268,32 +4298,45 @@ namespace ray
                 return code + "\n";
             };
 
-            hlsl += inlineShaderCode(*baseShader, "Base_", baseShader->header.properties, "");
+            const std::string uid = "C" + compGuid.ToString().substr(0, 8) + "_";
+            hlsl += inlineShaderCode(*baseShader, uid + "Base_", baseShader->header.properties, "");
             for (const ActiveLayer& al : active)
-                hlsl += inlineShaderCode(*al.shader, al.prefix, al.shader->header.properties, al.prefix);
+                hlsl += inlineShaderCode(*al.shader, uid + al.prefix, al.shader->header.properties, al.prefix);
 
             if (anyDeform)
             {
                 hlsl += "void Deform(inout DeformVertex v, DeformInput input)\n{\n";
                 if (baseShader->header.deform)
-                    hlsl += "    Base_Deform(v, input);\n";
+                    hlsl += "    " + uid + "Base_Deform(v, input);\n";
                 for (const ActiveLayer& al : active)
                     if (al.shader->header.deform)
-                        hlsl += "    " + al.prefix + "Deform(v, input);\n";
+                        hlsl += "    " + uid + al.prefix + "Deform(v, input);\n";
                 hlsl += "}\n";
             }
 
             hlsl += "void Surface(SurfaceInput input, inout SurfaceOutput o)\n{\n";
-            hlsl += "    Base_Surface(input, o);\n";
+            hlsl += "    " + uid + "Base_Surface(input, o);\n";
             for (const ActiveLayer& al : active)
             {
                 if (al.shader->header.model == ShadingModel::SurfaceEffect)
-                    hlsl += "    " + al.prefix + "SurfaceEffect(input, o);\n";
+                    hlsl += "    " + uid + al.prefix + "SurfaceEffect(input, o);\n";
                 else
                 {
-                    hlsl += "    {\n        SurfaceOutput lo = o;\n        " + al.prefix + "Surface(input, lo);\n";
-                    hlsl += "        o.emission += lo.emission;\n";
-                    hlsl += "        o.baseColor = lerp(o.baseColor, lo.baseColor, saturate(length(lo.emission) * 0.1));\n    }\n";
+                    hlsl += "    {\n        SurfaceOutput lo = o;\n        " + uid + al.prefix + "Surface(input, lo);\n";
+                    if (al.shader->header.cutout)
+                    {
+                        hlsl += "        float lMask = saturate(" + uid + al.prefix + "Opacity(input));\n";
+                        hlsl += "        o.baseColor = lerp(o.baseColor, lo.baseColor, lMask);\n";
+                        hlsl += "        o.roughness = lerp(o.roughness, lo.roughness, lMask);\n";
+                        hlsl += "        o.metallic = lerp(o.metallic, lo.metallic, lMask);\n";
+                        hlsl += "        o.emission += lo.emission * lMask;\n";
+                    }
+                    else
+                    {
+                        hlsl += "        o.emission += lo.emission;\n";
+                        hlsl += "        o.baseColor = lerp(o.baseColor, lo.baseColor, saturate(length(lo.emission) * 0.1));\n";
+                    }
+                    hlsl += "    }\n";
                 }
             }
             hlsl += "}\n";

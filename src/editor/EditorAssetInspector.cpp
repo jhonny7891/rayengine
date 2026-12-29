@@ -425,7 +425,35 @@ namespace ray
             DrawIcon(ImGui::GetWindowDrawList(), ImVec2(std::floor(at.x), std::floor(at.y)), size, icon, IconColour(icon));
             ImGui::SetCursorScreenPos(ImVec2(at.x + (icon == Icon::None ? 0.f : size + ImGui::GetStyle().ItemInnerSpacing.x + 2.f), at.y));
         }
-        ImGui::TextUnformatted(folder ? ToUtf8(FromUtf8(m_inspectedAssetPath).filename()).c_str() : NameOf(m_inspectedAssetPath).c_str());
+        {
+            static std::string s_editingAssetPath;
+            static char s_assetNameBuf[256] = {};
+            static bool s_assetNameActive = false;
+            const std::string currentName = folder ? ToUtf8(FromUtf8(m_inspectedAssetPath).filename()) : NameOf(m_inspectedAssetPath);
+            if (s_editingAssetPath != m_inspectedAssetPath || !s_assetNameActive)
+            {
+                std::snprintf(s_assetNameBuf, sizeof(s_assetNameBuf), "%s", currentName.c_str());
+                s_editingAssetPath = m_inspectedAssetPath;
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputText("##assetHeaderName", s_assetNameBuf, sizeof(s_assetNameBuf));
+            s_assetNameActive = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit() && currentName != s_assetNameBuf && s_assetNameBuf[0] != '\0')
+            {
+                std::string newPath, error;
+                if (RenameAsset(m_viewer.AssetsFolder(), m_inspectedAssetPath, s_assetNameBuf, newPath, error))
+                {
+                    log::info("Renamed %s to %s", m_inspectedAssetPath.c_str(), newPath.c_str());
+                    m_touchedAssets.push_back(m_inspectedAssetPath);
+                    m_touchedAssets.push_back(newPath);
+                    SelectAsset(newPath);
+                    m_inspectedAssetPath = newPath;
+                    s_editingAssetPath = newPath;
+                }
+                else if (!error.empty())
+                    log::warning("Rename failed: %s", error.c_str());
+            }
+        }
         ImGui::PopFont();
         ImGui::TextDisabled("%s   Assets/%s", folder ? "Folder" : AssetTypeName(record->type), m_inspectedAssetPath.c_str());
         if (m_explorerSelection.size() > 1 && IsAssetSelected(m_inspectedAssetPath))
@@ -1410,6 +1438,13 @@ namespace ray
             }
             next.layers.push_back(std::move(newLayer));
             SetMaterial(next, "Add Shader Layer");
+            m_viewer.RebuildProjectShaders();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Compile Stack"))
+        {
+            std::string err;
+            WriteMaterialFile(m_viewer.AssetsFolder() / FromUtf8(record.path), next, err);
             m_viewer.RebuildProjectShaders();
         }
 
