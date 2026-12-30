@@ -66,6 +66,9 @@ namespace ray
         {
             bool enabled = true;
             Guid shader;
+            int blendMode = 0;       // 0 = Mix, 1 = Add, 2 = Multiply, 3 = Screen
+            float mixFactor = 1.0f;  // 0.0 .. 1.0
+            Guid mixMap;             // optional Albedo / Mix mask texture
             MaterialValues values;
         };
         std::vector<Layer> layers;

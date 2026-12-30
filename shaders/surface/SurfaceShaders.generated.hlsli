@@ -947,11 +947,117 @@
 #undef EmissionTemperature
 #undef EmissionMap
 
-// ---- Shader 21: Water (library/Water.surface.hlsl) ----
+// ---- Shader 21: Voronoi Flame (library/VoronoiFlame.surface.hlsl) ----
 #define Surface Surface_21
 #define Opacity Opacity_21
 #define Lean Lean_21
 #define Deform Deform_21
+#define BaseColorMap MakeSurfaceTexture(SurfaceInt(2), float4(1.0, 1.0, 1.0, 1.0))
+#define BaseColor SurfaceFloat3(3)
+#define CellScale SurfaceFloat(6)
+#define CellJitter SurfaceFloat(7)
+#define ScrollSpeed SurfaceFloat(8)
+#define Stop1Color SurfaceFloat3(9)
+#define Stop1Pos SurfaceFloat(12)
+#define Stop2Color SurfaceFloat3(13)
+#define Stop2Pos SurfaceFloat(16)
+#define Stop3Color SurfaceFloat3(17)
+#define Stop3Pos SurfaceFloat(20)
+#define Stop4Color SurfaceFloat3(21)
+#define Stop4Pos SurfaceFloat(24)
+#define TransmissionColor SurfaceFloat3(25)
+#define Translucency SurfaceFloat(28)
+#define VariationColor SurfaceFloat3(29)
+#define Variation SurfaceFloat(32)
+#define VariationSize SurfaceFloat(33)
+#define LeanStrength SurfaceFloat(34)
+#define BendStrength SurfaceFloat(35)
+#define BendHeight SurfaceFloat(36)
+#define Flutter SurfaceFloat(37)
+#define FlutterSpeed SurfaceFloat(38)
+#define Stiffness SurfaceFloat(39)
+#define Emission SurfaceFloat3(40)
+#define EmissionStrength SurfaceFloat(43)
+#include "library/VoronoiFlame.surface.hlsl"
+#undef Surface
+#undef Opacity
+#undef Lean
+#undef Deform
+#undef BaseColorMap
+#undef BaseColor
+#undef CellScale
+#undef CellJitter
+#undef ScrollSpeed
+#undef Stop1Color
+#undef Stop1Pos
+#undef Stop2Color
+#undef Stop2Pos
+#undef Stop3Color
+#undef Stop3Pos
+#undef Stop4Color
+#undef Stop4Pos
+#undef TransmissionColor
+#undef Translucency
+#undef VariationColor
+#undef Variation
+#undef VariationSize
+#undef LeanStrength
+#undef BendStrength
+#undef BendHeight
+#undef Flutter
+#undef FlutterSpeed
+#undef Stiffness
+#undef Emission
+#undef EmissionStrength
+
+// ---- Shader 22: Voronoi Tint (library/VoronoiTint.surface.hlsl) ----
+#define Surface Surface_22
+#define Opacity Opacity_22
+#define Lean Lean_22
+#define Deform Deform_22
+#define BaseColor SurfaceFloat3(2)
+#define CellScale SurfaceFloat(5)
+#define CellJitter SurfaceFloat(6)
+#define TintStrength SurfaceFloat(7)
+#define Stop1Color SurfaceFloat3(8)
+#define Stop1Pos SurfaceFloat(11)
+#define Stop2Color SurfaceFloat3(12)
+#define Stop2Pos SurfaceFloat(15)
+#define Stop3Color SurfaceFloat3(16)
+#define Stop3Pos SurfaceFloat(19)
+#define Stop4Color SurfaceFloat3(20)
+#define Stop4Pos SurfaceFloat(23)
+#define Roughness SurfaceFloat(24)
+#define Metallic SurfaceFloat(25)
+#define Emission SurfaceFloat3(26)
+#define EmissionStrength SurfaceFloat(29)
+#include "library/VoronoiTint.surface.hlsl"
+#undef Surface
+#undef Opacity
+#undef Lean
+#undef Deform
+#undef BaseColor
+#undef CellScale
+#undef CellJitter
+#undef TintStrength
+#undef Stop1Color
+#undef Stop1Pos
+#undef Stop2Color
+#undef Stop2Pos
+#undef Stop3Color
+#undef Stop3Pos
+#undef Stop4Color
+#undef Stop4Pos
+#undef Roughness
+#undef Metallic
+#undef Emission
+#undef EmissionStrength
+
+// ---- Shader 23: Water (library/Water.surface.hlsl) ----
+#define Surface Surface_23
+#define Opacity Opacity_23
+#define Lean Lean_23
+#define Deform Deform_23
 #define WaterColor SurfaceFloat3(2)
 #define Clarity SurfaceFloat(5)
 #define ScatterColor SurfaceFloat3(6)
@@ -1022,11 +1128,11 @@
 #undef EmissionStrength
 #undef EmissionTemperature
 
-// ---- Shader 22: Water Simple (library/WaterSimple.surface.hlsl) ----
-#define Surface Surface_22
-#define Opacity Opacity_22
-#define Lean Lean_22
-#define Deform Deform_22
+// ---- Shader 24: Water Simple (library/WaterSimple.surface.hlsl) ----
+#define Surface Surface_24
+#define Opacity Opacity_24
+#define Lean Lean_24
+#define Deform Deform_24
 #define WaterColor SurfaceFloat3(2)
 #define Clarity SurfaceFloat(5)
 #define IOR SurfaceFloat(6)
@@ -1071,8 +1177,8 @@
 #undef EmissionStrength
 #undef EmissionTemperature
 
-// ---- Shader 23: Weather (library/Weather.surface.hlsl) ----
-#define SurfaceEffect SurfaceEffect_23
+// ---- Shader 25: Weather (library/Weather.surface.hlsl) ----
+#define SurfaceEffect SurfaceEffect_25
 #define Wetness SurfaceFloat(2)
 #define Puddles SurfaceFloat(3)
 #define PuddleSize SurfaceFloat(4)
@@ -1086,8 +1192,8 @@
 #undef Snow
 #undef SnowColor
 
-#define SURFACE_SHADER_COUNT 24
-#define SURFACE_SHADER_LIST(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23)
+#define SURFACE_SHADER_COUNT 26
+#define SURFACE_SHADER_LIST(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25)
 
 #if !defined(RAY_RUNS_ONLY) || defined(RAY_RUNS_SURFACES)
 #define RAY_RUNS_SURFACE_FUNCTIONS
@@ -1173,12 +1279,24 @@ SurfaceOutput RunSurfaceShader(uint shader, SurfaceInput input, out uint shading
 #if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 21
     case 21:
         Surface_21(input, o);
-        shadingModel = SHADING_MODEL_TRANSPARENT;
+        shadingModel = SHADING_MODEL_TRANSLUCENT;
         break;
 #endif
 #if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 22
     case 22:
         Surface_22(input, o);
+        shadingModel = SHADING_MODEL_STANDARD;
+        break;
+#endif
+#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 23
+    case 23:
+        Surface_23(input, o);
+        shadingModel = SHADING_MODEL_TRANSPARENT;
+        break;
+#endif
+#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 24
+    case 24:
+        Surface_24(input, o);
         shadingModel = SHADING_MODEL_TRANSPARENT;
         break;
 #endif
@@ -1222,8 +1340,8 @@ void RunSurfaceEffect(uint shader, SurfaceInput input, inout SurfaceOutput o)
 {
     switch (shader)
     {
-    case 23:
-        SurfaceEffect_23(input, o);
+    case 25:
+        SurfaceEffect_25(input, o);
         break;
     default:
         break;
@@ -1266,6 +1384,10 @@ float RunSurfaceOpacity(uint shader, SurfaceInput input)
     case 20:
         return Opacity_20(input);
 #endif
+#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 21
+    case 21:
+        return Opacity_21(input);
+#endif
     default:
         return 1.0;
     }
@@ -1277,14 +1399,14 @@ float RunSurfaceOpacity(uint shader, SurfaceInput input);
 // Whether a shader is on the Transparent model, without running it (rays passing glass ask).
 bool SurfaceShaderTransparent(uint shader)
 {
-    return shader == 1u || shader == 21u || shader == 22u;
+    return shader == 1u || shader == 23u || shader == 24u;
 }
 
 // Whether a shader's water is the engine's simulated sea (`simulated` on its [Shader] line: light
 // leaving it upwards takes its caustics, water R6).
 bool SurfaceShaderSimulated(uint shader)
 {
-    return shader == 21u;
+    return shader == 23u;
 }
 
 // Whether a shader is on the Skin model: only skin lets out the light that went into skin (lighting/SkinLight.hlsl).
@@ -1327,7 +1449,7 @@ float3 RunLean(uint shader, LeanInput input);
 // Whether a shader has a Deform function (`deform` on its [Shader] line; Deform D2).
 bool SurfaceShaderDeforms(uint shader)
 {
-    return shader == 8u || shader == 19u || shader == 20u || shader == 21u || shader == 22u;
+    return shader == 8u || shader == 19u || shader == 20u || shader == 21u || shader == 23u || shader == 24u;
 }
 
 #ifdef RAY_RUNS_SURFACE_FUNCTIONS
@@ -1357,9 +1479,14 @@ void RunDeform(uint shader, inout DeformVertex v, DeformInput input)
         Deform_21(v, input);
         break;
 #endif
-#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 22
-    case 22:
-        Deform_22(v, input);
+#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 23
+    case 23:
+        Deform_23(v, input);
+        break;
+#endif
+#if !defined(RAY_SURFACE_HIT) || RAY_SURFACE_HIT == 24
+    case 24:
+        Deform_24(v, input);
         break;
 #endif
     default:

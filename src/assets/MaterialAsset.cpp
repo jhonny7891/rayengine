@@ -267,6 +267,12 @@ namespace ray
                 layer.enabled = !item.isMember("enabled") || item["enabled"].asBool();
                 if (item.isMember("shader") && item["shader"].isString())
                     if (auto parsed = Guid::Parse(item["shader"].asString())) layer.shader = *parsed;
+                if (item.isMember("blendMode") && item["blendMode"].isInt())
+                    layer.blendMode = std::clamp(item["blendMode"].asInt(), 0, 3);
+                if (item.isMember("mixFactor") && item["mixFactor"].isNumeric())
+                    layer.mixFactor = std::clamp(item["mixFactor"].asFloat(), 0.f, 1.f);
+                if (item.isMember("mixMap") && item["mixMap"].isString())
+                    if (auto parsed = Guid::Parse(item["mixMap"].asString())) layer.mixMap = *parsed;
                 if (item.isMember("properties") && item["properties"].isObject())
                 {
                     std::string layerErr;
@@ -315,6 +321,10 @@ namespace ray
                 Json::Value item(Json::objectValue);
                 item["enabled"] = layer.enabled;
                 item["shader"] = layer.shader.ToString();
+                item["blendMode"] = layer.blendMode;
+                item["mixFactor"] = layer.mixFactor;
+                if (!layer.mixMap.IsNull())
+                    item["mixMap"] = layer.mixMap.ToString();
                 item["properties"] = MaterialValuesJson(layer.values);
                 layersJson.append(item);
             }

@@ -6,6 +6,7 @@
 // Copyright (c) 2026 RayEngine contributors.
 
 #include "editor/Editor.h"
+#include "editor/ProceduralTextures.h"
 #include "SystemWords.h"
 #include "project/AssetSource.h"
 #include "ImportMake.h"
@@ -1060,6 +1061,8 @@ namespace ray
                         if (option.header.model == ShadingModel::HairSimple)
                             next.surface = SurfaceType::Cutout;   // (cards are nothing but cut out)
                         SetMaterial(next, "Shader");
+                        if (next.HasActiveLayers())
+                            m_viewer.RebuildProjectShaders();
                     }
                     ImGui::SetItemTooltip("%s", option.asset.empty() ? ("Engine shader: " + option.include).c_str()
                                                                       : ("Assets/" + option.asset).c_str());
@@ -1443,8 +1446,7 @@ namespace ray
         ImGui::SameLine();
         if (ImGui::Button("Compile Stack"))
         {
-            std::string err;
-            WriteMaterialFile(m_viewer.AssetsFolder() / FromUtf8(record.path), next, err);
+            SetMaterial(next, "Compile Stack");
             m_viewer.RebuildProjectShaders();
         }
 
@@ -1471,8 +1473,7 @@ namespace ray
                 {
                     if (!IsSurfaceModel(candidate.header.model) && candidate.header.model != ShadingModel::SurfaceEffect)
                         continue;
-                    if (candidate.asset.rfind("Cache/", 0) == 0 ||
-                        (candidate.asset.empty() && candidate.header.model != ShadingModel::SurfaceEffect))
+                    if (candidate.asset.rfind("Cache/", 0) == 0)
                         continue;
                     const bool selected = candidate.header.id == layer.shader;
                     const std::string itemLabel = candidate.header.name + (candidate.asset.empty() ? " (Library)" : " (" + candidate.asset + ")");
@@ -1491,6 +1492,24 @@ namespace ray
 
             if (lShader && layer.enabled && widgets::BeginProperties("layerProps"))
             {
+                static const char* kBlendModes[] = { "Mix", "Add", "Multiply", "Screen" };
+                widgets::PropertyLabel("Blend Mode");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::Combo("##blendMode", &layer.blendMode, kBlendModes, 4))
+                    SetMaterial(next, "Layer Blend Mode");
+
+                widgets::PropertyLabel("Mix Factor");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::SliderFloat("##mixFactor", &layer.mixFactor, 0.0f, 1.0f, "%.3f"))
+                    SetMaterial(next, "Layer Mix Factor");
+
+                Guid chosenMixMap;
+                if (AssetSlotField("Albedo / Mix Map", "Optional image multiplying the layer's albedo and driving its mix mask (e.g. Voronoi 256x256 or Gradient Ramp).", AssetType::Texture, layer.mixMap, "None", chosenMixMap))
+                {
+                    layer.mixMap = chosenMixMap;
+                    SetMaterial(next, "Layer Albedo / Mix Map");
+                }
+
                 for (const ShaderProperty& prop : lShader->header.properties)
                 {
                     if (prop.engine)
@@ -1498,7 +1517,18 @@ namespace ray
                     ImGui::PushID(prop.name.c_str());
                     MaterialValue val = ValueOf(layer.values, prop);
                     bool lChanged = false;
-                    if (prop.type == ShaderPropertyType::Color)
+                    if (prop.type == ShaderPropertyType::Texture)
+                    {
+                        Guid chosen;
+                        if (AssetSlotField(prop.label.c_str(), prop.tooltip.c_str(), AssetType::Texture, val.texture, "None", chosen))
+                        {
+                            val.texture = chosen;
+                            val.channel = 0;
+                            val.invert = false;
+                            lChanged = true;
+                        }
+                    }
+                    else if (prop.type == ShaderPropertyType::Color)
                     {
                         widgets::PropertyLabel(prop.label.c_str());
                         float3 shown = LinearToDisplay(val.number);
@@ -1547,6 +1577,172 @@ namespace ray
             next.layers.erase(next.layers.begin() + removeLayer);
             SetMaterial(next, "Remove Shader Layer");
             m_viewer.RebuildProjectShaders();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::CollapsingHeader("Procedural Textures (Voronoi 256x256 & Gradient Ramp)"))
+        {
+            static int s_voronoiCells = 12;
+            static int s_voronoiSeed = 1337;
+            static bool s_voronoiInvert = false;
+            static char s_voronoiName[64] = "Voronoi_256.png";
+            static std::string s_procMsg;
+
+            ImGui::TextUnformatted("1. Voronoi Noise (256x256, 8-bit seamless)");
+            ImGui::SliderInt("Cells##vor", &s_voronoiCells, 2, 64);
+            ImGui::InputInt("Seed##vor", &s_voronoiSeed);
+            ImGui::Checkbox("Invert Cells##vor", &s_voronoiInvert);
+            ImGui::InputText("File Name##vor", s_voronoiName, sizeof(s_voronoiName));
+            if (ImGui::Button("Generate Voronoi 256x256 PNG"))
+            {
+                const std::filesystem::path outPath = m_viewer.AssetsFolder() / "Textures" / s_voronoiName;
+                if (WriteVoronoi256Png(outPath, s_voronoiCells, uint32_t(s_voronoiSeed), s_voronoiInvert))
+                {
+                    const std::string rel = "Textures/" + std::string(s_voronoiName);
+                    m_viewer.RefreshAssetsNow({ rel });
+                    if (const AssetDatabase* db = m_viewer.Assets(); db && db->Paths().count(rel))
+                    {
+                        bool assigned = false;
+                        if (shader && shader->header.Find("VoronoiMap"))
+                        {
+                            MaterialValue mv;
+                            mv.type = ShaderPropertyType::Texture;
+                            mv.texture = db->Paths().at(rel);
+                            next.values["VoronoiMap"] = mv;
+                            assigned = true;
+                        }
+                        for (auto& lyr : next.layers)
+                        {
+                            if (const SurfaceShader* ls = m_viewer.SurfaceShaders().Find(lyr.shader); ls && ls->header.Find("VoronoiMap"))
+                            {
+                                MaterialValue mv;
+                                mv.type = ShaderPropertyType::Texture;
+                                mv.texture = db->Paths().at(rel);
+                                lyr.values["VoronoiMap"] = mv;
+                                assigned = true;
+                            }
+                        }
+                        if (assigned)
+                            SetMaterial(next, "Assign Voronoi Map");
+                    }
+                    s_procMsg = "Saved & linked Assets/" + rel;
+                }
+                else
+                {
+                    s_procMsg = "Failed to write Voronoi PNG";
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::TextUnformatted("2. Color Gradient Ramp (Flame / Tint Bar)");
+            static std::vector<GradientStop> s_stops = {
+                { 0.00f, { 1.00f, 0.92f, 0.20f } }, // keltainen
+                { 0.45f, { 1.00f, 0.35f, 0.02f } }, // oranssi
+                { 1.00f, { 0.04f, 0.02f, 0.02f } }  // musta
+            };
+            static char s_gradName[64] = "Gradient_Flame.png";
+
+            // Live gradient preview bar
+            {
+                std::vector<GradientStop> sorted = s_stops;
+                std::sort(sorted.begin(), sorted.end(), [](const GradientStop& a, const GradientStop& b) { return a.pos < b.pos; });
+                const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                const float w = std::max(ImGui::GetContentRegionAvail().x, 60.f);
+                const float h = 22.f;
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (sorted.size() >= 2)
+                {
+                    for (size_t i = 0; i + 1 < sorted.size(); ++i)
+                    {
+                        const float x0 = p0.x + std::clamp(sorted[i].pos, 0.f, 1.f) * w;
+                        const float x1 = p0.x + std::clamp(sorted[i + 1].pos, 0.f, 1.f) * w;
+                        const ImU32 c0 = ImGui::ColorConvertFloat4ToU32(ImVec4(sorted[i].color.x, sorted[i].color.y, sorted[i].color.z, 1.f));
+                        const ImU32 c1 = ImGui::ColorConvertFloat4ToU32(ImVec4(sorted[i + 1].color.x, sorted[i + 1].color.y, sorted[i + 1].color.z, 1.f));
+                        dl->AddRectFilledMultiColor(ImVec2(x0, p0.y), ImVec2(x1, p0.y + h), c0, c1, c1, c0);
+                    }
+                }
+                dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(200, 200, 200, 160));
+                ImGui::Dummy(ImVec2(w, h + 4.f));
+            }
+
+            if (ImGui::Button("+ Add Color"))
+            {
+                const float midPos = s_stops.empty() ? 0.5f : std::clamp(s_stops.back().pos * 0.5f + 0.25f, 0.f, 1.f);
+                s_stops.push_back({ midPos, { 1.0f, 0.6f, 0.1f } });
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Flame Preset"))
+            {
+                s_stops = {
+                    { 0.00f, { 1.00f, 0.92f, 0.20f } },
+                    { 0.45f, { 1.00f, 0.35f, 0.02f } },
+                    { 1.00f, { 0.04f, 0.02f, 0.02f } }
+                };
+            }
+
+            int removeStop = -1;
+            for (size_t si = 0; si < s_stops.size(); ++si)
+            {
+                ImGui::PushID(int(si));
+                ImGui::SetNextItemWidth(90.f);
+                ImGui::SliderFloat("##pos", &s_stops[si].pos, 0.0f, 1.0f, "%.2f");
+                ImGui::SameLine();
+                ImGui::ColorEdit3("Pick Color##col", &s_stops[si].color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+                if (s_stops.size() > 2)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("X##del"))
+                        removeStop = int(si);
+                }
+                ImGui::PopID();
+            }
+            if (removeStop >= 0)
+                s_stops.erase(s_stops.begin() + removeStop);
+
+            ImGui::InputText("File Name##grad", s_gradName, sizeof(s_gradName));
+            if (ImGui::Button("Bake Gradient PNG"))
+            {
+                const std::filesystem::path outPath = m_viewer.AssetsFolder() / "Textures" / s_gradName;
+                if (WriteGradientRamp256Png(outPath, s_stops))
+                {
+                    const std::string rel = "Textures/" + std::string(s_gradName);
+                    m_viewer.RefreshAssetsNow({ rel });
+                    if (const AssetDatabase* db = m_viewer.Assets(); db && db->Paths().count(rel))
+                    {
+                        bool assigned = false;
+                        if (shader && shader->header.Find("GradientMap"))
+                        {
+                            MaterialValue mv;
+                            mv.type = ShaderPropertyType::Texture;
+                            mv.texture = db->Paths().at(rel);
+                            next.values["GradientMap"] = mv;
+                            assigned = true;
+                        }
+                        for (auto& lyr : next.layers)
+                        {
+                            if (const SurfaceShader* ls = m_viewer.SurfaceShaders().Find(lyr.shader); ls && ls->header.Find("GradientMap"))
+                            {
+                                MaterialValue mv;
+                                mv.type = ShaderPropertyType::Texture;
+                                mv.texture = db->Paths().at(rel);
+                                lyr.values["GradientMap"] = mv;
+                                assigned = true;
+                            }
+                        }
+                        if (assigned)
+                            SetMaterial(next, "Assign Gradient Ramp");
+                    }
+                    s_procMsg = "Saved & linked Assets/" + rel;
+                }
+                else
+                {
+                    s_procMsg = "Failed to write Gradient PNG";
+                }
+            }
+            if (!s_procMsg.empty())
+                ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.65f, 1.f), "%s", s_procMsg.c_str());
         }
 
         ImGui::Spacing();
@@ -2063,6 +2259,9 @@ namespace ray
             if (!OpenInTextEditor(file, error))
                 log::warning("Couldn't open %s: %s", record.path.c_str(), error.c_str());
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Recompile Shader"))
+            m_viewer.RebuildProjectShaders();
         ImGui::SetItemTooltip("Edit the HLSL (double-clicking it in the Explorer does the same). Saving it compiles it again.");
         ImGui::Spacing();
 

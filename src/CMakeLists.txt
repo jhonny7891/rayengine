@@ -454,6 +454,8 @@ set(RAY_SOURCES
     editor/PrefabStage.cpp
     editor/AssetCommands.h
     editor/AssetCommands.cpp
+    editor/ProceduralTextures.h
+    editor/ProceduralTextures.cpp
     editor/EditorAssetInspector.cpp
     editor/EditorPlacing.cpp
     editor/EditorSculpt.cpp
@@ -688,3 +690,5 @@ if (WIN32 AND DONUT_D3D_AGILITY_SDK_ENABLED)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DONUT_D3D_AGILITY_SDK_LIBRARIES} "$<TARGET_FILE_DIR:${program}>/D3D12/")
     endforeach()
 endif()
+
+target_include_directories(RayEngine PRIVATE "${CMAKE_SOURCE_DIR}/external/donut/thirdparty/stb")

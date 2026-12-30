@@ -8231,6 +8231,9 @@ from the next system on. Stop puts it back. False if it had none.</p>
 </div>
 <div class="decl"><pre><code>template &lt;typename T&gt; bool Has() const;</code></pre><p>Whether it has a component of type T.</p>
 </div>
+<div class="decl"><pre><code>std::vector&lt;Object&gt; Fracture(int pieceCount = 12, uint32_t seed = 0) const;</code></pre><p>Shatters this 3D mesh object in place into interlocking puzzle pieces at runtime,
+removes the original object, and returns the spawned piece objects.</p>
+</div>
 <div class="decl"><pre><code>bool operator==(const Object&amp; other) const;</code></pre><p>The same object.</p>
 </div>
 <div class="decl"><pre><code>bool operator!=(const Object&amp; other) const;</code></pre><p>Not the same object.</p>
@@ -8299,12 +8302,13 @@ Stop goes back to the scene you pressed Play in.</p>
 </div>
 <div class="decl"><pre><code>inline bool Load(const SceneRef&amp; scene);</code></pre><p>The same, for a scene chosen in the Inspector (a ray::SceneRef field). False if none is chosen.</p>
 </div>
-<div class="decl"><pre><code>inline Object Spawn(const PrefabRef&amp; prefab, const Transform&amp; transform = {})</code></pre><p>Makes an instance of <code>prefab</code> at <code>transform</code> (in the world, at the top level), as if placed in
+<div class="decl"><pre><code>inline Object SpawnMesh(const char* meshName, const Transform&amp; transform = {})</code></pre><p>Makes an instance of <code>prefab</code> at <code>transform</code> (in the world, at the top level), as if placed in
 the scene, while playing; Stop takes it away. It appears after the running system finishes:
 the handle can be kept and compared at once, and is Valid (its components and transform
 readable and changeable) from the next system on: a later phase, or next frame. The handle
 is never Valid if the prefab isn't chosen or isn't in the project.</p>
 </div>
+<div class="decl"><pre><code>inline Object Spawn(const PrefabRef&amp; prefab, const Transform&amp; transform = {})</code></pre></div>
 <div class="decl"><pre><code>inline Object Spawn(const PrefabRef&amp; prefab, const Vec3&amp; position);</code></pre><p>The same, at a position (not turned, at its prefab's scale).</p>
 </div>
 <div class="decl"><pre><code>inline Object Spawn(const PrefabRef&amp; prefab, Object parent, const Transform&amp; transform = {})</code></pre><p>The same, under <code>parent</code>: its child, placed from it (a row added to a list in the game's UI:
