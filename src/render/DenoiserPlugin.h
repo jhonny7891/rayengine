@@ -128,6 +128,8 @@ namespace ray
     // instead: no plugins there.
     void StartDenoiserPlugin(const std::filesystem::path& folder, nvrhi::GraphicsAPI api, bool windowed, bool verbose, uint32_t preset);
     [[nodiscard]] DenoiserPlugin* LoadedDenoiserPlugin();
+    [[nodiscard]] const std::vector<std::unique_ptr<DenoiserPlugin>>& LoadedDenoiserPlugins();
+    void SelectDenoiserPlugin(size_t index);
     // Vulkan: the extensions the started plugin asks for, added to what the device asks of the driver where it has them
     // (optional: a device without them is still made, and the plugin says it can't run). Nothing on DirectX 12.
     void AddDenoiserPluginVulkanExtensions(std::vector<std::string>& optionalInstance, std::vector<std::string>& optionalDevice);

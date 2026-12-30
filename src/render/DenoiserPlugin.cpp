@@ -139,7 +139,8 @@ namespace ray
         }
 
         bool g_pluginRan = false;   // a plugin's BeforeDevice was called in this process
-        std::unique_ptr<DenoiserPlugin> g_plugin;
+        std::vector<std::unique_ptr<DenoiserPlugin>> g_plugins;
+        size_t g_activePluginIndex = 0;
         std::unique_ptr<DenoiserPlugin> g_offered;   // found, its maker's files not installed: never started
     }
 
@@ -403,11 +404,13 @@ namespace ray
 
     void StartDenoiserPlugin(const std::filesystem::path& folder, nvrhi::GraphicsAPI api, bool windowed, bool verbose, uint32_t preset)
     {
-        g_plugin.reset();
+        g_plugins.clear();
+        g_activePluginIndex = 0;
         g_offered.reset();
 #ifdef __APPLE__
         (void)folder, (void)api, (void)windowed, (void)verbose, (void)preset;
-        g_plugin = mac::MakeMetalFx();
+        if (auto m = mac::MakeMetalFx())
+            g_plugins.push_back(std::move(m));
 #else
         for (const std::filesystem::path& path : DenoiserPlugin::Find(folder))
         {
@@ -418,9 +421,7 @@ namespace ray
                 donut::log::warning("Denoiser plugin %s", said.c_str());
                 continue;
             }
-            // (Uninstall asked for last time: its maker's files go now, before any of them is loaded.)
             ApplyPluginUninstall(*plugin);
-            // Its maker's files not installed: nothing of it runs or is said; the editor offers to install it.
             if (plugin->NeedsInstall())
             {
                 if (!g_offered)
@@ -429,22 +430,36 @@ namespace ray
             }
             plugin->BeforeDevice(api, windowed, verbose, preset);
             donut::log::info("Denoiser plugin %s loaded: %s", path.filename().string().c_str(), plugin->Name().c_str());
-            g_plugin = std::move(plugin);
-            return;   // (one at most)
+            g_plugins.push_back(std::move(plugin));
         }
 #endif
     }
 
     DenoiserPlugin* LoadedDenoiserPlugin()
     {
-        return g_plugin.get();
+        if (g_plugins.empty())
+            return nullptr;
+        if (g_activePluginIndex >= g_plugins.size())
+            g_activePluginIndex = 0;
+        return g_plugins[g_activePluginIndex].get();
+    }
+
+    const std::vector<std::unique_ptr<DenoiserPlugin>>& LoadedDenoiserPlugins()
+    {
+        return g_plugins;
+    }
+
+    void SelectDenoiserPlugin(size_t index)
+    {
+        if (index < g_plugins.size())
+            g_activePluginIndex = index;
     }
 
     void EndProcessAfterDenoiserPlugin(int exitCode)
     {
         if (!g_pluginRan)
             return;
-        StopLogFile();   // (closed here: nothing that would close it later runs)
+        StopLogFile();
         std::fflush(nullptr);
 #if defined(_WIN32)
         TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exitCode));
@@ -455,8 +470,9 @@ namespace ray
 
     void AddDenoiserPluginVulkanExtensions(std::vector<std::string>& optionalInstance, std::vector<std::string>& optionalDevice)
     {
-        if (DenoiserPlugin* plugin = LoadedDenoiserPlugin())
-            plugin->VulkanExtensions(optionalInstance, optionalDevice);
+        for (auto& plugin : g_plugins)
+            if (plugin)
+                plugin->VulkanExtensions(optionalInstance, optionalDevice);
     }
 
     DenoiserPlugin* OfferedDenoiserPlugin()
@@ -466,7 +482,8 @@ namespace ray
 
     void StopDenoiserPlugin()
     {
-        g_plugin.reset();
+        g_plugins.clear();
+        g_activePluginIndex = 0;
         g_offered.reset();
     }
 
@@ -516,8 +533,8 @@ namespace ray
 
     std::vector<std::string> InstalledDenoiserPluginNotice(const std::filesystem::path& folder)
     {
-        if (g_plugin)
-            return g_plugin->Notice();
+        if (const DenoiserPlugin* p = LoadedDenoiserPlugin())
+            return p->Notice();
         for (const std::filesystem::path& path : DenoiserPlugin::Find(folder))
         {
             std::string said;

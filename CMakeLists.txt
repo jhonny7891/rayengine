@@ -345,3 +345,27 @@ if (UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/vulkan_de
     add_dependencies(RayVkDenoiserBundle RayVkDenoiserBuild)
     add_dependencies(RayEngine RayVkDenoiserBundle)
 endif()
+
+# ---- NVIDIA DLSS Vulkan Plugin (Linux / Vulkan) -------------------------------
+if (UNIX AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/dlss_vulkan/CMakeLists.txt")
+    include(ExternalProject)
+    set(RAY_DLSS_VK_BUILD "${CMAKE_BINARY_DIR}/dlss_vulkan")
+    ExternalProject_Add(RayDlssVulkanBuild
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/plugins/dlss_vulkan"
+        BINARY_DIR "${RAY_DLSS_VK_BUILD}"
+        CMAKE_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build "${RAY_DLSS_VK_BUILD}"
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS ON)
+    add_custom_target(RayDlssVulkanBundle ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin/plugins"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${RAY_DLSS_VK_BUILD}/plugins/libRayDlssVulkan.so"
+            "${CMAKE_BINARY_DIR}/bin/plugins/RayDlssVulkanPlugin.so"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${RAY_DLSS_VK_BUILD}/plugins/DLSS-LICENSE.txt"
+            "${CMAKE_BINARY_DIR}/bin/plugins/DLSS-LICENSE.txt"
+        COMMENT "Building and bundling RayDlssVulkan plugin")
+    add_dependencies(RayDlssVulkanBundle RayDlssVulkanBuild)
+    add_dependencies(RayEngine RayDlssVulkanBundle)
+endif()

@@ -170,6 +170,7 @@ namespace ray
         [[nodiscard]] const char* DenoiserPluginName() const;
         [[nodiscard]] bool UsingDlssRR() const { return m_settings.dlssRR; }
         void SetDlssRR(bool on);
+        void SelectDenoiserPlugin(size_t index);
         // RayDenoiser (docs/plans/raydenoiser-engine.md): the Denoiser list's fourth choice, where it can run.
         [[nodiscard]] bool UsingRayDenoiser() const { return m_settings.rayDenoiser; }
         [[nodiscard]] bool RayDenoiserAvailable() const;

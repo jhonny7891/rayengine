@@ -566,12 +566,15 @@ namespace ray
             // (On the main thread: steps 0 and 1 may run on another, only making pipelines and textures.)
             // The denoiser plugin, if one is installed (found and started before the device was made: main): whether
             // it can run on this device.
-            m_dlss = LoadedDenoiserPlugin();
-            if (m_dlss)
+            for (auto& plugin : LoadedDenoiserPlugins())
             {
-                m_dlss->AfterDevice(GetDevice());
-                log::info("%s", m_dlss->Status().c_str());
+                if (plugin)
+                {
+                    plugin->AfterDevice(GetDevice());
+                    log::info("%s", plugin->Status().c_str());
+                }
             }
+            m_dlss = LoadedDenoiserPlugin();
             m_lighting->SetDlss(m_dlss && m_dlss->Available() ? m_dlss : nullptr);
             {
                 // RayDenoiser's network (--raydenoiser, or raydenoiser.rdnn beside the program), where it can run. (Here, on the
@@ -8827,6 +8830,17 @@ namespace ray
     const char* Viewer::DenoiserPluginName() const
     {
         return m_dlss ? m_dlss->Name().c_str() : "";
+    }
+
+    void Viewer::SelectDenoiserPlugin(size_t index)
+    {
+        ray::SelectDenoiserPlugin(index);
+        m_dlss = LoadedDenoiserPlugin();
+        if (m_lighting)
+        {
+            m_lighting->SetDlss(m_dlss && m_dlss->Available() ? m_dlss : nullptr);
+            m_lighting->ResetHistory();
+        }
     }
 
     void Viewer::SetDlssRR(bool on)

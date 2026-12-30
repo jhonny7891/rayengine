@@ -162,79 +162,103 @@ namespace ray
             // In the editor only (2026-11-01: View's Denoiser moved here; the Reference Path
             // Tracer a checkbox in View): a game always runs ReSTIR, denoised.
             section("In the editor only");
+            const auto& allPlugins = LoadedDenoiserPlugins();
+            int svgIdx = -1, dlssIdx = -1;
+            for (size_t i = 0; i < allPlugins.size(); ++i)
+            {
+                if (!allPlugins[i]) continue;
+                const std::string& nm = allPlugins[i]->Name();
+                if (nm.find("SVGF") != std::string::npos) svgIdx = int(i);
+                if (nm.find("DLSS") != std::string::npos) dlssIdx = int(i);
+            }
 {
 row("Vulkan SVGF Denoiser");
-const bool hasSvgPlugin = m_viewer.DlssRRAvailable() && std::string(m_viewer.DenoiserPluginName()).find("Vulkan") != std::string::npos;
-bool svgOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasSvgPlugin;
+const bool hasSvgPlugin = svgIdx >= 0 && allPlugins[svgIdx]->Available();
+bool svgOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasSvgPlugin && LoadedDenoiserPlugin() == allPlugins[svgIdx].get();
 ImGui::BeginDisabled(!hasSvgPlugin);
 if (ImGui::Checkbox("##vk_svgf", &svgOn))
 {
-m_viewer.SetDenoiser(svgOn);
-if (svgOn) { m_viewer.SetRayDenoiser(false); m_viewer.SetDlssRR(true); }
+    m_viewer.SetDenoiser(svgOn);
+    if (svgOn)
+    {
+        m_viewer.SelectDenoiserPlugin(size_t(svgIdx));
+        m_viewer.SetRayDenoiser(false);
+        m_viewer.SetDlssRR(true);
+    }
 }
 ImGui::EndDisabled();
 cost(svgOn ? "Active (RayVulkanDenoiserPlugin.so)" : (hasSvgPlugin ? "Off (available)" : "Not loaded"));
 }
 {
 row("DLSS Ray Reconstruction");
-const bool hasDlss = m_viewer.DlssRRAvailable() && std::string(m_viewer.DenoiserPluginName()).find("DLSS") != std::string::npos;
-bool dlssOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasDlss;
+const bool hasDlss = dlssIdx >= 0 && allPlugins[dlssIdx]->Available();
+bool dlssOn = m_viewer.Denoiser() && m_viewer.UsingDlssRR() && hasDlss && LoadedDenoiserPlugin() == allPlugins[dlssIdx].get();
 ImGui::BeginDisabled(!hasDlss);
 if (ImGui::Checkbox("##dlss_rr", &dlssOn))
 {
-m_viewer.SetDenoiser(dlssOn);
-if (dlssOn) { m_viewer.SetRayDenoiser(false); m_viewer.SetDlssRR(true); }
+    m_viewer.SetDenoiser(dlssOn);
+    if (dlssOn)
+    {
+        m_viewer.SelectDenoiserPlugin(size_t(dlssIdx));
+        m_viewer.SetRayDenoiser(false);
+        m_viewer.SetDlssRR(true);
+    }
 }
 ImGui::EndDisabled();
-cost(dlssOn ? "Active" : (hasDlss ? "Off (available)" : "Unavailable on Linux Vulkan"));
+cost(dlssOn ? "Active (RayDlssVulkanPlugin.so)" : (hasDlss ? "Off (available)" : "Unavailable on Linux Vulkan"));
 }
 {
 row("AMD FSR 3.1 Upscaling");
 bool fsrOn = (m_viewer.RayDenoiserEnlarger() == 1);
 if (ImGui::Checkbox("##amd_fsr31", &fsrOn))
-m_viewer.SetRayDenoiserEnlarger(fsrOn ? 1u : 0u);
+    m_viewer.SetRayDenoiserEnlarger(fsrOn ? 1u : 0u);
 const bool belowNative = render.x != view.x || render.y != view.y;
 cost(!fsrOn ? "Off" : (belowNative && m_viewer.UsingDlssRR() ? "Active (libray_fsr31.so)" : "Enabled (set Resolution < Native)"));
 }
-// The denoiser (2026-11-01): the editor's choice; a game takes DLSS-RR where it runs.
             {
                 row("Denoiser");
                 const bool on = m_viewer.Denoiser();
                 const bool rr = m_viewer.UsingDlssRR();
-                const bool rrAvailable = m_viewer.DlssRRAvailable();
-                // RayDenoiser (raydenoiser-engine): our own, where its network is loaded and the driver runs it.
                 const bool rd = m_viewer.UsingRayDenoiser();
                 const bool rdAvailable = m_viewer.RayDenoiserAvailable();
-                // (The third: the installed denoiser plugin, by its own name; none installed, no third row.)
-                const std::string pluginName = m_viewer.DenoiserPluginName();
-                const char* names[] = { "None", "RayDenoiser", pluginName.c_str() };
-                const int count = pluginName.empty() ? 2 : 3;
-                const int current = !on ? 0 : rd ? 1 : rr ? 2 : 0;
-                if (ImGui::BeginCombo("##denoiser", names[current]))
+
+                std::vector<std::string> names = { "None", "RayDenoiser" };
+                for (const auto& p : allPlugins)
+                    names.push_back(p ? p->Name() : "Plugin");
+
+                int current = 0;
+                if (on)
                 {
-                    for (int d = 0; d < count; ++d)
+                    if (rd) current = 1;
+                    else if (rr)
                     {
-                        ImGui::BeginDisabled((d == 1 && !rdAvailable) || (d == 2 && !rrAvailable));
-                        if (ImGui::Selectable(names[d], d == current))
+                        for (size_t i = 0; i < allPlugins.size(); ++i)
+                            if (allPlugins[i].get() == LoadedDenoiserPlugin())
+                                current = int(i) + 2;
+                    }
+                }
+
+                if (ImGui::BeginCombo("##denoiser", names[current].c_str()))
+                {
+                    for (int d = 0; d < int(names.size()); ++d)
+                    {
+                        const bool plugOk = (d < 2) || (allPlugins[d - 2] && allPlugins[d - 2]->Available());
+                        ImGui::BeginDisabled((d == 1 && !rdAvailable) || (d >= 2 && !plugOk));
+                        if (ImGui::Selectable(names[d].c_str(), d == current))
                         {
                             m_viewer.SetDenoiser(d != 0);
                             if (d == 1)
-                                m_viewer.SetRayDenoiser(true);
-                            else if (d == 2)
                             {
+                                m_viewer.SetRayDenoiser(true);
+                            }
+                            else if (d >= 2)
+                            {
+                                m_viewer.SelectDenoiserPlugin(size_t(d - 2));
                                 m_viewer.SetRayDenoiser(false);
                                 m_viewer.SetDlssRR(true);
                             }
                         }
                         ImGui::EndDisabled();
-                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        {
-                            const std::string rdTip = "RayDenoiser: the engine's own denoiser (the default where no plugin is installed): " +
-                                m_viewer.RayDenoiserStatus() + ".";
-                            ImGui::SetTooltip("%s", d == 0 ? "The raw image, noisy: for seeing what the renderer makes before denoising."
-                                : d == 1 ? rdTip.c_str()
-                                : m_viewer.DlssRRStatus());
-                        }
                     }
                     ImGui::EndCombo();
                 }
